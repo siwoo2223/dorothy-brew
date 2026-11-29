@@ -3,10 +3,12 @@ import { AppState, Platform } from 'react-native';
 
 import { findHandledFollowups } from '../lib/followupSync';
 import { useStore } from '../lib/store';
+import { findAnsweredAwaiting } from '../lib/waitingTask';
 
 /**
  * Quietly clears "회신 대기" items the phone can tell are already handled — a KakaoTalk/messenger
- * reply the accessibility watcher saw, or an outgoing call-back. Runs on launch and whenever the app
+ * reply the accessibility watcher saw, or an outgoing call-back — and "받을 것" items whose other side
+ * has answered in that room / by SMS / by mail. Runs on launch and whenever the app
  * returns to the front (right after the owner was in KakaoTalk). Does nothing on web / without grants.
  */
 export function FollowupSync() {
@@ -24,6 +26,9 @@ export function FollowupSync() {
         if (open.length === 0) return;
         const handled = await findHandledFollowups(open);
         for (const h of handled) actions.completeFollowup(h.id);
+        // 받을 것: 상대가 그 방·번호·주소로 답했으면 정리한다.
+        const answered = await findAnsweredAwaiting(open).catch(() => [] as string[]);
+        for (const id of answered) actions.completeFollowup(id);
       } catch {
         // best-effort; never crash the app over reconciliation
       } finally {

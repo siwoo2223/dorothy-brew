@@ -21,6 +21,16 @@ export type Followup = {
   createdAt: string;
   /** Where it came from, e.g. "카카오톡", "부재중 전화", "문자". */
   source?: string;
+  /** 'owe' = 사장님이 해 줄 것(답장·처리 — 기본, 예전 항목엔 없음), 'awaiting' = 상대가 사장님께 줄 것(받을 것: 패킹리스트·인보이스·CBM·입금 등). */
+  direction?: 'owe' | 'awaiting';
+  /** 언제까지(ISO). 받을 것은 보통 연결된 배 서류마감 하루 전. */
+  dueAt?: string;
+  /** 기한을 어떻게 잡았는지 한 줄(예: "HMM 18차 서류마감 12/03 하루 전"). */
+  dueNote?: string;
+  /** 어디서 연락하는지(재촉 초안·상대가 답했는지 확인용): 카톡 방 이름 / 문자 번호 / 메일 주소. */
+  via?: { kind: 'kakao' | 'sms' | 'gmail'; to: string; threadId?: string; subject?: string };
+  /** 기한 알림(expo-notifications) id — 처리하거나 지우면 취소한다. */
+  notificationId?: string;
 };
 
 /** A recurring reminder: fires every day, or every week on `weekday`, at hour:minute. */
@@ -160,7 +170,18 @@ export type ChatTurn = {
   replyTo?: { role: 'user' | 'assistant'; text: string };
   /** 도로시 답에만: 어느 두뇌가 답했는지(짧은 후속 질문이 같은 두뇌로 이어지게). 예전 대화엔 없음. */
   model?: 'local' | 'server' | 'haiku' | 'opus';
+  /** 도로시가 먼저 확인해 올린 말(백그라운드)에 붙은 답장·재촉 초안. 채팅의 보내기 확인 카드로 보이고, 사장님이 눌러야만 보내진다. */
+  drafts?: ChatDraft[];
 };
+
+/**
+ * 도로시가 미리 써 둔 보낼 글(PendingAction과 같은 모양 + 누구 건지·처리 상태). status가 있으면 이미 보냈거나
+ * 취소한 것이라 카드를 다시 띄우지 않는다. followupId: 보내면 같이 정리할 회신 대기.
+ */
+export type ChatDraft = (
+  | { id: string; kind: 'kakao'; room: string; text: string; app?: string }
+  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
+) & { who?: string; followupId?: string; status?: 'sent' | 'cancelled' };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
 export type SavedDoc = {

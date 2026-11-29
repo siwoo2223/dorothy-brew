@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'rea
 
 import { Input } from './ui';
 import type { PendingAction } from '../lib/assistant';
+import { shareToKakao } from '../lib/inbox';
 import { useTheme } from '../lib/theme';
 
 /**
@@ -13,11 +14,17 @@ export function SendConfirmCard({
   action,
   onSend,
   onCancel,
+  shareVia = 'system',
+  onShared,
 }: {
   action: PendingAction;
   /** Sends the (possibly edited) action. Throws with a Korean message when it could not be sent. */
   onSend: (a: PendingAction) => Promise<void>;
   onCancel: (a: PendingAction) => void;
+  /** 바로 답장이 안 될 때 '공유로 보내기'가 여는 곳: kakao = 카톡 공유 화면(방은 사장님이 고름), system = 휴대폰 공유창. */
+  shareVia?: 'kakao' | 'system';
+  /** 공유 화면을 연 뒤(보내기는 거기서 사장님이 누름). */
+  onShared?: (a: PendingAction) => void;
 }) {
   const t = useTheme();
   const isMail = action.kind === 'gmail';
@@ -68,8 +75,15 @@ export function SendConfirmCard({
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
           {!isMail && (
-            <Pressable onPress={() => Share.share({ message: text }).catch(() => {})} hitSlop={6}>
-              <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>📤 공유창으로 보내기</Text>
+            <Pressable
+              onPress={() => {
+                const opened = shareVia === 'kakao' ? shareToKakao(text) : null;
+                if (opened !== 'kakao' && opened !== 'chooser') Share.share({ message: text }).catch(() => {});
+                onShared?.(current());
+              }}
+              hitSlop={6}
+            >
+              <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>{shareVia === 'kakao' ? '📤 카톡 공유 화면으로 보내기' : '📤 공유창으로 보내기'}</Text>
             </Pressable>
           )}
         </View>

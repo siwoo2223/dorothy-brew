@@ -434,7 +434,7 @@ export async function createEvent(input: { title: string; start: string; end: st
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
-export type MailSummary = { id: string; threadId: string; from: string; subject: string; date: string; snippet: string; unread: boolean; account?: string };
+export type MailSummary = { id: string; threadId: string; from: string; subject: string; date: string; snippet: string; unread: boolean; account?: string; /** 받는 사람(보낸 메일함에서 '받을 것' 찾기용). */ to?: string };
 
 type RawPart = { mimeType: string; body?: { data?: string }; parts?: RawPart[]; headers?: { name: string; value: string }[] };
 type RawMessage = { id: string; threadId: string; snippet: string; labelIds?: string[]; payload: RawPart };
@@ -453,7 +453,7 @@ export async function searchMail(query: string, max = 10): Promise<MailSummary[]
 /** searchMail과 같되, 일부 계정이 실패했으면 failed로 함께 알려 준다. */
 export async function searchMailDetailed(query: string, max = 10): Promise<{ mails: MailSummary[]; failed: AccountFailure[] }> {
   const fields = new URLSearchParams({ format: 'metadata' });
-  for (const h of ['From', 'Subject', 'Date']) fields.append('metadataHeaders', h);
+  for (const h of ['From', 'To', 'Subject', 'Date']) fields.append('metadataHeaders', h);
   const { data: mails, failed } = await perAccount(async (a, token) => {
     const list = await api<{ messages?: { id: string }[] }>(token, `${GMAIL}/messages?${new URLSearchParams({ q: query, maxResults: String(max) })}`, {}, a.email);
     return Promise.all(
@@ -463,6 +463,7 @@ export async function searchMailDetailed(query: string, max = 10): Promise<{ mai
           id: `${a.email}${SEP}${m.id}`,
           threadId: `${a.email}${SEP}${m.threadId}`,
           from: header(m, 'From'),
+          to: header(m, 'To'),
           subject: header(m, 'Subject'),
           date: header(m, 'Date'),
           snippet: decodeEntities(m.snippet),

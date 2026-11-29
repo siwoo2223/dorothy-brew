@@ -13,8 +13,12 @@ import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { openDialer, openSmsDraft } from '../lib/contacts';
 import { handOffToChat } from '../lib/draftHandoff';
 import {
+  awaitingDueLabel,
+  awaitingIsNow,
   cachedTodayEvents,
   companyWeek,
+  followupDraftPrompt,
+  isAwaiting,
   freshTodayEvents,
   manilaDateLabel,
   overnightLine,
@@ -40,10 +44,8 @@ import { speak, stopSpeaking, useSpeaking } from '../lib/voice';
 // 저녁엔 하루를 마무리하며 '놓친 것'을 점검하도록 도로시에게 보낼 글(입력칸에만 넣는다 — 보내기는 사장님이).
 const MISSED_REVIEW =
   '오늘 내가 놓친 게 있는지 점검해줘. 기한이 오늘이거나 지난 할 일, 아직 회신 안 한 사람, 등록 안 한 할 일 후보, 부재중 전화를 짧게 모아서 내일로 넘길지 지금 처리할지 알려줘. 없으면 "오늘 놓친 건 없어요"라고만 해줘.';
-/** 회신 대기 줄을 누르면 대화 입력칸에 넣는 글(할 일 화면의 '답장 문구'와 같은 글). 보내지는 않는다. */
-const replyDraft = (f: Followup) => `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.`;
-/** 전화로 갚을 회신(부재중 전화에서 온 것)은 '연락 대기'에, 나머지 회신은 '지금 할 일'에. */
-const isCallFollowup = (f: Followup) => /전화|통화|부재중/.test(f.source ?? '') || f.what === '전화 회신';
+/** 전화로 갚을 회신(부재중 전화에서 온 것)은 '연락 대기'에, 나머지 회신은 '지금 할 일'에. 받을 것은 따로. */
+const isCallFollowup = (f: Followup) => !isAwaiting(f) && (/전화|통화|부재중/.test(f.source ?? '') || f.what === '전화 회신');
 
 /** 회사 숫자는 2분, 일정은 5분 안에 다시 들어오면 그대로 둔다(당겨서 새로고침은 언제나 새로). */
 const COMPANY_TTL = 2 * 60_000;
@@ -226,7 +228,11 @@ export default function Today() {
   const open = state.tasks.filter((x) => !x.done && x.dueAt && Date.parse(x.dueAt) <= endOfToday.getTime());
   const due = [...open].sort((a, b) => (a.dueAt ?? '').localeCompare(b.dueAt ?? ''));
   const openFollowups = (state.followups ?? []).filter((f) => f && !f.done);
-  const replyFollowups = openFollowups.filter((f) => !isCallFollowup(f)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  const replyFollowups = openFollowups.filter((f) => !isCallFollowup(f) && !isAwaiting(f)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  // 받을 것(상대가 줄 것): 기한이 지났거나 이틀 안인 것만 '지금 할 일'에(나머지는 할 일 화면에).
+  const awaitingNow = openFollowups
+    .filter((f) => isAwaiting(f) && awaitingIsNow(f, nowMs))
+    .sort((a, b) => (a.dueAt ?? a.createdAt ?? '').localeCompare(b.dueAt ?? b.createdAt ?? ''));
   const callFollowups = openFollowups.filter(isCallFollowup);
   const candidates = state.todoCandidates ?? [];
   const deadlines = sailingDeadlines(state.sailings, now);
@@ -269,7 +275,18 @@ export default function Today() {
         title: `${f.who} · ${f.what}`,
         sub: [f.source, waited ? `${waited} 회신 대기` : '회신 대기'].filter(Boolean).join(' · '),
         label: '초안',
-        onPress: () => toChatDraft(replyDraft(f)),
+        onPress: () => toChatDraft(followupDraftPrompt(f)),
+      };
+    }),
+    ...awaitingNow.map((f) => {
+      const due = awaitingDueLabel(f, nowMs);
+      return {
+        key: `a-${f.id}`,
+        dot: due.late ? t.danger : t.warn,
+        title: `${f.who} · ${f.what}`,
+        sub: ['받을 것', due.text || `${waitedLabel(f.createdAt, nowMs)} 기다림`, f.dueNote].filter(Boolean).join(' · '),
+        label: '재촉',
+        onPress: () => toChatDraft(followupDraftPrompt(f)),
       };
     }),
     ...deadlines.filter((d) => d.days > 0).map((d) => ({ key: d.key, dot: t.warn, title: d.title, sub: d.sub, onPress: () => go('/schedule') })),
