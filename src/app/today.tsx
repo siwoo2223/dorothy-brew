@@ -197,7 +197,7 @@ export default function Today() {
       {/* ── 시간대별 히어로: 낮엔 '오늘의 브리핑', 저녁(18시~)엔 '오늘 마무리(놓친 것 점검)' ── */}
       {isEvening ? (
         <Pressable
-          onPress={() => router.navigate({ pathname: '/chat', params: { ask: MISSED_REVIEW } })}
+          onPress={() => router.navigate({ pathname: '/chat', params: { fill: MISSED_REVIEW } })}
           disabled={!state.apiKey}
           style={({ pressed }) => [styles.hero, { backgroundColor: t.accent, opacity: !state.apiKey ? 0.6 : pressed ? 0.9 : 1 }]}
         >

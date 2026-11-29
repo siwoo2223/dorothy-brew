@@ -100,7 +100,7 @@ export default function Tasks() {
               followup={f}
               onToggle={() => actions.completeFollowup(f.id)}
               onDelete={() => actions.deleteFollowup(f.id)}
-              onDraft={() => router.navigate({ pathname: '/chat', params: { ask: `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.` } })}
+              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.` } })}
             />
           ))}
         </>
