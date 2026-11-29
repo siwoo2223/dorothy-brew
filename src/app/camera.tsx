@@ -131,7 +131,7 @@ export default function CameraScreen() {
     else { voice.cancel(); stopSpeaking(); }
   };
 
-  const leave = () => { continuousRef.current = false; voice.cancel(); stopSpeaking(); router.back(); };
+  const leave = () => { continuousRef.current = false; voice.cancel(); stopSpeaking(); router.navigate('/chat'); };
 
   if (!perm) return <View style={[styles.fill, { backgroundColor: '#000' }]} />;
   if (!perm.granted) {

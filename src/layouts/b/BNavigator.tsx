@@ -63,6 +63,8 @@ export function BNavigator() {
           name="chat"
           options={{
             title: '대화',
+            // '공유 → 도로시'는 대화 화면이 받는다(watchShares). 피드에서 시작해도 대화 화면을 처음부터 띄워 둔다.
+            lazy: false,
             headerLeft: () => <BackToFeed label="오늘" />,
             // 새 업데이트가 있으면 작은 칩(누르면 설정의 업데이트 칸).
             headerRight: () => <HeaderRight update />,

@@ -452,7 +452,11 @@ export default function Chat() {
       failures.current = 0;
       listenForWake();
     } else {
-      deactivateKeepAwake('standby');
+      try {
+        void Promise.resolve(deactivateKeepAwake('standby')).catch(() => {});
+      } catch {
+        // 켜 둔 적이 없으면(웹 등) 끌 것도 없다.
+      }
       phase.current = 'off';
       listeningFor.current = null;
       stopSpeaking();

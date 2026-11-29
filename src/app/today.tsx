@@ -334,14 +334,14 @@ export default function Today() {
   const events = cal.kind === 'ok' ? cal.data.events : [];
 
   // ── 순서 고정(1~5). 볼 게 있는 카드만 펼치고, 빈 카드는 아래 한 줄로 접는다 ──
-  const weekVisible = weekItems.length > 0 || week?.kind === 'error' || (configured && week === null);
+  const weekVisible = weekItems.length > 0 || week?.kind === 'error' || (week?.kind === 'ok' && week.data.partial) || (configured && week === null);
   const moneyVisible = configured;
   const cards = [
     { id: 'todo', show: todoRows.length > 0, has: todoRows.length > 0, label: '지금 할 일' },
     { id: 'week', show: weekVisible, has: weekItems.length > 0, label: '이번 주 출항·도착' },
     { id: 'money', show: moneyVisible, has: moneyHas, label: '돈' },
     { id: 'contact', show: contactRows.length > 0, has: contactRows.length > 0, label: '연락 대기' },
-    { id: 'cal', show: events.length > 0 || cal.kind === 'error', has: events.length > 0, label: '오늘 일정' },
+    { id: 'cal', show: events.length > 0 || cal.kind === 'error' || (cal.kind === 'ok' && (!!cal.data.partial || !!cal.refreshFailed)), has: events.length > 0, label: '오늘 일정' },
   ];
   const shown = cards.filter((c) => c.show);
   const rank = (id: string) => shown.findIndex((c) => c.id === id) + 1;
@@ -666,6 +666,8 @@ function MoneyColumn({
   const finVal = (list: 'revenue' | 'expense') => {
     if (fin === null) return '…';
     if (fin === 'error') return '못 불러왔어요';
+    // 서버가 그 칸 계산에 실패하면(빈 값) '없음'처럼 보이지 않게 실패로 보여 준다.
+    if ((list === 'revenue' ? fin.revenueMissing : fin.expenseMissing) === true) return '못 불러왔어요';
     const x = fin[list].find((m) => m.currency === currency);
     return x ? money(x) : '–';
   };

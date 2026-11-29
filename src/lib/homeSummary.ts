@@ -267,6 +267,9 @@ export type Finance = {
   net: Money[]; // 이번 달 손익
   expenseByCategory: ExpenseCat[]; // 이번 달 지출(통장) 분류별, 통화별
   months: MonthRow[]; // 최근 6개월 결산
+  /** true when the server sent no 매출/지출 object (its calculation failed) — show '못 불러왔어요', not '없음'. */
+  revenueMissing?: boolean;
+  expenseMissing?: boolean;
 };
 
 /** {PHP:x, KRW:y} → [{currency,amount}], PHP first, dropping missing currencies. */
@@ -298,6 +301,8 @@ export async function companyFinance(ym?: string): Promise<Finance | null> {
         .filter((a) => a.name !== ''),
       revenue: moneyList(d.revenue),
       expense: moneyList(d.expense),
+      revenueMissing: !d.revenue || typeof d.revenue !== 'object',
+      expenseMissing: !d.expense || typeof d.expense !== 'object',
       deposits: moneyList(cash.income),
       withdrawals: moneyList(cash.expense),
       net: moneyList(d.net),
