@@ -491,12 +491,18 @@ export async function fetchCompanyRows(opts: {
   if (opts.q) p.q = opts.q;
   if (opts.whereCol) { p.where_col = opts.whereCol; p.where_val = opts.whereVal ?? ''; }
   if (opts.order) { p.order = opts.order; if (opts.dir) p.dir = opts.dir; }
-  if (opts.sinceCol && (opts.sinceVal || opts.untilVal)) {
+  const ranged = !!opts.sinceCol && !!(opts.sinceVal || opts.untilVal);
+  if (ranged && opts.sinceCol) {
     p.since_col = opts.sinceCol;
     if (opts.sinceVal) p.since_val = opts.sinceVal;
     if (opts.untilVal) p.until_val = opts.untilVal;
   }
-  return getData(p);
+  const text = await getData(p);
+  // An older server silently ignores since_col and returns unfiltered rows; it also has no has_more.
+  if (ranged && !/"has_more"\s*:/.test(text)) {
+    throw new Error('회사 서버가 아직 범위 조건(since_col)을 몰라요(서버 업데이트 필요). order로 정렬해 읽어 주세요.');
+  }
+  return text;
 }
 
 /**

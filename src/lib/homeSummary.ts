@@ -241,50 +241,52 @@ function moneyList(o: unknown): Money[] {
 export async function companyFinance(ym?: string): Promise<Finance | null> {
   if (!company.companyConfigured()) return null;
   try {
-    return parseFinance(await company.fetchCompanyFinance(undefined, ym));
+    const d = JSON.parse(await company.fetchCompanyFinance(undefined, ym)) as Row;
+    const cash = (d.cash_in_out as Row) ?? {};
+    return {
+      asOf: str(d.as_of),
+      month: str(d.month),
+      fx: int(d.fx_krw_per_php) ?? 24.7,
+      funds: moneyList(d.funds),
+      accounts: asArr(d.accounts)
+        .map((r) => ({ id: int(r.id) ?? 0, name: str(r.name), currency: str(r.currency), balance: int(r.balance) ?? 0 }))
+        .filter((a) => a.name !== ''),
+      revenue: moneyList(d.revenue),
+      expense: moneyList(d.expense),
+      deposits: moneyList(cash.income),
+      withdrawals: moneyList(cash.expense),
+      net: moneyList(d.net),
+      expenseByCategory: ['PHP', 'KRW']
+        .map((cur) => ({
+          currency: cur,
+          items: asArr((d.expense_by_category as Row)?.[cur])
+            .map((r) => ({ category: str(r.category), amount: int(r.amount) ?? 0 }))
+            .filter((x) => x.category !== '' && x.amount !== 0),
+        }))
+        .filter((c) => c.items.length > 0),
+      months: asArr(d.months).map((m) => ({
+        ym: str(m.ym),
+        revenue: moneyList(m.revenue),
+        expense: moneyList(m.expense),
+        net: moneyList(m.net),
+      })),
+    };
   } catch {
     return null;
   }
 }
 
-/** Reads the dorothy_finance.php payload. Throws on a payload that is not JSON. */
-function parseFinance(text: string): Finance {
-  const d = JSON.parse(text) as Row;
-  const cash = (d.cash_in_out as Row) ?? {};
-  return {
-    asOf: str(d.as_of),
-    month: str(d.month),
-    fx: int(d.fx_krw_per_php) ?? 24.7,
-    funds: moneyList(d.funds),
-    accounts: asArr(d.accounts)
-      .map((r) => ({ id: int(r.id) ?? 0, name: str(r.name), currency: str(r.currency), balance: int(r.balance) ?? 0 }))
-      .filter((a) => a.name !== ''),
-    revenue: moneyList(d.revenue),
-    expense: moneyList(d.expense),
-    deposits: moneyList(cash.income),
-    withdrawals: moneyList(cash.expense),
-    net: moneyList(d.net),
-    expenseByCategory: ['PHP', 'KRW']
-      .map((cur) => ({
-        currency: cur,
-        items: asArr((d.expense_by_category as Row)?.[cur])
-          .map((r) => ({ category: str(r.category), amount: int(r.amount) ?? 0 }))
-          .filter((x) => x.category !== '' && x.amount !== 0),
-      }))
-      .filter((c) => c.items.length > 0),
-    months: asArr(d.months).map((m) => ({
-      ym: str(m.ym),
-      revenue: moneyList(m.revenue),
-      expense: moneyList(m.expense),
-      net: moneyList(m.net),
-    })),
-  };
-}
-
-/** Formats an amount with its currency symbol (₱ for PHP, ₩ for KRW, else the code). */
+/**
+ * Formats an amount with its currency symbol (₱ for PHP, ₩ for KRW, else the code), the way the
+ * admin accounting pages do (acct_fmt): pesos with 2 decimals, won without. A minus goes in front.
+ */
 export function money(m: Money): string {
   const sym = m.currency === 'PHP' ? '₱' : m.currency === 'KRW' ? '₩' : m.currency + ' ';
-  return `${sym}${fmt(Math.round(m.amount))}`;
+  const n = Number.isFinite(m.amount) ? m.amount : 0;
+  const [whole, dec] = Math.abs(n).toFixed(m.currency === 'KRW' ? 0 : 2).split('.');
+  const body = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (dec ? `.${dec}` : '');
+  const negative = m.currency === 'KRW' ? Math.round(n) < 0 : Math.round(n * 100) < 0;
+  return `${negative ? '-' : ''}${sym}${body}`;
 }
 
 // ── One account's this-month transactions (dorothy_finance.php?account=id) ──
