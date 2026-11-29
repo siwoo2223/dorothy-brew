@@ -6,6 +6,7 @@ import { Alert, Platform, ScrollView, Share } from 'react-native';
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
+import { CURRENT_BUILD } from '../lib/update';
 
 /**
  * 건의·버그 신고: 사장이 "이게 안 돼요"를 앱 안에서 바로 적고, 버전·기기 정보까지 묶어
@@ -21,7 +22,8 @@ export default function Feedback() {
     state.model === 'opus' ? 'Claude(고급)' :
     state.model === 'haiku' ? 'Claude(기본)' :
     state.model === 'server' ? '내 서버' : '폰(로컬)';
-  const version = (Constants.expoConfig?.version as string) || '1.0.0';
+  // 앱 버전(1.0.0)은 빌드마다 같아서, 실제로 어떤 빌드인지 알려면 빌드 번호가 필요하다.
+  const version = `빌드 ${CURRENT_BUILD || '개발판'} (앱 ${(Constants.expoConfig?.version as string) || '1.0.0'})`;
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;

@@ -45,7 +45,9 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
     </View>
   );
 }
-import { chat, describeError, PLAN_REQUEST, suggestNextPrompts, updateChatSummary, weeklyReport } from '../lib/assistant';
+import { chat, describeError, describeToolRun, executePendingAction, PLAN_REQUEST, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
+import { SendConfirmCard } from '../components/SendConfirmCard';
+import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
 import { planData } from '../lib/inbox';
@@ -94,9 +96,17 @@ function greetLine(name: string): string {
 
 export default function Chat() {
   const t = useTheme();
-  const { state, actions, getState } = useStore();
+  const { state, actions, getState, loaded } = useStore();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  // 도구가 도는 동안 한 줄 진행 상황("회사 서버 조회 중…"). 글이 나오기 시작하면 지운다.
+  const [status, setStatus] = useState('');
+  // 보내기 확인 카드(메일·카톡 답장): 사장님이 [보내기]를 눌러야만 실제로 보낸다.
+  const [pending, setPending] = useState<PendingAction[]>([]);
+  // 방금 한 일 되돌리기(일정 만들기·할 일/기억 삭제). 다음 메시지를 보낼 때까지 남는다.
+  const [undos, setUndos] = useState<Undoable[]>([]);
+  // 지금 진행 중인 요청: ⏹ 멈춤 때 보낸 말을 되돌리거나, 이미 한 일을 알려 주려고 기억해 둔다.
+  const inflight = useRef<{ controller: AbortController; turnId?: string; text: string; imgs: Img[]; atts: Attached[]; wrote: string[] } | null>(null);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
   const [phIdx, setPhIdx] = useState(0);
   const [transcribing, setTranscribing] = useState(false); // 손 뗀 뒤 서버로 받아쓰는 중
@@ -505,14 +515,24 @@ export default function Chat() {
     // A controller so the ⏹ stop button can cancel this reply mid-flight (like Claude's stop).
     const controller = new AbortController();
     abortRef.current = controller;
+    // Only the newest request may touch the screen: a stopped one that finishes late must not clear
+    // a newer reply's spinner or stream its tokens into it.
+    const live = () => abortRef.current === controller;
     // Sending my own message always jumps to the newest, even if I had scrolled up.
     atBottom.current = true;
+    // 새 메시지를 보내면 이전 확인 카드·되돌리기는 정리한다(카드는 눌러야만 보내지므로 아무것도 안 보내진다).
+    setPending([]);
+    setUndos([]);
+    setStatus('');
     // Snapshot before appending so the new message is not sent twice.
     const snapshot = getState();
     const fileTag = atts.length ? `📎${atts.length > 1 ? `×${atts.length}` : ''} ` : '';
     const imgTag = imgs.length ? `📷${imgs.length > 1 ? `×${imgs.length}` : ''} ` : '';
     const label = `${imgTag}${fileTag}${message || (imgs.length ? '사진' : atts.length ? atts.map((a) => a.name).join(', ') : '')}`;
     actions.appendChat({ role: 'user', text: label, replyTo: replCtx ?? undefined });
+    const sentTurn = getState().chat[getState().chat.length - 1];
+    inflight.current = { controller, turnId: sentTurn?.role === 'user' ? sentTurn.id : undefined, text, imgs, atts, wrote: [] };
+    let usedModel: ModelChoice | undefined;
     const voiceReply = spoken || phase.current !== 'off';
     // 답장 대상이 있으면 도로시가 어떤 말에 답하는지 알도록 인용을 앞에 붙인다(화면엔 깔끔한 인용 바로 표시).
     const quoted = replCtx ? `(아래는 ${replCtx.role === 'user' ? '내' : '도로시'} 이전 메시지에 대한 답장이에요 — 인용: "${replCtx.text}")\n\n` : '';
@@ -529,12 +549,30 @@ export default function Chat() {
         extra,
         images: imgs.length ? imgs.map((i) => ({ base64: i.base64, mediaType: i.mediaType })) : undefined,
         documents: pdfFiles.length ? pdfFiles.map((p) => ({ name: p.name, base64: p.base64 })) : undefined,
-        onToken: (token) => setStreaming((s) => s + token),
+        onToken: (token) => {
+          if (!live()) return;
+          setStatus('');
+          setStreaming((s) => s + token);
+        },
+        onStatus: (line) => {
+          if (live()) setStatus(line);
+        },
+        onToolStart: (name) => {
+          if (inflight.current?.controller === controller) inflight.current.wrote.push(name);
+        },
+        onPendingAction: (a) => {
+          if (live()) setPending((p) => [...p, a]);
+        },
+        // 멈춘 뒤 끝난 작업도 되돌릴 수 있게 항상 남긴다.
+        onUndoable: (u) => setUndos((l) => [...l, u]),
+        onModel: (m) => {
+          usedModel = m;
+        },
         signal: controller.signal,
       });
       if (controller.signal.aborted) return; // 사장이 ⏹ 로 멈춤 — 결과는 버린다
       setStreaming('');
-      actions.appendChat({ role: 'assistant', text: reply });
+      actions.appendChat({ role: 'assistant', text: reply, model: usedModel });
       if (voiceReply) speak(reply, afterReply);
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
@@ -542,9 +580,36 @@ export default function Chat() {
       actions.appendChat({ role: 'assistant', text: `⚠️ ${msg}` });
       if (voiceReply) speak(msg, afterReply);
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setStreaming('');
-      setBusy(false);
+      if (inflight.current?.controller === controller) inflight.current = null;
+      if (live()) {
+        abortRef.current = null;
+        setStreaming('');
+        setStatus('');
+        setBusy(false);
+      }
+    }
+  };
+
+  /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
+  const confirmSend = async (a: PendingAction) => {
+    const res = await executePendingAction(a);
+    if (!res.ok) throw new Error(res.message);
+    setPending((p) => p.filter((x) => x.id !== a.id));
+    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}` });
+  };
+  const cancelSend = (a: PendingAction) => {
+    tap();
+    setPending((p) => p.filter((x) => x.id !== a.id));
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : `카톡 · ${a.room}`})` });
+  };
+  /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
+  const undo = async (u: Undoable) => {
+    tap();
+    setUndos((l) => l.filter((x) => x.id !== u.id));
+    try {
+      actions.appendChat({ role: 'assistant', text: `↩ ${await undoAction(u, actions)}` });
+    } catch (e) {
+      Alert.alert('되돌리지 못했어요', describeError(e));
     }
   };
 
@@ -567,19 +632,51 @@ export default function Chat() {
     }, 350);
   };
 
-  /** ⏹ 정지: 생성 중인 답을 즉시 취소하고 입력을 돌려준다(클로드의 멈춤처럼). */
+  /**
+   * ⏹ 정지: 생성 중인 답을 즉시 취소한다(클로드의 멈춤처럼). 아직 아무것도 바뀌지 않았으면 보낸 말을
+   * 대화에서 빼고 입력칸(사진·파일 포함)으로 되돌려 고쳐 보낼 수 있게 하고, 이미 한 일이 있으면 알려 준다.
+   */
   const stop = () => {
     tap();
+    const job = inflight.current;
+    inflight.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     stopSpeaking();
     setStreaming('');
+    setStatus('');
     setBusy(false);
+    if (!job) return;
+    if (job.wrote.length) {
+      actions.appendChat({ role: 'assistant', text: `⏹ 멈춤 — 이미 실행된 작업: ${describeToolRun(job.wrote)}` });
+      return;
+    }
+    if (job.turnId) actions.removeChatTurn(job.turnId);
+    if (!draftRef.current.trim()) setDraft(job.text);
+    if (job.imgs.length) setImages((prev) => (prev.length ? prev : job.imgs));
+    if (job.atts.length) setFiles((prev) => (prev.length ? prev : job.atts));
   };
 
   useEffect(() => {
     sendRef.current = send;
   });
+
+  /** ✏️ 수정: 내가 보낸 말을 입력칸으로 가져온다(앞의 📷·📎 표시는 뺀다). 고쳐서 ↑로 다시 보내면 된다. */
+  const editMine = (text: string) => {
+    tap();
+    setDraft(text.replace(/^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/, ''));
+    setTimeout(() => inputRef.current?.focus(), 50);
+  };
+
+  // 업데이트 뒤 처음 열면 '새로 생긴 기능'을 한 번만 도로시 말로 보여 준다(저장소를 다 읽은 뒤에만 — 덮어쓰기 방지).
+  useEffect(() => {
+    if (!loaded) return;
+    whatsNewOnce()
+      .then((notes) => {
+        if (notes) actions.appendChat({ role: 'assistant', text: notes });
+      })
+      .catch(() => {});
+  }, [loaded, actions]);
 
   // ＋ 버튼: 사진/카메라 첨부 메뉴.
   const plusMenu = () => {
@@ -653,6 +750,10 @@ export default function Chat() {
                   {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
                   <Text selectable style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
                 </View>
+                {/* ✏️ 수정: 보낸 말을 입력칸으로 가져와 고쳐서 다시 보낸다. */}
+                <Pressable onPress={() => editMine(item.text)} hitSlop={6} style={[styles.copyBtn, { alignSelf: 'flex-end' }]}>
+                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✏️ 수정</Text>
+                </Pressable>
               </View>
             );
           }
@@ -678,13 +779,31 @@ export default function Chat() {
           );
         }}
         ListFooterComponent={
-          streaming ? (
-            <View style={[styles.bubble, { alignSelf: 'flex-start', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
-              <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
-            </View>
-          ) : busy ? (
-            <ActivityIndicator style={{ alignSelf: 'flex-start', margin: 8 }} />
-          ) : null
+          <View style={{ gap: 8 }}>
+            {streaming ? (
+              <View style={[styles.bubble, { alignSelf: 'flex-start', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
+                <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
+              </View>
+            ) : null}
+            {busy && (!streaming || status) ? (
+              <View style={styles.statusRow}>
+                <ActivityIndicator size="small" />
+                {status ? <Text style={{ color: t.subtext, fontSize: 13 }}>{status}</Text> : null}
+              </View>
+            ) : null}
+            {pending.map((a) => (
+              <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
+            ))}
+            {!busy && undos.length > 0 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {undos.map((u) => (
+                  <Pressable key={u.id} onPress={() => undo(u)} hitSlop={6} style={[styles.undoChip, { borderColor: t.border, backgroundColor: t.card }]}>
+                    <Text style={{ color: t.text, fontSize: 12 }} numberOfLines={1}>↩ 되돌리기 · {u.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </View>
         }
       />
       {/* 화면 밖에서 메시지를 카드로 그려 PNG로 캡처한다(🖼️ 이미지 버튼). 레이아웃엔 영향 없음. */}
@@ -923,5 +1042,7 @@ const styles = StyleSheet.create({
   voiceBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   quickChip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
   modePill: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', marginHorizontal: 8, marginVertical: 4 },
+  undoChip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, maxWidth: '100%' },
   clear: { position: 'absolute', top: 6, right: 12 },
 });

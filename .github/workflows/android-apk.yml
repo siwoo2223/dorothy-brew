@@ -109,7 +109,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
+          # Release notes = the commit titles since the previous release. The app shows them in the
+          # update card and once as '새로 생긴 기능' after updating. Any failure here just leaves the
+          # changes list out; the release itself is always published.
+          NOTES="$RUNNER_TEMP/notes.md"
+          PREV="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+          CHANGES=""
+          if [ -n "$PREV" ]; then
+            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
+          fi
+          {
+            if [ -n "$CHANGES" ]; then
+              echo "## 새로 생긴 것·고친 것"
+              echo "$CHANGES"
+              echo
+            fi
+            echo "휴대폰에서 이 페이지를 열고 dorothy.apk를 눌러 설치하세요. 커밋 ${GITHUB_SHA::7}"
+          } > "$NOTES"
           gh release create "$TAG" "$RUNNER_TEMP/dorothy.apk#도로시.apk" \
             --title "도로시 (빌드 ${{ github.run_number }})" \
-            --notes "휴대폰에서 이 페이지를 열고 dorothy.apk를 눌러 설치하세요. 커밋 ${GITHUB_SHA::7}" \
+            --notes-file "$NOTES" \
             --latest

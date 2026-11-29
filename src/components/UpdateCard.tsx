@@ -3,7 +3,7 @@ import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Button, Card, Title } from './ui';
 import { useTheme } from '../lib/theme';
-import { CURRENT_BUILD, RELEASES_PAGE, UpdateCheck, checkForUpdate, downloadAndInstall } from '../lib/update';
+import { CURRENT_BUILD, RELEASES_PAGE, UpdateCheck, checkForUpdate, cleanReleaseNotes, downloadAndInstall } from '../lib/update';
 
 export function UpdateCard() {
   const t = useTheme();
@@ -58,6 +58,9 @@ export function UpdateCard() {
 
   const available = result?.available;
   const latestBuild = result?.latest?.build;
+  // 릴리스 노트(새로 생긴 것). 설치 안내 문구는 빼고 보여 준다. 길면 앞부분만.
+  const notes = cleanReleaseNotes(result?.latest?.notes ?? '');
+  const notesLabel = available ? '이번 업데이트로 바뀌는 것' : latestBuild && latestBuild === CURRENT_BUILD ? '지금 버전에서 바뀐 것' : '';
 
   return (
     <Card style={available ? { borderColor: t.accent } : undefined}>
@@ -70,6 +73,12 @@ export function UpdateCard() {
       {available ? (
         <>
           <Body>새 업데이트가 있어요 (빌드 {latestBuild}). 아래 버튼으로 바로 받아서 설치할 수 있어요.</Body>
+          {!!notes && (
+            <View style={[styles.notes, { borderColor: t.border, backgroundColor: t.bg }]}>
+              <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700' }}>{notesLabel}</Text>
+              <Text style={{ color: t.text, fontSize: 14, lineHeight: 21 }} numberOfLines={14}>{notes}</Text>
+            </View>
+          )}
           {installing && (
             <View style={styles.barTrack}>
               <View style={[styles.barFill, { width: `${Math.round(progress * 100)}%`, backgroundColor: t.accent }]} />
@@ -85,6 +94,12 @@ export function UpdateCard() {
       ) : (
         <>
           <Body muted>{checking ? '확인하는 중…' : result ? '최신 버전이에요. 👍' : '업데이트를 확인해 보세요.'}</Body>
+          {!!notes && !!notesLabel && (
+            <View style={[styles.notes, { borderColor: t.border, backgroundColor: t.bg }]}>
+              <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700' }}>{notesLabel}</Text>
+              <Text style={{ color: t.text, fontSize: 14, lineHeight: 21 }} numberOfLines={14}>{notes}</Text>
+            </View>
+          )}
           <Button label={checking ? '확인 중…' : '업데이트 확인'} onPress={() => check()} disabled={checking} variant="ghost" />
         </>
       )}
@@ -102,4 +117,5 @@ export function UpdateCard() {
 const styles = StyleSheet.create({
   barTrack: { height: 10, borderRadius: 6, backgroundColor: 'rgba(127,127,127,0.25)', overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: 6 },
+  notes: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 10, gap: 4 },
 });
