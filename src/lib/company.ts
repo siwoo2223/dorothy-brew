@@ -431,8 +431,8 @@ async function getData(params: Record<string, string>): Promise<string> {
   }
   const text = await res.text();
   if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
-  // The server also answers 404 for a table that does not exist or is blocked (passwords, tokens, passports).
-  if (res.status === 404 && text.includes('table_not_found_or_blocked')) throw new Error('그 표는 없거나, 민감 정보라 도로시가 볼 수 없게 막혀 있어요. company_tables로 표 이름을 확인해 주세요.');
+  // A table that does not exist or is blocked (passwords, tokens, passports): newer servers answer 400, older 404.
+  if (!res.ok && text.includes('table_not_found_or_blocked')) throw new Error('그 표는 없거나, 민감 정보라 도로시가 볼 수 없게 막혀 있어요. company_tables로 표 이름을 확인해 주세요.');
   if (res.status === 404) throw new Error('범용 읽기 API(dorothy_data.php)가 서버에 아직 없어요. 회사 서버 배포를 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
@@ -514,6 +514,8 @@ export async function fetchCompanyAggregate(opts: {
     const msg = e instanceof Error ? e.message : String(e);
     // An older server answers 400 unknown_mode: say so plainly instead of a raw error.
     if (/unknown_mode/.test(msg)) throw new Error('회사 서버가 아직 합계 기능을 몰라요(서버 업데이트 필요). company_rows로 행을 읽어 주세요.');
+    // The server refuses to total a money column whose currency it cannot tell (so ₱ and ₩ are never added).
+    if (/currency_unknown/.test(msg)) throw new Error('이 금액 칸은 통화(₱/₩)를 알 수 없어 서버가 합계를 거절했어요. 통화 칸으로 거르거나(filters) company_finance·company_receivables를 쓰세요.');
     throw e;
   }
 }

@@ -388,6 +388,9 @@ export type Receivables = {
   unpriced: number; // shipments left out because no rate is set (not counted in any total)
   customer: { customerId: number; name: string; nameEn: string } | null; // set when one customer was asked for
   items: ReceivableItem[]; // that customer's unpaid shipments
+  /** Full calls only (newer server): storage and FCL dues, and the per-currency total that equals the
+   *  balance-sheet receivable (shipments + storage + FCL). null when the server did not send them. */
+  extra: { storage: Money[]; fcl: Money[]; grandTotal: Money[] } | null;
 };
 /** ok = exact data; old_server = the server does not know mode=receivables yet; error = could not load. */
 export type ReceivablesResult = { kind: 'ok'; data: Receivables } | { kind: 'old_server' } | { kind: 'error' };
@@ -448,6 +451,14 @@ export function parseReceivables(text: string): Receivables | null {
       }))
       .filter((x) => x.customerId > 0 && x.byCurrency.length > 0),
     unpriced: int((rv.counts as Row)?.unpriced) ?? 0,
+    extra:
+      rv.grand_total && typeof rv.grand_total === 'object'
+        ? {
+            storage: moneyList((rv.other as Row | undefined)?.storage),
+            fcl: moneyList((rv.other as Row | undefined)?.fcl),
+            grandTotal: moneyList(rv.grand_total),
+          }
+        : null,
     customer: c && typeof c === 'object' ? { customerId: int(c.customer_id) ?? 0, name: str(c.name), nameEn: str(c.name_en) } : null,
     items: asArr(rv.items).map((x) => ({
       shipmentId: int(x.shipment_id) ?? 0,
@@ -529,8 +540,12 @@ function agingText(c: CurrencyAging): string {
 /** The receivables payload as short Korean lines for Dorothy. maxCustomers caps the customer list. */
 export function receivablesBrief(r: Receivables, maxCustomers = 15): string {
   const L: string[] = [];
-  L.push(`[미수금] 받을 돈, 서버 계산(재무상태표와 같은 기준, 서버 시각 ${r.asOf || '알 수 없음'}). 경과일은 창고 도착일부터. ₱와 ₩는 따로.`);
-  L.push(`- 합계: ${r.totals.length ? r.totals.map(agingText).join(' / ') : '없음'}`);
+  L.push(`[미수금] 받을 돈, 서버가 실제 영수증 계산으로 냄(서버 시각 ${r.asOf || '알 수 없음'}). 경과일은 창고 도착일부터. ₱와 ₩는 따로.`);
+  L.push(`- 화물 미수 합계: ${r.totals.length ? r.totals.map(agingText).join(' / ') : '없음'}`);
+  if (r.extra) {
+    L.push(`- 그 밖에 보관료 미수 ${moneyJoin(r.extra.storage)} · FCL 미수 ${moneyJoin(r.extra.fcl)}`);
+    L.push(`- 전체 미수(화물+보관료+FCL, 재무상태표 미수금과 같은 기준): ${moneyJoin(r.extra.grandTotal)}`);
+  }
   const list = r.customers.slice(0, Math.max(0, maxCustomers));
   if (list.length) {
     L.push(`- 고객별(큰 순${r.customers.length > list.length ? `, ${r.customers.length}곳 중 ${list.length}곳` : ''}):`);
