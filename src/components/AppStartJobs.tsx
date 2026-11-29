@@ -9,6 +9,7 @@ import { companyConfigured } from '../lib/company';
 import { logError } from '../lib/errorLog';
 import { takeDroppedAccounts } from '../lib/google';
 import { manilaDayKey } from '../lib/manilaTime';
+import { keepBriefingArmed } from '../lib/morningBrief';
 import { ensureProactiveRegistered } from '../lib/proactive';
 import { autoBackupIfDue as recordingsIfDue } from '../lib/recordings';
 import { syncCarrierSchedule } from '../lib/sailingSync';
@@ -111,6 +112,8 @@ export function AppStartJobs() {
         if (Date.now() - last < EVERY_MS) return;
         await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});
         await step('register', ensureProactiveRegistered);
+        // 아침 브리핑 알림 2주치 예약 유지(예전 '매일 반복' 하나는 날짜별로 바꾼다).
+        await step('brief', keepBriefingArmed);
         // 업데이트 확인은 오래 걸리는 녹음 올리기와 상관없으니 따로 바로 시작한다.
         const updateJob = step('update', async () => {
           const u = await checkForUpdate();

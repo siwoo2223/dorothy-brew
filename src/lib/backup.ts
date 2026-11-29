@@ -6,6 +6,7 @@ import { logError } from './errorLog';
 import * as google from './google';
 import { peekIncoming, peekIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
+import * as meetings from './meetings';
 import type { AppState } from './store';
 
 /**
@@ -28,6 +29,9 @@ const LAST_ERROR_KEY = 'dorothy.backupLastError';
 const DAY_KEY = 'dorothy.backupDay';
 const RETRY_AT_KEY = 'dorothy.backupRetryAt';
 const HISTORY_SENT_KEY = 'dorothy.backupHistorySent';
+/** 가득 차서 따로 떼어 둔 옛 기록 파일(dorothy-history-<n>.jsonl, InboxStore.kt)과 이미 올린 것 목록. */
+const ROTATED_HISTORY = /^dorothy-history-\d+\.jsonl$/;
+const ROTATED_SENT_KEY = 'dorothy.backupHistoryRotated';
 
 export type Backup = {
   version: 1 | 2;
@@ -70,6 +74,8 @@ export type Backup = {
   calls?: callStore.CallData;
   /** 이 폰에만 있던 작은 설정(비밀 아님): 업무 패턴의 '내 이름', 받아쓰기로 배운 단어장. */
   device?: { companyOwner?: string; voiceVocab?: unknown };
+  /** 회의 녹음 기록(제목·요약·받아쓰기 — 녹음 파일은 크기 때문에 빼고). */
+  meetings?: meetings.MeetingsBackup;
 };
 
 /** 저장소 밖에서 따로 저장하는 작은 설정 칸(store.tsx KEYS에 없음). */
@@ -214,7 +220,10 @@ export async function readStoredState(failed?: string[]): Promise<AppState> {
     out.briefingHour = null;
   }
   const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
-  const pendingMem = await peekIncoming<AppState['memories'][number]>('memories').then((b) => b.items).catch(() => []);
+  // 확인을 기다리는 '확인할 기억'(pending)은 아직 기억이 아니다 — 백업에 기억으로 싣지 않는다.
+  const pendingMem = await peekIncoming<AppState['memories'][number] & { pending?: boolean }>('memories')
+    .then((b) => b.items.filter((m) => !m.pending))
+    .catch(() => []);
   const pendingCand = await peekIncoming<AppState['todoCandidates'][number]>('todoCandidates').then((b) => b.items).catch(() => []);
   const pendingStyle = await peekIncomingStyle().catch(() => null);
   const memIds = new Set(arr<{ id: string }>(out.memories).map((m) => m.id));
@@ -257,7 +266,11 @@ export async function backupStatus(): Promise<BackupStatus> {
 export async function backupToDrive(s?: AppState): Promise<{ name: string; size: number; account: string }> {
   const account = await google.driveAccountEmail();
   const state = s ?? (await readStoredState());
-  const json = JSON.stringify({ ...buildBackup(state, await callStore.exportCallData()), device: await readDeviceSettings() });
+  const json = JSON.stringify({
+    ...buildBackup(state, await callStore.exportCallData()),
+    device: await readDeviceSettings(),
+    meetings: (await meetings.exportMeetings()) ?? undefined,
+  });
   // 파일 이름 시각은 마닐라 기준(정렬용).
   const m = new Date(Date.now() + 8 * 3600_000);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -273,7 +286,15 @@ export async function backupToDrive(s?: AppState): Promise<{ name: string; size:
   await AsyncStorage.setItem(LAST_OK_KEY, JSON.stringify(done)).catch(() => {});
   await AsyncStorage.removeItem(LAST_ERROR_KEY).catch(() => {});
   // 카톡·문자 알림 기록 파일도(바뀌었을 때만). 실패해도 백업 자체는 성공으로 둔다.
-  await uploadHistoryIfChanged(folderId, account).catch((e) => logError('backup.history', e));
+  // 떼어 둔 옛 기록을 먼저 올린다: 그게 드라이브에 없는데 지금 파일(새로 시작해 작다)로 덮어쓰면 드라이브에서 옛 기록이 빠진다.
+  const rotatedOk = await uploadRotatedHistory(folderId, account).then(
+    () => true,
+    (e) => {
+      logError('backup.history', e);
+      return false;
+    },
+  );
+  if (rotatedOk) await uploadHistoryIfChanged(folderId, account).catch((e) => logError('backup.history', e));
   return { name: res.name, size: res.size, account };
 }
 
@@ -287,7 +308,8 @@ async function uploadHistoryIfChanged(folderId: string, account: string): Promis
   const sentRaw = await AsyncStorage.getItem(HISTORY_SENT_KEY).catch(() => null);
   const sent = sentRaw ? (JSON.parse(sentRaw) as { size: number; id: string; account: string }) : null;
   if (sent && sent.size === info.size && sent.account === account) return;
-  const [existing] = await google.listDriveFiles(folderId, { nameContains: HISTORY_FILE, max: 1, email: account });
+  // 이름이 정확히 같은 것만(드라이브의 'name contains'는 떼어 둔 dorothy-history-1.jsonl 같은 것도 고를 수 있다).
+  const existing = (await google.listDriveFiles(folderId, { nameContains: HISTORY_FILE, max: 20, email: account })).find((f) => f.name === HISTORY_FILE);
   const up = await google.uploadFileUriToDrive({
     folderId,
     name: HISTORY_FILE,
@@ -297,6 +319,32 @@ async function uploadHistoryIfChanged(folderId: string, account: string): Promis
     email: account,
   });
   await AsyncStorage.setItem(HISTORY_SENT_KEY, JSON.stringify({ size: info.size, id: up.id, account }));
+}
+
+/**
+ * 기록 파일이 40MB를 넘으면 폰은 지우지 않고 dorothy-history-<n>.jsonl로 떼어 두고 새 파일을 시작한다(InboxStore.kt).
+ * 떼어 둔 파일은 다시 바뀌지 않으므로 계정마다 한 번씩만 같은 이름으로 올린다. 드라이브에 같은 이름·같은 크기가
+ * 있으면 건너뛰고, 크기가 다르면(다른 폰의 것) 덮어쓰지 않고 새로 올린다.
+ */
+async function uploadRotatedHistory(folderId: string, account: string): Promise<void> {
+  const dir = FileSystem.documentDirectory;
+  if (!dir) return;
+  const names = (await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])).filter((n) => ROTATED_HISTORY.test(n)).sort();
+  if (!names.length) return;
+  const raw = await AsyncStorage.getItem(ROTATED_SENT_KEY).catch(() => null);
+  const parsed: unknown = raw ? JSON.parse(raw) : [];
+  const sent = Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  for (const name of names) {
+    const tag = `${account}|${name}`;
+    if (sent.includes(tag)) continue;
+    const uri = `${dir}${name}`;
+    const info = await FileSystem.getInfoAsync(uri);
+    if (!info.exists || !('size' in info) || !info.size) continue;
+    const same = (await google.listDriveFiles(folderId, { nameContains: name, max: 20, email: account })).find((f) => f.name === name && f.size === info.size);
+    if (!same) await google.uploadFileUriToDrive({ folderId, name, mimeType: 'application/x-ndjson', uri, email: account });
+    sent.push(tag);
+    await AsyncStorage.setItem(ROTATED_SENT_KEY, JSON.stringify(sent));
+  }
 }
 
 let autoRun: Promise<void> | null = null;
@@ -363,4 +411,9 @@ export async function restoreFromDrive(): Promise<Backup | null> {
 /** 백업 안의 통화 요약·처리 기록을 되살린다(앱 저장소 밖 파일이라 따로). 새로 생긴 요약 수. */
 export async function restoreCallData(b: Backup): Promise<number> {
   return b.calls ? callStore.importCallData(b.calls) : 0;
+}
+
+/** 백업 안의 회의 기록을 되살린다(앱 저장소 밖 파일이라 따로). 새로 생긴 회의 수. */
+export async function restoreMeetings(b: Backup): Promise<number> {
+  return b.meetings ? meetings.importMeetings(b.meetings) : 0;
 }

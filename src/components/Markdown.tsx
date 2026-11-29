@@ -1,14 +1,18 @@
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { openCiteUrl } from '../lib/citeLink';
 import { numericColumns, parseBlocks, parseInline, tableWidths, type Align, type Seg } from '../lib/markdown';
 import { useTheme } from '../lib/theme';
+import { MessagePressContext } from './MessageMenu';
 
 /**
  * A small, dependency-free Markdown renderer for Dorothy's replies, so answers read like the Claude
  * app: bold, lists, headings, inline code, links, quotes, rules, ``` code blocks and | tables |.
  * Consecutive plain lines are drawn as ONE Text so a long-press selection can run across them
  * (Android cannot carry a selection from one Text into the next). Parsing lives in lib/markdown.ts.
+ * Inside a chat bubble (MessagePressContext) long-press opens the message menu instead, so the text is
+ * not natively selectable there (partial copy is the menu's '글자 선택'); a link long-press opens that menu too.
  */
 
 // 표·코드·인용의 선·배경: 밝은/어두운 화면, 카메라 위 흰 글씨 어디서나 보이는 중간 회색.
@@ -17,12 +21,13 @@ const SHADE = 'rgba(127,127,127,0.12)';
 
 function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: number }) {
   const t = useTheme();
+  const press = useContext(MessagePressContext);
   return (
     <>
       {segs.map((seg, i) => {
         if (seg.url) {
           return (
-            <Text key={i} style={{ color: t.accent, textDecorationLine: 'underline' }} onPress={() => Linking.openURL(seg.url!).catch(() => {})}>
+            <Text key={i} style={{ color: t.accent, textDecorationLine: 'underline' }} onPress={() => openCiteUrl(seg.url!) || Linking.openURL(seg.url!).catch(() => {})} onLongPress={press?.onLongPress}>
               {seg.text}
             </Text>
           );
@@ -48,6 +53,7 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
 /** | 표 | → 테두리 있는 칸. 열 너비를 맞춰 줄이 가지런하고, 넓으면 옆으로 밀어 본다. */
 function Table({ header, rows, align, color, size, fit }: { header: string[] | null; rows: string[][]; align: Align[]; color: string; size: number; fit?: number }) {
   const fs = size - 1;
+  const selectable = useContext(MessagePressContext) == null;
   const all = header ? [header, ...rows] : rows;
   // 금액·숫자 열은 머리글까지 오른쪽 정렬, 이미지로 맞출 때도 덜 줄인다.
   const numeric = numericColumns(rows, all[0]?.length ?? 0);
@@ -62,7 +68,7 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
               const textAlign = align[ci] ?? (numeric[ci] ? 'right' : 'left');
               return (
                 <View key={ci} style={[styles.td, { width: widths[ci] }, ci < r.length - 1 && styles.tdLine]}>
-                  <Text selectable style={{ color, fontSize: fs, lineHeight: Math.round(fs * 1.4), fontWeight: head ? '700' : '400', textAlign }}>
+                  <Text selectable={selectable} style={{ color, fontSize: fs, lineHeight: Math.round(fs * 1.4), fontWeight: head ? '700' : '400', textAlign }}>
                     <Inline segs={parseInline(cell)} color={color} size={fs} />
                   </Text>
                 </View>
@@ -88,6 +94,8 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
 export function Markdown({ text, color, size = 15, fit }: { text: string; color: string; size?: number; fit?: number }) {
   const lh = size * 1.5;
   const blocks = useMemo(() => parseBlocks(text), [text]);
+  // 대화 말풍선 안이면 길게 누르기가 메뉴를 연다: OS 글자 선택은 끈다.
+  const selectable = useContext(MessagePressContext) == null;
 
   return (
     <View>
@@ -97,7 +105,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
             return <View key={idx} style={{ height: 6 }} />;
           case 'h':
             return (
-              <Text key={idx} selectable style={{ color, fontWeight: '800', fontSize: size + (b.level === 1 ? 4 : b.level === 2 ? 2 : 1), marginTop: idx ? 4 : 0, lineHeight: (size + 6) * 1.3 }}>
+              <Text key={idx} selectable={selectable} style={{ color, fontWeight: '800', fontSize: size + (b.level === 1 ? 4 : b.level === 2 ? 2 : 1), marginTop: idx ? 4 : 0, lineHeight: (size + 6) * 1.3 }}>
                 <Inline segs={parseInline(b.text)} color={color} size={size + 2} />
               </Text>
             );
@@ -105,7 +113,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
             return (
               <View key={idx} style={[styles.li, b.indent ? { marginLeft: b.indent * 14 } : null]}>
                 <Text style={{ color, fontSize: size, lineHeight: lh, fontWeight: b.ordered ? '600' : '400' }}>{b.marker}</Text>
-                <Text selectable style={{ color, fontSize: size, lineHeight: lh, flex: 1 }}>
+                <Text selectable={selectable} style={{ color, fontSize: size, lineHeight: lh, flex: 1 }}>
                   <Inline segs={parseInline(b.text)} color={color} size={size} />
                 </Text>
               </View>
@@ -114,7 +122,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
             return (
               <View key={idx} style={styles.quote}>
                 <View style={styles.quoteBar} />
-                <Text selectable style={{ color, opacity: 0.85, fontSize: size, lineHeight: lh, flex: 1 }}>
+                <Text selectable={selectable} style={{ color, opacity: 0.85, fontSize: size, lineHeight: lh, flex: 1 }}>
                   <Inline segs={parseInline(b.text)} color={color} size={size} />
                 </Text>
               </View>
@@ -123,7 +131,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
             return <View key={idx} style={styles.hr} />;
           case 'code': {
             const code = (
-              <Text selectable style={{ color, fontFamily: 'monospace', fontSize: size - 2, lineHeight: Math.round((size - 2) * 1.45) }}>
+              <Text selectable={selectable} style={{ color, fontFamily: 'monospace', fontSize: size - 2, lineHeight: Math.round((size - 2) * 1.45) }}>
                 {b.text}
               </Text>
             );
@@ -138,7 +146,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
             return <Table key={idx} header={b.header} rows={b.rows} align={b.align} color={color} size={size} fit={fit} />;
           default:
             return (
-              <Text key={idx} selectable style={{ color, fontSize: size, lineHeight: lh }}>
+              <Text key={idx} selectable={selectable} style={{ color, fontSize: size, lineHeight: lh }}>
                 <Inline segs={parseInline(b.text)} color={color} size={size} />
               </Text>
             );

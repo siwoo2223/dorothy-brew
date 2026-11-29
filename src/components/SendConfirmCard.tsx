@@ -3,32 +3,53 @@ import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'rea
 
 import { Input } from './ui';
 import type { PendingAction } from '../lib/assistant';
+import { shareToKakao } from '../lib/inbox';
 import { useTheme } from '../lib/theme';
 
+/** 확인 카드를 취소했을 때 남기는 짧은 이름(예: '메일 · a@b.com', '카톡 · 기나', '개발 요청 · 제목'). */
+export function pendingLabel(a: PendingAction): string {
+  if (a.kind === 'gmail') return `메일 · ${a.to}`;
+  if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
+  return `카톡 · ${a.room}`;
+}
+
 /**
- * 보내기 확인 카드: 도로시가 메일·카톡 답장을 준비하면 받는 사람과 내용을 보여 주고, 사장님이
- * [보내기]를 눌러야만 실제로 보낸다. [고치기]로 내용을 바로 고칠 수 있고, [취소]면 아무것도 안 보낸다.
+ * 보내기 확인 카드: 도로시가 메일·카톡 답장·개발 요청을 준비하면 받는 곳과 내용을 보여 주고, 사장님이
+ * [보내기](개발 요청은 [요청 보내기])를 눌러야만 실제로 보낸다. [고치기]로 내용을 바로 고칠 수 있고, [취소]면 아무것도 안 보낸다.
  */
 export function SendConfirmCard({
   action,
   onSend,
   onCancel,
+  shareVia = 'system',
+  onShared,
 }: {
   action: PendingAction;
   /** Sends the (possibly edited) action. Throws with a Korean message when it could not be sent. */
   onSend: (a: PendingAction) => Promise<void>;
   onCancel: (a: PendingAction) => void;
+  /** 바로 답장이 안 될 때 '공유로 보내기'가 여는 곳: kakao = 카톡 공유 화면(방은 사장님이 고름), system = 휴대폰 공유창. */
+  shareVia?: 'kakao' | 'system';
+  /** 공유 화면을 연 뒤(보내기는 거기서 사장님이 누름). */
+  onShared?: (a: PendingAction) => void;
 }) {
   const t = useTheme();
   const isMail = action.kind === 'gmail';
+  const isDev = action.kind === 'devRequest';
+  const hasSubject = isMail || isDev;
   const [editing, setEditing] = useState(false);
-  const [subject, setSubject] = useState(isMail ? action.subject : '');
-  const [text, setText] = useState(isMail ? action.body : action.text);
+  const [subject, setSubject] = useState(action.kind === 'gmail' ? action.subject : action.kind === 'devRequest' ? action.title : '');
+  const [text, setText] = useState(action.kind === 'gmail' ? action.body : action.text);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [showAppendix, setShowAppendix] = useState(false);
 
   const current = (): PendingAction =>
-    action.kind === 'gmail' ? { ...action, subject: subject.trim(), body: text } : { ...action, text: text.trim() };
+    action.kind === 'gmail'
+      ? { ...action, subject: subject.trim(), body: text }
+      : action.kind === 'devRequest'
+        ? { ...action, title: subject.trim() || action.title, text: text.trim() }
+        : { ...action, text: text.trim() };
 
   const send = async () => {
     if (!text.trim() || sending) return;
@@ -43,12 +64,17 @@ export function SendConfirmCard({
     }
   };
 
+  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : '💬 이 답장을 보낼까요?';
+  const to = action.kind === 'gmail' ? action.to : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)' : action.room;
+  // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).
+  const shareText = isDev ? `${subject.trim()}\n\n${text.trim()}` : text;
+
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.accent }]}>
-      <Text style={[styles.title, { color: t.text }]}>{isMail ? '✉️ 이 메일을 보낼까요?' : '💬 이 답장을 보낼까요?'}</Text>
-      <Text style={[styles.label, { color: t.subtext }]}>받는 사람</Text>
-      <Text selectable style={[styles.value, { color: t.text }]}>{isMail ? action.to : action.room}</Text>
-      {isMail && (
+      <Text style={[styles.title, { color: t.text }]}>{title}</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : '받는 사람'}</Text>
+      <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
+      {hasSubject && (
         <>
           <Text style={[styles.label, { color: t.subtext }]}>제목</Text>
           {editing ? (
@@ -64,12 +90,29 @@ export function SendConfirmCard({
       ) : (
         <Text selectable style={[styles.value, { color: t.text }]}>{text}</Text>
       )}
+      {action.kind === 'devRequest' && (
+        <Pressable onPress={() => setShowAppendix((v) => !v)} hitSlop={6} accessibilityRole="button">
+          <Text style={[styles.label, { color: t.subtext }]}>자동 첨부 {showAppendix ? '▾' : '▸'}</Text>
+          <Text selectable style={{ color: t.subtext, fontSize: 12, lineHeight: 18 }}>
+            {showAppendix ? action.appendix : action.appendixNote}
+          </Text>
+        </Pressable>
+      )}
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
           {!isMail && (
-            <Pressable onPress={() => Share.share({ message: text }).catch(() => {})} hitSlop={6}>
-              <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>📤 공유창으로 보내기</Text>
+            <Pressable
+              onPress={() => {
+                // 개발 요청은 카톡이 아니라 휴대폰 공유창으로만(공유는 요청을 보낸 게 아니라서 onShared도 안 부름).
+                const viaKakao = shareVia === 'kakao' && !isDev;
+                const opened = viaKakao ? shareToKakao(shareText) : null;
+                if (opened !== 'kakao' && opened !== 'chooser') Share.share({ message: shareText }).catch(() => {});
+                if (!isDev) onShared?.(current());
+              }}
+              hitSlop={6}
+            >
+              <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>{shareVia === 'kakao' && !isDev ? '📤 카톡 공유 화면으로 보내기' : '📤 공유창으로 보내기'}</Text>
             </Pressable>
           )}
         </View>
@@ -78,9 +121,13 @@ export function SendConfirmCard({
         <Pressable
           onPress={send}
           disabled={sending || !text.trim()}
-          style={[styles.btn, { backgroundColor: t.accent, opacity: sending || !text.trim() ? 0.5 : 1 }]}
+          style={[styles.btn, isDev && { flex: 1.3 }, { backgroundColor: t.accent, opacity: sending || !text.trim() ? 0.5 : 1 }]}
         >
-          {sending ? <ActivityIndicator size="small" color={t.accentText} /> : <Text style={[styles.btnText, { color: t.accentText }]}>보내기</Text>}
+          {sending ? (
+            <ActivityIndicator size="small" color={t.accentText} />
+          ) : (
+            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : '보내기'}</Text>
+          )}
         </Pressable>
         <Pressable onPress={() => setEditing((e) => !e)} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
           <Text style={[styles.btnText, { color: t.accent }]}>{editing ? '다 고쳤어요' : '고치기'}</Text>
@@ -89,7 +136,9 @@ export function SendConfirmCard({
           <Text style={[styles.btnText, { color: t.subtext }]}>취소</Text>
         </Pressable>
       </View>
-      <Text style={{ color: t.subtext, fontSize: 11 }}>보내기를 눌러야만 보내져요.</Text>
+      <Text style={{ color: t.subtext, fontSize: 11 }}>
+        {isDev ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.' : '보내기를 눌러야만 보내져요.'}
+      </Text>
     </View>
   );
 }
@@ -101,6 +150,6 @@ const styles = StyleSheet.create({
   value: { fontSize: 14, lineHeight: 20 },
   input: { fontSize: 14, paddingVertical: 8 },
   row: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  btn: { flex: 1, borderRadius: 12, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', minHeight: 40 },
+  btn: { flex: 1, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', minHeight: 40 },
   btnText: { fontSize: 14, fontWeight: '700' },
 });

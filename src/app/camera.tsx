@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Markdown } from '../components/Markdown';
 import { chat, describeError } from '../lib/assistant';
+import { checkImage } from '../lib/imageCheck';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { isSpeaking, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
@@ -74,10 +75,16 @@ export default function CameraScreen() {
         setAnswer('카메라 모드는 Claude 두뇌가 필요해요. 설정 → 도로시 두뇌에서 Claude로 바꿔 주세요.');
         return;
       }
+      // 대화창 사진과 같은 확인: 너무 크거나 못 읽는 형식이면 보내지 않고 이유만 보여 준다(보내면 그 턴이 통째로 실패).
+      const frame = checkImage(shot.uri, shot.base64, shot.width, shot.height);
+      if (!frame.img) {
+        setAnswer(`⚠️ ${frame.note ?? '사진을 읽지 못했어요. 다시 시도해 주세요.'}`);
+        return;
+      }
       let streamed = '';
       const reply = await chat(question, getState(), actions, {
         spoken: true,
-        images: [{ base64: shot.base64, mediaType: 'image/jpeg' }],
+        images: [{ base64: frame.img.base64, mediaType: frame.img.mediaType }],
         onToken: (tok) => { streamed += tok; setAnswer(streamed); },
       });
       setAnswer(reply);

@@ -21,6 +21,16 @@ export type Followup = {
   createdAt: string;
   /** Where it came from, e.g. "카카오톡", "부재중 전화", "문자". */
   source?: string;
+  /** 'owe' = 사장님이 해 줄 것(답장·처리 — 기본, 예전 항목엔 없음), 'awaiting' = 상대가 사장님께 줄 것(받을 것: 패킹리스트·인보이스·CBM·입금 등). */
+  direction?: 'owe' | 'awaiting';
+  /** 언제까지(ISO). 받을 것은 보통 연결된 배 서류마감 하루 전. */
+  dueAt?: string;
+  /** 기한을 어떻게 잡았는지 한 줄(예: "HMM 18차 서류마감 12/03 하루 전"). */
+  dueNote?: string;
+  /** 어디서 연락하는지(재촉 초안·상대가 답했는지 확인용): 카톡 방 이름 / 문자 번호 / 메일 주소. */
+  via?: { kind: 'kakao' | 'sms' | 'gmail'; to: string; threadId?: string; subject?: string };
+  /** 기한 알림(expo-notifications) id — 처리하거나 지우면 취소한다. */
+  notificationId?: string;
 };
 
 /** A recurring reminder: fires every day, or every week on `weekday`, at hour:minute. */
@@ -38,12 +48,21 @@ export type Routine = {
   createdAt: string;
 };
 
+/**
+ * 기억이 어디서 왔는지. said = 사장님이 대화에서 말함(ref = 그 대화 턴 id, 'manual'이면 기억 화면에서 직접 적음),
+ * inferred = 도로시가 메시지·통화 등에서 알아내 사장님이 '확인할 기억'에서 맞다고 한 것, import = 가져오기.
+ * 예전 기억엔 없다(화면엔 '예전 기억').
+ */
+export type MemorySource = { kind: 'said' | 'inferred' | 'import'; ref?: string; at: string };
+
 export type Memory = {
   id: string;
   /** e.g. "가족", "건강", "취향", "일" */
   category: string;
   content: string;
   createdAt: string;
+  /** 어디서 왔는지(없으면 예전 기억). */
+  source?: MemorySource;
 };
 
 /** A booking/sailing Dorothy read from the forwarder's schedule photo. Dates are ISO (YYYY-MM-DD). */
@@ -92,9 +111,15 @@ export type TodoCandidate = {
   who: string;
   /** ISO datetime when it's due, or absent → becomes a 회신 대기 instead of a timed task. */
   dueAt?: string;
-  /** The room it came from. */
+  /** The room it came from ('통화: 홍길동' for one found in a call summary). */
   room: string;
   createdAt: string;
+  /** 'call' = 통화 요약, 'meeting' = 회의 녹음에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
+  source?: 'call' | 'meeting';
+  /** 관련 화물·항차·B/L 번호(들렸을 때). */
+  shipment?: string;
+  /** 통화 요약에서 왔으면 그 요약의 id. */
+  callId?: string;
 };
 
 /** A personal expense Dorothy recorded, usually read from a receipt/payment photo. */
@@ -145,7 +170,22 @@ export type ChatTurn = {
   replyTo?: { role: 'user' | 'assistant'; text: string };
   /** 도로시 답에만: 어느 두뇌가 답했는지(짧은 후속 질문이 같은 두뇌로 이어지게). 예전 대화엔 없음. */
   model?: 'local' | 'server' | 'haiku' | 'opus';
+  /** 도로시가 먼저 확인해 올린 말(백그라운드)에 붙은 답장·재촉 초안. 채팅의 보내기 확인 카드로 보이고, 사장님이 눌러야만 보내진다. */
+  drafts?: ChatDraft[];
+  /** A 화면의 아침 인사(하루 한 번): 그날 브리핑에서 고른 항목들(마크다운 한 줄씩). 말 아래에 누르면 그 화면이 열리는 줄로 보인다. */
+  morning?: { day: string; items: string[] };
+  /** A 화면: 이 말에 붙은 '등록 전 할 일 후보' id들. 아직 남은 후보만 체크 줄로 보인다(할 일로 넣기·고치기·나중에). */
+  todoIds?: string[];
 };
+
+/**
+ * 도로시가 미리 써 둔 보낼 글(PendingAction과 같은 모양 + 누구 건지·처리 상태). status가 있으면 이미 보냈거나
+ * 취소한 것이라 카드를 다시 띄우지 않는다. followupId: 보내면 같이 정리할 회신 대기.
+ */
+export type ChatDraft = (
+  | { id: string; kind: 'kakao'; room: string; text: string; app?: string }
+  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
+) & { who?: string; followupId?: string; status?: 'sent' | 'cancelled' };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
 export type SavedDoc = {

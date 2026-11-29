@@ -112,8 +112,9 @@ export const VOICE_VOCAB =
 /**
  * hint: 폰이 실시간으로 받아쓴 초안. 서버가 '오디오에 실제로 있는 말'만 고치도록 기준으로 쓴다
  * (소리가 거의 없을 때 용어 목록으로 문장을 지어내던 문제 방지). 앱 쪽 voiceGuard도 한 번 더 거른다.
+ * opts: 회의 녹음처럼 긴 녹음은 형식(mime)과 더 긴 기다림(timeoutMs)을 준다(기본은 받아쓰기용 wav·7초).
  */
-export async function transcribeAudio(audioUri: string, vocab?: string, hint?: string): Promise<string> {
+export async function transcribeAudio(audioUri: string, vocab?: string, hint?: string, opts?: { mime?: string; timeoutMs?: number }): Promise<string> {
   if (!endpointUrl || !token || !audioUri) return '';
   const url = endpointUrl.includes('dorothy_report.php')
     ? endpointUrl.replace('dorothy_report.php', 'dorothy_transcribe.php')
@@ -124,13 +125,13 @@ export async function transcribeAudio(audioUri: string, vocab?: string, hint?: s
     if (!base64) return '';
     // 너무 오래 매달리지 않도록 타임아웃(초과하면 ''로 → 호출측이 폰 인식 결과로 보냄).
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 7000);
+    const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 7000);
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'X-Dorothy-Token': token, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
         audio_base64: base64,
-        mime: 'audio/wav',
+        mime: opts?.mime ?? 'audio/wav',
         ...(vocab ? { vocab: vocab.slice(0, 2000) } : {}),
         ...(hint ? { hint: hint.slice(0, 1000) } : {}),
       }),

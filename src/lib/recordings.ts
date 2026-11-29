@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
 import * as callStore from './callStore';
+import { todosFromCallSummary } from './callTodos';
 import { logError } from './errorLog';
 import * as gemini from './gemini';
 import * as google from './google';
@@ -66,6 +67,14 @@ export async function getCallSummaries(): Promise<CallSummary[]> {
 }
 // 같은 녹음(파일명)은 한 번만 저장한다 — 로컬 백업 경로와 드라이브 경로가 겹쳐 같은 통화가 두 번 요약되지 않게.
 const appendSummary = (entry: CallSummary) => callStore.addSummary(entry);
+/**
+ * 새 요약을 저장하고, 새로 들어갔으면 그 통화에서 사장님이 할 일을 후보로 뽑는다(등록 전 후보, 실패해도 무시).
+ * 앱에서 올릴 때와 백그라운드(음성만) 둘 다 여기로 온다.
+ */
+async function saveSummary(entry: CallSummary): Promise<void> {
+  if (!(await appendSummary(entry))) return;
+  await todosFromCallSummary(entry).catch((e) => logError('rec.todos', e));
+}
 /** 이미 요약이 저장된 녹음 파일명 집합(두 경로가 중복 처리하지 않게 공유). */
 const summarizedNames = () => callStore.summarizedNames();
 export async function clearCallSummaries() { await callStore.clearSummaries(); }
@@ -212,7 +221,7 @@ export async function backupNow(onProgress?: (p: Progress) => void, opts: RunOpt
           const summary = await summarizeLocalRecording(uri, base64, name, opts.audioOnly);
           // 통화 시각: 파일 이름(_YYMMDD_HHMMSS) → 없으면 파일 수정 시각.
           const recordedAt = parseRecordedAt(name) ?? (mtime ? new Date(mtime * 1000).toISOString() : undefined);
-          await appendSummary({ id: `${Date.now()}-${i}`, name, at: new Date().toISOString(), summary, recordedAt });
+          await saveSummary({ id: `${Date.now()}-${i}`, name, at: new Date().toISOString(), summary, recordedAt });
           alreadySummarized.add(name);
           res.summarized++;
         } catch (e) {
@@ -341,7 +350,7 @@ export async function summarizeDriveFolder(
       }
       // 통화 시각: 파일 이름(_YYMMDD_HHMMSS) → 없으면 드라이브에 올라간 시각.
       const recordedAt = parseRecordedAt(f.name) ?? f.createdTime;
-      await appendSummary({ id: `drive-${f.id}`, name: f.name, at: new Date().toISOString(), summary, recordedAt });
+      await saveSummary({ id: `drive-${f.id}`, name: f.name, at: new Date().toISOString(), summary, recordedAt });
       done.add(f.id);
       res.summarized++;
       consecutiveFails = 0;

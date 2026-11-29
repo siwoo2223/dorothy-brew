@@ -61,6 +61,11 @@ jobs:
           npx tsc --noEmit
           npx expo lint
 
+      # Pure-logic regression tests (tests/*.test.ts with node --test; no network, no device): quick quote,
+      # dates and holidays, Markdown, the updater's APK choice, FX/voice/sheet/task/finance parsers, PERSONA tools.
+      - name: Tests
+        run: npm test
+
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install
 
@@ -168,6 +173,11 @@ jobs:
         run: |
           npx tsc --noEmit
           npx expo lint
+
+      # Pure-logic regression tests (tests/*.test.ts with node --test; no network, no device): quick quote,
+      # dates and holidays, Markdown, the updater's APK choice, FX/voice/sheet/task/finance parsers, PERSONA tools.
+      - name: Tests
+        run: npm test
 
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install

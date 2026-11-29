@@ -4,16 +4,21 @@ import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, ScrollVie
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Body, Button, Card, Title } from '../components/ui';
+import { BriefCard } from '../components/BriefCard';
 import { FeedMenuButton } from '../components/FeedMenu';
 import { UpdateChip } from '../components/AppStartJobs';
-import { briefing, describeError } from '../lib/assistant';
+import { describeError } from '../lib/assistant';
 import { CallRecord, isMissed, syncCalls, todaysCalls } from '../lib/calls';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { openDialer, openSmsDraft } from '../lib/contacts';
 import { handOffToChat } from '../lib/draftHandoff';
 import {
+  awaitingDueLabel,
+  awaitingIsNow,
   cachedTodayEvents,
   companyWeek,
+  followupDraftPrompt,
+  isAwaiting,
   freshTodayEvents,
   manilaDateLabel,
   overnightLine,
@@ -30,6 +35,7 @@ import { companyFinance, companyReceivables, money, type Finance, type Receivabl
 import { callLogGranted } from '../lib/inbox';
 import { LAYOUT } from '../lib/layout';
 import { manilaDayKey } from '../lib/manilaTime';
+import { buildAndCache, todaysBrief } from '../lib/morningBrief';
 import { useStore } from '../lib/store';
 import { Theme, useTheme } from '../lib/theme';
 import type { Followup, Task } from '../lib/types';
@@ -38,10 +44,12 @@ import { speak, stopSpeaking, useSpeaking } from '../lib/voice';
 // 저녁엔 하루를 마무리하며 '놓친 것'을 점검하도록 도로시에게 보낼 글(입력칸에만 넣는다 — 보내기는 사장님이).
 const MISSED_REVIEW =
   '오늘 내가 놓친 게 있는지 점검해줘. 기한이 오늘이거나 지난 할 일, 아직 회신 안 한 사람, 등록 안 한 할 일 후보, 부재중 전화를 짧게 모아서 내일로 넘길지 지금 처리할지 알려줘. 없으면 "오늘 놓친 건 없어요"라고만 해줘.';
-/** 회신 대기 줄을 누르면 대화 입력칸에 넣는 글(할 일 화면의 '답장 문구'와 같은 글). 보내지는 않는다. */
-const replyDraft = (f: Followup) => `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.`;
-/** 전화로 갚을 회신(부재중 전화에서 온 것)은 '연락 대기'에, 나머지 회신은 '지금 할 일'에. */
-const isCallFollowup = (f: Followup) => /전화|통화|부재중/.test(f.source ?? '') || f.what === '전화 회신';
+/**
+ * 전화로 갚을 회신(부재중 전화에서 온 것)은 '연락 대기'에, 나머지 회신은 '지금 할 일'에. 받을 것은 따로.
+ * 통화 요약에서 찾아 등록한 할 일(출처 '통화: 상대')은 전화 회신이 아니라 해 줄 일이라 '지금 할 일'에.
+ */
+const isCallFollowup = (f: Followup) =>
+  !isAwaiting(f) && !/^통화:\s/.test(f.source ?? '') && (/전화|통화|부재중/.test(f.source ?? '') || f.what === '전화 회신');
 
 /** 회사 숫자는 2분, 일정은 5분 안에 다시 들어오면 그대로 둔다(당겨서 새로고침은 언제나 새로). */
 const COMPANY_TTL = 2 * 60_000;
@@ -75,7 +83,10 @@ export default function Today() {
   const [cal, setCal] = useState<Cal>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [brief, setBrief] = useState('');
+  const [briefAt, setBriefAt] = useState('');
   const [briefLoading, setBriefLoading] = useState(false);
+  // 오늘 아침(알림 전)에 미리 만들어 둔 브리핑이 있으면 그 시각 — 아래 링크가 '바로 보기'가 된다.
+  const [cachedAt, setCachedAt] = useState('');
   const companyAt = useRef(0);
   const calAt = useRef(0);
   const spoke = useRef(false);
@@ -90,6 +101,9 @@ export default function Today() {
   /** 이 폰 안의 것: 할 일 후보, 오늘 통화, 밤사이 한 줄(권한이 켜진 것만). */
   const loadLocal = useCallback(async () => {
     actions.reloadTodoCandidates().catch(() => {});
+    todaysBrief()
+      .then((c) => alive.current && setCachedAt(c?.builtAt ?? ''))
+      .catch(() => {});
     const granted = await callLogGranted().catch(() => false);
     if (alive.current) setCallsOn(granted);
     if (granted) {
@@ -162,24 +176,44 @@ export default function Today() {
     briefRunning.current = true;
     setBriefLoading(true);
     try {
-      const text = await briefing(getState());
-      if (alive.current) setBrief(text);
+      const { text, cache } = await buildAndCache(getState());
+      if (alive.current) {
+        setBrief(text);
+        setBriefAt(cache?.builtAt ?? '');
+        if (cache) setCachedAt(cache.builtAt);
+      }
     } catch (e) {
-      if (alive.current) setBrief(describeError(e));
+      if (alive.current) {
+        setBrief(describeError(e));
+        setBriefAt('');
+      }
     } finally {
       briefRunning.current = false;
       if (alive.current) setBriefLoading(false);
     }
   }, [getState]);
 
-  // 아침 정리 알림(/today?brief=1)으로 열렸으면 도로시 정리를 바로 만든다(그 알림을 누른 것으로 충분).
-  // 파라미터는 지워 둔다: 다음 날 알림을 또 누르면 다시 만든다.
+  /** 오늘 미리 만들어 둔 브리핑이 있으면 바로 보여 주고, 없으면 지금 만든다. */
+  const openBrief = useCallback(async () => {
+    const c = await todaysBrief().catch(() => null);
+    if (c) {
+      if (alive.current) {
+        setBrief(c.text);
+        setBriefAt(c.builtAt);
+      }
+      return;
+    }
+    runBriefing();
+  }, [runBriefing]);
+
+  // 아침 정리 알림(/today?brief=1)으로 열렸으면: 알림 전에 만들어 둔 게 있으면 바로, 없으면 지금 만든다
+  // (그 알림을 누른 것으로 충분). 파라미터는 지워 둔다: 다음 날 알림을 또 누르면 다시 연다.
   useFocusEffect(
     useCallback(() => {
       if (params.brief !== '1' || !loaded || !state.apiKey || briefRunning.current) return;
       router.setParams({ brief: undefined });
-      runBriefing();
-    }, [params.brief, loaded, state.apiKey, router, runBriefing]),
+      openBrief();
+    }, [params.brief, loaded, state.apiKey, router, openBrief]),
   );
 
   if (!loaded) return <ActivityIndicator style={{ marginTop: insets.top + 40 }} color={t.accent} />;
@@ -198,7 +232,11 @@ export default function Today() {
   const open = state.tasks.filter((x) => !x.done && x.dueAt && Date.parse(x.dueAt) <= endOfToday.getTime());
   const due = [...open].sort((a, b) => (a.dueAt ?? '').localeCompare(b.dueAt ?? ''));
   const openFollowups = (state.followups ?? []).filter((f) => f && !f.done);
-  const replyFollowups = openFollowups.filter((f) => !isCallFollowup(f)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  const replyFollowups = openFollowups.filter((f) => !isCallFollowup(f) && !isAwaiting(f)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  // 받을 것(상대가 줄 것): 기한이 지났거나 이틀 안인 것만 '지금 할 일'에(나머지는 할 일 화면에).
+  const awaitingNow = openFollowups
+    .filter((f) => isAwaiting(f) && awaitingIsNow(f, nowMs))
+    .sort((a, b) => (a.dueAt ?? a.createdAt ?? '').localeCompare(b.dueAt ?? b.createdAt ?? ''));
   const callFollowups = openFollowups.filter(isCallFollowup);
   const candidates = state.todoCandidates ?? [];
   const deadlines = sailingDeadlines(state.sailings, now);
@@ -241,7 +279,18 @@ export default function Today() {
         title: `${f.who} · ${f.what}`,
         sub: [f.source, waited ? `${waited} 회신 대기` : '회신 대기'].filter(Boolean).join(' · '),
         label: '초안',
-        onPress: () => toChatDraft(replyDraft(f)),
+        onPress: () => toChatDraft(followupDraftPrompt(f)),
+      };
+    }),
+    ...awaitingNow.map((f) => {
+      const due = awaitingDueLabel(f, nowMs);
+      return {
+        key: `a-${f.id}`,
+        dot: due.late ? t.danger : t.warn,
+        title: `${f.who} · ${f.what}`,
+        sub: ['받을 것', due.text || `${waitedLabel(f.createdAt, nowMs)} 기다림`, f.dueNote].filter(Boolean).join(' · '),
+        label: '재촉',
+        onPress: () => toChatDraft(followupDraftPrompt(f)),
       };
     }),
     ...deadlines.filter((d) => d.days > 0).map((d) => ({ key: d.key, dot: t.warn, title: d.title, sub: d.sub, onPress: () => go('/schedule') })),
@@ -257,6 +306,11 @@ export default function Today() {
         ]
       : []),
   ];
+  // 도로시가 알아낸 '확인할 기억': 할 일 수에는 세지 않는 조용한 한 줄(맨 끝).
+  const memQueue = state.memoryQueue ?? [];
+  const memRows: Row[] = memQueue.length
+    ? [{ key: 'memq', dot: t.border, title: `확인할 기억 ${memQueue.length}개`, sub: `${memQueue[memQueue.length - 1].content} — 맞는지 확인`, onPress: () => go('/memory') }]
+    : [];
   const TODO_MAX = 5;
 
   // ── 2. 이번 주 출항·도착 ──
@@ -337,7 +391,7 @@ export default function Today() {
   const weekVisible = weekItems.length > 0 || week?.kind === 'error' || (week?.kind === 'ok' && week.data.partial) || (configured && week === null);
   const moneyVisible = configured;
   const cards = [
-    { id: 'todo', show: todoRows.length > 0, has: todoRows.length > 0, label: '지금 할 일' },
+    { id: 'todo', show: todoRows.length > 0 || memRows.length > 0, has: todoRows.length > 0, label: '지금 할 일' },
     { id: 'week', show: weekVisible, has: weekItems.length > 0, label: '이번 주 출항·도착' },
     { id: 'money', show: moneyVisible, has: moneyHas, label: '돈' },
     { id: 'contact', show: contactRows.length > 0, has: contactRows.length > 0, label: '연락 대기' },
@@ -381,8 +435,8 @@ export default function Today() {
   const companyLoading = configured && (week === null || (rcv === null && fin === null));
 
   return (
-    // 상태 표시줄 아래부터 그린다(스크롤한 글이 시계·배터리 아이콘 밑으로 비치지 않게).
-    <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: t.bg }}>
+    // 상태 표시줄 아래부터 그린다(스크롤한 글이 시계·배터리 아이콘 밑으로 비치지 않게). A 화면은 위에 머리줄(‹ 대화 · ☰)이 있어 띄울 필요가 없다.
+    <View style={{ flex: 1, paddingTop: LAYOUT === 'a' ? 0 : insets.top, backgroundColor: t.bg }}>
       <ScrollView
         contentContainerStyle={[styles.container, { paddingTop: 10 }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.accent} colors={[t.accent]} />}
@@ -424,22 +478,20 @@ export default function Today() {
           </Card>
         )}
 
-        {(briefLoading || !!brief) && (
-          <Card>
-            <Title>☀️ 도로시 정리</Title>
-            {briefLoading ? <ActivityIndicator color={t.accent} /> : <Body>{brief}</Body>}
-          </Card>
-        )}
+        <BriefCard text={brief} loading={briefLoading} builtAt={briefAt} onRebuild={runBriefing} />
 
         {/* ── 1. 지금 할 일 ── */}
         {rank('todo') > 0 && (
-          <FeedCard t={t} rank={rank('todo')} title="지금 할 일" meta={`${todoRows.length}건`} top>
+          <FeedCard t={t} rank={rank('todo')} title="지금 할 일" meta={todoRows.length ? `${todoRows.length}건` : undefined} top={todoRows.length > 0}>
             {todoRows.slice(0, TODO_MAX).map((r, i) => (
               <FeedRow key={r.key} t={t} row={r} first={i === 0} />
             ))}
             {todoRows.length > TODO_MAX && (
               <FeedRow t={t} first={false} row={{ key: 'more', dot: 'transparent', title: `외 ${todoRows.length - TODO_MAX}건 · 할 일 전체 보기`, onPress: () => go('/tasks') }} />
             )}
+            {memRows.map((r) => (
+              <FeedRow key={r.key} t={t} row={r} first={todoRows.length === 0} />
+            ))}
           </FeedCard>
         )}
 
@@ -579,7 +631,13 @@ export default function Today() {
           ) : (
             !!state.apiKey &&
             !brief &&
-            !briefLoading && <QuietLink t={t} text="☀️ 도로시에게 오늘 자세한 정리 받기" onPress={runBriefing} />
+            !briefLoading && (
+              <QuietLink
+                t={t}
+                text={cachedAt ? `☀️ 오늘 정리 바로 보기 (${timeOf(Date.parse(cachedAt))}에 만들어 둠)` : '☀️ 도로시에게 오늘 자세한 정리 받기'}
+                onPress={openBrief}
+              />
+            )
           )}
         </View>
       </ScrollView>
