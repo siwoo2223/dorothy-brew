@@ -89,7 +89,8 @@ export default function ShipmentDetail() {
       )}
 
       <Pressable
-        onPress={() => router.navigate({ pathname: '/chat', params: { ask: `${no} 화물 영수증 금액(견적)이랑 미수금 정확히 계산해줘.` } })}
+        // 입력칸에만 채운다(바로 보내지 않음) — 고치거나 ↑를 눌러야 보내진다.
+        onPress={() => router.navigate({ pathname: '/chat', params: { fill: `${no} 화물 영수증 금액(견적)이랑 미수금 정확히 계산해줘.` } })}
         style={({ pressed }) => [styles.askBtn, { borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
       >
         <Text style={{ color: t.accent, fontWeight: '700' }}>💵 이 화물 영수증·금액 계산받기</Text>

@@ -91,7 +91,6 @@ function sniffMedia(b64: string): string {
   return 'image/jpeg';
 }
 
-const COMPANY_REQUEST = '회사 현황 요약해줘. 통관·배송중·입고 상태별 건수랑 이번 달 손익을 그래프로 보여줘.';
 // '+' 첨부 메뉴는 사진·카메라·파일만 고른다. 미리 써 둔 안내문은 넣지 않는다:
 // 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다(사진만 보내면 send()의 기본 질문이 붙는다).
 
@@ -172,7 +171,7 @@ export default function Chat() {
   // Cancels the in-flight reply when the ⏹ stop button is pressed.
   const abortRef = useRef<AbortController | null>(null);
   const router = useRouter();
-  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; company?: string; ask?: string }>();
+  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string }>();
   const canListen = voiceInputAvailable();
 
   // 제안 문구는 저절로 바뀌지 않는다: [적용]을 누르려는 순간 다른 문구로 바뀌면 원치 않는 게 들어가므로.
@@ -434,13 +433,19 @@ export default function Chat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.plan]);
 
-  // Opened with ?company=1 (the home screen's 회사 현황 card): ask for the company summary.
+  // Opened with ?fill=<글> (e.g. a shipment page button): only puts the text in the input — nothing
+  // is sent until the owner edits or taps ↑ (no one-tap canned prompts).
   useEffect(() => {
-    if (!params.company) return;
-    router.setParams({ company: undefined });
-    sendRef.current(COMPANY_REQUEST);
+    if (!params.fill) return;
+    const text = params.fill;
+    router.setParams({ fill: undefined });
+    // 한 박자 뒤에 넣는다(파라미터를 지우는 렌더와 겹치지 않게). 정리 함수로 취소하지 않는다: 위 setParams가 곧바로 다시 돌린다.
+    setTimeout(() => {
+      setDraft((d) => (d.trim() ? `${d.replace(/\s*$/, '')}\n${text}` : text));
+      inputRef.current?.focus();
+    }, 80);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.company]);
+  }, [params.fill]);
 
   // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
   useEffect(() => {
