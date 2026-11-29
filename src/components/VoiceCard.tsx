@@ -1,9 +1,11 @@
-import { Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { hideStandbyShortcut, showStandbyShortcut } from '../lib/notifications';
 import { useStore, VoiceOnOpen } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { voiceInputAvailable } from '../lib/voice';
+import { forgetVoiceWord, learnedWords, loadVoiceVocab, subscribeVoiceVocab } from '../lib/voiceVocab';
 import { Body, Button, Card, Title } from './ui';
 
 const OPTIONS: { value: VoiceOnOpen; label: string }[] = [
@@ -15,6 +17,18 @@ const OPTIONS: { value: VoiceOnOpen; label: string }[] = [
 export function VoiceCard() {
   const t = useTheme();
   const { state, actions } = useStore();
+  // 받아쓰기에서 사장님이 두 번 고친 단어(다음부터 그 단어로 알아듣게 인식기에 알려 준다).
+  const [learned, setLearned] = useState<string[]>(() => learnedWords());
+  useEffect(() => {
+    const unsub = subscribeVoiceVocab(() => setLearned(learnedWords()));
+    loadVoiceVocab().catch(() => {});
+    return unsub;
+  }, []);
+  const forget = (word: string) =>
+    Alert.alert('배운 단어 지우기', `'${word}'를 지울까요? 다음부터 이 단어를 따로 챙기지 않아요.`, [
+      { text: '취소', style: 'cancel' },
+      { text: '지우기', style: 'destructive', onPress: () => { forgetVoiceWord(word).catch(() => {}); } },
+    ]);
   if (!voiceInputAvailable()) {
     return (
       <Card>
@@ -44,7 +58,7 @@ export function VoiceCard() {
       <View style={styles.hr} />
       <Body>🎙️ 말로 입력하기</Body>
       <Body muted>
-        입력칸을 <Text style={{ fontWeight: '700' }}>길게 누르고</Text> 말한 뒤 손을 떼요. 짧게 누르면 평소처럼 글을 써요. 오른쪽 🎤는 한 번 눌러 받아쓰고 다시 눌러 멈춰요.
+        입력칸을 <Text style={{ fontWeight: '700' }}>길게 누르고</Text> 말한 뒤 손을 떼요. 누른 채 왼쪽으로 밀면 취소돼요. 짧게 누르면 평소처럼 글을 써요. 오른쪽 🎤는 한 번 눌러 받아쓰고 ■를 눌러 멈춰요. 도로시가 말할 때 화면을 누르면 멈춰요.
       </Body>
       <View style={styles.toggleRow}>
         <View style={{ flex: 1 }}>
@@ -73,6 +87,20 @@ export function VoiceCard() {
           trackColor={{ true: t.accent }}
         />
       </View>
+      <View style={styles.hr} />
+      <Body>📚 배운 단어</Body>
+      <Body muted>받아쓴 글에서 같은 단어를 두 번 고쳐 보내면 기억해서, 다음부터 그 단어로 더 잘 알아들어요(예: 차량 → 출항). 누르면 지울 수 있어요.</Body>
+      {learned.length > 0 ? (
+        <View style={styles.row}>
+          {learned.map((w) => (
+            <Pressable key={w} onPress={() => forget(w)} accessibilityLabel={`${w} 지우기`} style={[styles.pill, { borderColor: t.border }]}>
+              <Text style={{ color: t.text }}>{w}  ✕</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : (
+        <Body muted>아직 없어요.</Body>
+      )}
       {Platform.OS === 'android' && (
         <>
           <View style={styles.hr} />

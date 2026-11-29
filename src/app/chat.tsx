@@ -56,8 +56,9 @@ import { readAttachment, type Attached } from '../lib/fileRead';
 import type { ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
-import { extractWakeCommand, speak, stopSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
+import { extractWakeCommand, isSpeaking, setVoiceHints, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceHints, voiceInputAvailable } from '../lib/voice';
 import { acceptRefinement } from '../lib/voiceGuard';
+import { buildVoiceVocab, loadVoiceVocab, peopleNames, recordCorrections, subscribeVoiceVocab } from '../lib/voiceVocab';
 
 
 type Phase = 'off' | 'wake' | 'command' | 'busy';
@@ -76,14 +77,18 @@ function sniffMedia(b64: string): string {
 }
 
 const COMPANY_REQUEST = '회사 현황 요약해줘. 통관·배송중·입고 상태별 건수랑 이번 달 손익을 그래프로 보여줘.';
-// 아래 상수들은 '+' 첨부 메뉴에서 사진/파일을 고를 때 미리 채우는 안내문이다.
-// (빠른 버튼 줄은 없앴다 — 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다.)
-const RECEIPT_PROMPT =
-  '이 영수증/결제 사진(여러 장이면 각각)을 읽어줘. 총액·통화(페소/원)·날짜·가게명을 그대로 읽어서 add_expense로 지출 기록에 저장하고, 사진에 없는 값은 비워 둬. 저장 후 한 줄로만 확인해줘.';
-const DOC_PROMPT =
-  '이 서류 사진/파일(여러 장이면 전부)을 읽어서 정리해줘. 먼저 어떤 서류인지 판별하고(선하증권 B/L, 상업송장 Commercial Invoice, 패킹리스트 Packing List, 수출신고필증, 도착통지서 Arrival Notice, D/O, 견적서, 세금계산서 등), 종류에 맞는 핵심 정보를 글자 그대로 뽑아서 보기 좋은 표로 정리해줘. 그다음 이 서류로 할 만한 걸 한 줄로 제안해줘(견적·항차·지출로 저장할지, 워드·엑셀·PDF로 만들지). 사진에 없는 값은 절대 지어내지 말고 비워 둬. 글자가 흐리면 "불명확"이라고 표시해줘.';
-const EXCEL_PROMPT =
-  '올려드린 엑셀/표를 정리해줘. ①지저분한 빈 줄·중복·깨진 칸을 정리하고 ②거래처별·월별·품목별 등 의미 있는 기준으로 묶어서 합계·소계를 내고 ③한눈에 보이게 표로 보여줘. 큰 숫자 비교는 그래프도 함께. 그리고 "깔끔한 엑셀 파일로 다시 만들어 보관함에 저장할까요?"라고 물어보고, 원하면 create_file(엑셀)로 만들어줘. 숫자는 파일에 있는 그대로만 쓰고 지어내지 마.';
+// '+' 첨부 메뉴는 사진·카메라·파일만 고른다. 미리 써 둔 안내문은 넣지 않는다:
+// 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다(사진만 보내면 send()의 기본 질문이 붙는다).
+
+/** '도로시 말하는 중' 화면 탭 판별: 이만큼 안 움직이고 짧게 눌렀을 때만 '그만'으로 본다(스크롤은 제외). */
+const TAP_SLOP = 12;
+const TAP_MAX_MS = 500;
+/** 입력칸을 누른 채 왼쪽으로 이만큼 밀면 듣기를 취소한다. */
+const SLIDE_CANCEL_PX = 80;
+/** 홈 🎙️·'바로 듣기'로 연 받아쓰기는 말이 멈추면 저절로 끝낸다(예전처럼, 대신 바로 보내지 않고 입력칸에). */
+const OPEN_DICTATE_IDLE = { afterSpeechMs: 2500, silentMs: 8000 };
+/** 🎤 받아쓰기는 생각할 시간을 넉넉히 두고, 오래 조용하면 마이크를 끈다. */
+const TAP_DICTATE_IDLE = { afterSpeechMs: 20000, silentMs: 20000 };
 
 /** 새 대화 첫 화면 인사: 시간대 + 사장님 이름(있으면). 클로드처럼 이름으로 맞아 준다. */
 function greetLine(name: string): string {
@@ -109,7 +114,6 @@ export default function Chat() {
   );
   const useAi = aiSuggest.length > 0 && !!state.apiKey && state.model !== 'local';
   const suggestions = useAi ? aiSuggest : ruleSuggest;
-  const emptyPicks = suggestions.slice(0, 5);
   // Photo(s)/screenshot(s) attached to the next message (Claude can read them).
   const [images, setImages] = useState<Img[]>([]);
   // 파일 첨부(PDF·엑셀·워드·텍스트 등). PDF는 Claude가 직접 읽고, 나머지는 내용을 뽑아 전달.
@@ -184,6 +188,24 @@ export default function Chat() {
   const [focused, setFocused] = useState(false);
   const draftRef = useRef('');
   draftRef.current = draft;
+  // 받아쓰기로 입력칸에 들어간 글(사장님이 고치기 전). 보낼 때 비교해서, 같은 고침이 두 번이면 그 단어를 배운다.
+  const voiceBase = useRef<string | null>(null);
+  // '📚 배웠어요' 알림(잠깐만 보여 준다).
+  const [learnedNote, setLearnedNote] = useState('');
+  // 입력칸을 누른 채 왼쪽으로 밀어 취소하기: 누른 곳의 x 좌표.
+  const holdX = useRef(0);
+  // 도로시가 말하는 중(■ 그만 표시) + 화면 탭으로 멈추기 판별용 터치 시작점.
+  const speaking = useSpeaking();
+  const touchStart = useRef<{ x: number; y: number; at: number } | null>(null);
+  // 받아쓰기 힌트 단어(배운 단어·이름·회사 용어)를 인식기에 알려 둔다.
+  const [vocabVer, setVocabVer] = useState(0);
+  useEffect(() => {
+    loadVoiceVocab().catch(() => {});
+    return subscribeVoiceVocab(() => setVocabVer((v) => v + 1));
+  }, []);
+  useEffect(() => {
+    setVoiceHints(buildVoiceVocab({ name: state.profile?.name, people: peopleNames(state.followups, state.todoCandidates) }));
+  }, [state.profile?.name, state.followups, state.todoCandidates, vocabVer]);
   // 키보드를 내리면(뒤로 가기) 입력칸이 비어 있을 때 포커스를 풀어, 다시 '길게 눌러 말하기'를 받게 한다.
   // (안드로이드는 키보드만 내려도 입력칸 포커스가 남아 있어, 그대로 두면 길게 누르기가 안 먹는다.)
   useEffect(() => {
@@ -195,8 +217,9 @@ export default function Chat() {
 
   /** 회사 Gemini로 다시 받아써서, 폰 초안을 '고친' 결과일 때만 돌려준다(아니면 null → 폰 초안 유지). */
   const refineVoice = async (said: string, audioUri: string, capMs?: number): Promise<string | null> => {
-    const nm = getState().profile.name?.trim();
-    const job = transcribeAudio(audioUri, nm ? `${nm}, ${VOICE_VOCAB}` : VOICE_VOCAB, said).catch(() => '');
+    // 인식기에 준 것과 같은 단어 목록(배운 단어·이름·회사 용어)을 Gemini에도 준다.
+    const vocab = voiceHints().join(', ') || VOICE_VOCAB;
+    const job = transcribeAudio(audioUri, vocab, said).catch(() => '');
     const better = capMs ? await Promise.race([job, new Promise<string>((r) => setTimeout(() => r(''), capMs))]) : await job;
     return acceptRefinement(said, better);
   };
@@ -225,12 +248,23 @@ export default function Chat() {
           });
           return;
         }
-        setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + ' ' : '') + said);
+        const prev = draftRef.current;
+        const next = (prev.trim() ? prev.replace(/\s*$/, '') + ' ' : '') + said;
+        draftRef.current = next;
+        setDraft(next);
+        voiceBase.current = next;
         if (refine) {
           setRefining(true);
           refineVoice(said, audioUri!).then((better) => {
             setRefining(false);
-            if (better && better !== said) setDraft((d) => (d.endsWith(said) ? d.slice(0, d.length - said.length) + better : d));
+            if (!better || better === said) return;
+            // 사장님이 아직 안 고쳤을 때만 바꿔 넣는다.
+            const d = draftRef.current;
+            if (!d.endsWith(said)) return;
+            const fixed = d.slice(0, d.length - said.length) + better;
+            draftRef.current = fixed;
+            setDraft(fixed);
+            if (voiceBase.current === d) voiceBase.current = fixed;
           });
         }
         return;
@@ -293,6 +327,8 @@ export default function Chat() {
     },
   );
   const listening = voice.state === 'listening';
+  // 내가 마이크로 말하는 중(대기 모드의 '도로시야' 듣기는 빼고): 이때만 입력칸·＋·↑를 잠근다.
+  const micActive = listening && !standby;
 
   function listenForWake() {
     if (phase.current !== 'wake') return;
@@ -345,7 +381,8 @@ export default function Chat() {
     if (requested === 'standby') {
       if (phase.current === 'off') setStandby(true);
     } else if (phase.current === 'off' && voice.state !== 'listening') {
-      voice.start();
+      // 말한 내용은 바로 보내지 않고 입력칸에 넣는다(고친 뒤 ↑). 빨간 ■로 언제든 멈출 수 있다.
+      voice.dictateStart({ idle: OPEN_DICTATE_IDLE, quiet: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.voice]);
@@ -419,6 +456,36 @@ export default function Chat() {
     // Allow one follow-up without the name; silence falls back to waiting for "도로시야".
     phase.current = 'command';
     listenForCommand();
+  };
+
+  // 대기 모드에서 답이 말 없이 끝났으면(⏹ 정지 등) 다시 "도로시야"를 기다린다(말하는 중이면 afterReply가 맡는다).
+  useEffect(() => {
+    if (busy || phase.current !== 'busy') return;
+    const id = setTimeout(() => {
+      if (phase.current === 'busy' && !isSpeaking() && !abortRef.current) {
+        phase.current = 'wake';
+        listenForWake();
+      }
+    }, 400);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
+
+  /** ■ 그만 / 화면 탭: 도로시 말을 멈춘다. 대기 모드면 바로 다음 말을 듣는다. */
+  const stopTalking = () => {
+    if (!isSpeaking()) return;
+    stopSpeaking();
+    if (phase.current !== 'off' && !abortRef.current) afterReply();
+  };
+  const onRootTouchStart = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    touchStart.current = isSpeaking() ? { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, at: Date.now() } : null;
+  };
+  const onRootTouchEnd = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    const s0 = touchStart.current;
+    touchStart.current = null;
+    if (!s0 || !isSpeaking()) return;
+    const moved = Math.abs(e.nativeEvent.pageX - s0.x) > TAP_SLOP || Math.abs(e.nativeEvent.pageY - s0.y) > TAP_SLOP;
+    if (!moved && Date.now() - s0.at < TAP_MAX_MS) stopTalking();
   };
 
   const pickImage = async (camera: boolean) => {
@@ -514,6 +581,13 @@ export default function Chat() {
     const label = `${imgTag}${fileTag}${message || (imgs.length ? '사진' : atts.length ? atts.map((a) => a.name).join(', ') : '')}`;
     actions.appendChat({ role: 'user', text: label, replyTo: replCtx ?? undefined });
     const voiceReply = spoken || phase.current !== 'off';
+    // 대기 모드: 답하는 동안 듣기를 멈춘다(도로시가 자기 목소리를 '도로시야'로 듣지 않게). 답한 뒤 afterReply가 다시 듣는다.
+    if (phase.current !== 'off') {
+      phase.current = 'busy';
+      listeningFor.current = null;
+      if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+      voice.cancel();
+    }
     // 답장 대상이 있으면 도로시가 어떤 말에 답하는지 알도록 인용을 앞에 붙인다(화면엔 깔끔한 인용 바로 표시).
     const quoted = replCtx ? `(아래는 ${replCtx.role === 'user' ? '내' : '도로시'} 이전 메시지에 대한 답장이에요 — 인용: "${replCtx.text}")\n\n` : '';
     // 텍스트로 뽑은 파일(엑셀·워드·txt 등)은 메시지 앞에 내용으로 붙이고, PDF는 문서블록으로 보낸다.
@@ -581,23 +655,59 @@ export default function Chat() {
     sendRef.current = send;
   });
 
-  // ＋ 버튼: 사진/카메라 첨부 메뉴.
+  /** ↑ 전송(입력칸): 받아쓴 글을 고쳐서 보냈으면 고친 단어를 센다(같은 고침 두 번이면 다음부터 그 단어로 알아듣는다). */
+  const sendDraft = () => {
+    const base = voiceBase.current;
+    voiceBase.current = null;
+    const sent = draft;
+    if (base && base.trim() !== sent.trim()) {
+      recordCorrections(base, sent)
+        .then((learned) => {
+          if (!learned.length) return;
+          setLearnedNote(`📚 '${learned.join("', '")}' 기억했어요 — 다음부터 더 잘 알아들어요`);
+          setTimeout(() => setLearnedNote(''), 5000);
+        })
+        .catch(() => {});
+    }
+    send(sent);
+  };
+
+  // 입력칸 '길게 눌러 말하기' 덮개: 키보드가 없고, 입력칸이 비었고, 다른 일을 안 할 때만.
+  const holdOverlay = canListen && !focused && !draft && !busy && !standby && !transcribing;
+  // 누르는 도중 덮개가 사라지면(답이 오거나 대기 모드가 켜짐) 손을 뗀 것으로 처리한다(듣기가 안 끝나는 것 방지).
+  useEffect(() => {
+    if (!holdOverlay && holdRef.current) {
+      holdRef.current = false;
+      voice.pushEnd();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holdOverlay]);
+
+  /** 누른 채 왼쪽으로 밀었을 때: 듣기를 취소한다(들은 말은 버림). */
+  const cancelHold = () => {
+    if (!holdRef.current) return;
+    holdRef.current = false;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    voice.cancel();
+    setPtt(false);
+  };
+
+  // ＋ 버튼: 사진·카메라·파일 첨부 메뉴(미리 써 둔 문장은 넣지 않는다).
   const plusMenu = () => {
     tap();
     Alert.alert('첨부', '무엇을 보여드릴까요?', [
       { text: '🖼️ 사진 보여주기', onPress: () => chooseImage() },
       { text: '📷 카메라로 찍기', onPress: () => router.push('/camera') },
       { text: '📎 파일 (PDF·엑셀·문서)', onPress: () => pickFile() },
-      { text: '📄 서류 읽기 (B/L·인보이스·패킹)', onPress: () => { setDraft(DOC_PROMPT); chooseImage(); } },
-      { text: '📊 엑셀 정리·합계', onPress: () => { setDraft(EXCEL_PROMPT); pickFile(); } },
-      { text: '🧾 영수증', onPress: () => { setDraft(RECEIPT_PROMPT); chooseImage(); } },
       { text: '취소', style: 'cancel' },
-    ]);
+      // 안드로이드 알림창은 버튼 3개까지만 보여서 '취소'가 안 보인다: 바깥을 누르거나 뒤로 가기로 닫히게.
+    ], { cancelable: true });
   };
 
   return (
     // automaticOffset measures where the screen sits (below the header), so no hand-tuned offset is needed.
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" automaticOffset>
+    // 도로시가 말하는 중에 화면 아무 데나 짧게 누르면 말을 멈춘다(스크롤은 제외).
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" automaticOffset onTouchStart={onRootTouchStart} onTouchEnd={onRootTouchEnd}>
       <FlatList
         ref={list}
         data={visibleChat}
@@ -635,12 +745,7 @@ export default function Chat() {
             <Text style={[styles.emptyTitle, { color: t.text }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext }]}>무엇을 도와드릴까요?</Text>
             <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19 }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>
-            {/* 제안은 누르면 '입력칸에만' 들어간다(바로 전송 X) — 고치거나 ↑로 보낼지 사장님이 정한다. */}
-            {emptyPicks.map((s) => (
-              <Pressable key={s} onPress={() => { tap(); setDraft(s); }} style={[styles.chip, { borderColor: t.border, backgroundColor: t.card }]}>
-                <Text style={{ color: t.text }}>{s}</Text>
-              </Pressable>
-            ))}
+            {/* 미리 써 둔 제안 칩은 두지 않는다(실수로 눌리던 문제). 제안은 아래 한 줄 + [적용] 버튼으로만. */}
           </View>
         }
         renderItem={({ item }) => {
@@ -702,13 +807,20 @@ export default function Chat() {
           </View>
         </View>
       )}
+      {speaking && (
+        <Pressable onPress={() => { tap(); stopTalking(); }} accessibilityLabel="말 그만" style={[styles.stopTalk, { backgroundColor: t.danger }]}>
+          <Text style={{ color: '#fff', fontSize: 17, fontWeight: '800' }}>■ 그만</Text>
+        </Pressable>
+      )}
       {(voice.error || canListen) && (
         <View style={[styles.voiceBar, { borderTopColor: t.border }]}>
           {voice.error ? (
             <Text style={{ color: t.danger, fontSize: 12, flex: 1 }}>{voice.error}</Text>
           ) : (
             <Text style={{ color: standby ? t.accent : t.subtext, fontSize: 12, flex: 1 }}>
-              {standby
+              {speaking
+                ? '🔊 말하는 중 — 화면을 누르면 멈춰요'
+                : standby
                 ? busy
                   ? '💭 생각하고 있어요…'
                   : listeningFor.current === 'command'
@@ -718,13 +830,15 @@ export default function Chat() {
                   ? '✨ 다듬는 중… 곧 보내요'
                   : listening && ptt
                     ? state.voiceAutoSend
-                      ? '🎙️ 듣고 있어요… 손을 떼면 바로 보내요'
-                      : '🎙️ 듣고 있어요… 손을 떼면 입력칸에 들어가요'
+                      ? '🎙️ 듣고 있어요 · 손 떼면 바로 보내요 · ← 밀면 취소'
+                      : '🎙️ 듣고 있어요 · 손 떼면 입력칸에 · ← 밀면 취소'
                     : listening
-                      ? '🎙️ 듣고 있어요… 다 말하면 ⏹를 눌러요'
+                      ? '🎙️ 듣고 있어요… 다 말하면 ■를 눌러요 (입력칸에 들어가요)'
                       : refining
                         ? '✨ 물류 용어·이름을 다듬는 중… (그동안 고쳐도 돼요)'
-                        : '입력칸을 길게 누르면 말로, 짧게 누르면 글로 입력해요'}
+                        : learnedNote
+                          ? learnedNote
+                          : '입력칸을 길게 누르면 말로, 짧게 누르면 글로 입력해요'}
             </Text>
           )}
           {canListen && (
@@ -784,7 +898,7 @@ export default function Chat() {
         </View>
       )}
       {/* 제안 문구: 입력칸을 눌러도 절대 들어가지 않고, 끝의 [적용] 버튼을 눌렀을 때만 입력칸에 넣는다. */}
-      {!draft.trim() && !listening && !busy && !transcribing && state.chat.length > 0 && suggestions.length > 0 && (
+      {!draft.trim() && !micActive && !busy && !transcribing && suggestions.length > 0 && (
         <View style={[styles.suggestRow, { borderTopColor: t.border, backgroundColor: t.bg }]}>
           <Text numberOfLines={1} style={{ flex: 1, color: t.subtext, fontSize: 13 }}>
             💡 {suggestions[phIdx % suggestions.length]}
@@ -809,9 +923,9 @@ export default function Chat() {
           {/* ＋ 첨부: 사진/카메라 */}
           <Pressable
             onPress={plusMenu}
-            disabled={busy || listening}
+            disabled={busy || micActive}
             accessibilityLabel="첨부"
-            style={[styles.round, { backgroundColor: t.bg, opacity: busy || listening ? 0.4 : 1 }]}
+            style={[styles.round, { backgroundColor: t.bg, opacity: busy || micActive ? 0.4 : 1 }]}
           >
             <Text style={{ fontSize: 22, color: t.text, marginTop: -2 }}>＋</Text>
           </Pressable>
@@ -823,19 +937,20 @@ export default function Chat() {
               ref={inputRef}
               style={{ maxHeight: 120, paddingTop: 10, paddingBottom: 10, borderWidth: 0, backgroundColor: 'transparent' }}
               // 듣는 중엔 받아쓰는 말을 입력칸에 실시간으로 보여준다.
-              value={listening && !standby ? voice.transcript : transcribing ? (pendingVoice || '받아쓰는 중…') : draft}
+              value={micActive ? voice.transcript : transcribing ? (pendingVoice || '받아쓰는 중…') : draft}
               onChangeText={setDraft}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              placeholder={listening && !standby ? '듣고 있어요…' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
-              editable={!(listening && !standby) && !transcribing}
+              placeholder={micActive ? '듣고 있어요…' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
+              editable={!micActive && !transcribing}
               multiline
-              onSubmitEditing={() => send(draft)}
+              onSubmitEditing={sendDraft}
             />
-            {canListen && !focused && !draft && !busy && !standby && !transcribing && (
+            {holdOverlay && (
               <Pressable
                 style={StyleSheet.absoluteFill}
                 onPress={() => inputRef.current?.focus()}
+                onPressIn={(e) => { holdX.current = e.nativeEvent.pageX; }}
                 onLongPress={() => {
                   if (listening) return;
                   tap();
@@ -843,14 +958,18 @@ export default function Chat() {
                   setPtt(true);
                   voice.pushStart();
                 }}
+                // 누른 채 왼쪽으로 밀면 취소(들은 말은 버림).
+                onTouchMove={(e) => {
+                  if (holdRef.current && e.nativeEvent.pageX - holdX.current < -SLIDE_CANCEL_PX) cancelHold();
+                }}
                 onPressOut={() => {
                   if (!holdRef.current) return;
                   holdRef.current = false;
                   voice.pushEnd();
                 }}
                 delayLongPress={400}
-                // 말하는 동안 손가락이 조금 움직여도 끊기지 않게.
-                pressRetentionOffset={{ top: 240, bottom: 240, left: 240, right: 240 }}
+                // 말하는 동안 손가락이 조금 움직여도 끊기지 않게(위로는 넉넉히). 왼쪽으로 크게 밀면 취소된다.
+                pressRetentionOffset={{ top: 200, bottom: 120, left: 120, right: 120 }}
                 accessibilityLabel="짧게 누르면 글쓰기, 길게 누르면 말하기"
               />
             )}
@@ -861,25 +980,26 @@ export default function Chat() {
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : listening && !standby ? (
-            // 듣는 중: 탭하면 멈춘다(모은 말이 입력칸에 들어가 고칠 수 있음).
-            <Pressable onPress={() => { tap(); voice.dictateStop(); voice.pushEnd(); }} accessibilityLabel="듣기 멈춤" style={[styles.round, { backgroundColor: t.danger }]}>
+            // 듣는 중: 탭하면 멈춘다(받아쓰기·꾹 누르기·홈에서 연 듣기 모두, 모은 말이 입력칸에 들어가 고칠 수 있음).
+            <Pressable onPress={() => { tap(); voice.stopAny(); }} accessibilityLabel="듣기 멈춤" style={[styles.round, { backgroundColor: t.danger }]}>
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : draft.trim() || images.length > 0 || files.length > 0 || !canListen ? (
             <Pressable
-              onPress={() => { tap(); send(draft); }}
-              disabled={listening || (!draft.trim() && images.length === 0 && files.length === 0)}
+              onPress={() => { tap(); sendDraft(); }}
+              disabled={micActive || (!draft.trim() && images.length === 0 && files.length === 0)}
               accessibilityLabel="전송"
-              style={[styles.round, { backgroundColor: t.accent, opacity: listening || (!draft.trim() && images.length === 0 && files.length === 0) ? 0.4 : 1 }]}
+              style={[styles.round, { backgroundColor: t.accent, opacity: micActive || (!draft.trim() && images.length === 0 && files.length === 0) ? 0.4 : 1 }]}
             >
               <Text style={{ color: t.accentText, fontSize: 18, fontWeight: '800', marginTop: -1 }}>↑</Text>
             </Pressable>
           ) : (
             <Pressable
               // 🎤 한 번 탭: 받아쓰기 시작(손을 대고 있지 않아도 됨) · 다시 탭(⏹): 멈추고 입력칸에서 고쳐서 전송.
-              onPress={() => { if (!standby && !listening) { tap(); voice.dictateStart(); } }}
+              onPress={() => { if (!standby && !listening) { tap(); voice.dictateStart({ idle: TAP_DICTATE_IDLE }); } }}
+              disabled={standby}
               accessibilityLabel="받아쓰기"
-              style={[styles.round, { backgroundColor: t.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border }]}
+              style={[styles.round, { backgroundColor: t.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border, opacity: standby ? 0.4 : 1 }]}
             >
               <Text style={{ fontSize: 18 }}>🎤</Text>
             </Pressable>
@@ -923,5 +1043,6 @@ const styles = StyleSheet.create({
   voiceBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   quickChip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
   modePill: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
+  stopTalk: { alignSelf: 'center', minWidth: 160, alignItems: 'center', borderRadius: 26, paddingHorizontal: 28, paddingVertical: 12, marginTop: 8, marginBottom: 2 },
   clear: { position: 'absolute', top: 6, right: 12 },
 });
