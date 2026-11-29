@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { openCiteUrl } from '../lib/citeLink';
 import { numericColumns, parseBlocks, parseInline, tableWidths, type Align, type Seg } from '../lib/markdown';
 import { useTheme } from '../lib/theme';
 
@@ -22,7 +23,7 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
       {segs.map((seg, i) => {
         if (seg.url) {
           return (
-            <Text key={i} style={{ color: t.accent, textDecorationLine: 'underline' }} onPress={() => Linking.openURL(seg.url!).catch(() => {})}>
+            <Text key={i} style={{ color: t.accent, textDecorationLine: 'underline' }} onPress={() => openCiteUrl(seg.url!) || Linking.openURL(seg.url!).catch(() => {})}>
               {seg.text}
             </Text>
           );
