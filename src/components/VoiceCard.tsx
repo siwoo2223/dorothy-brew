@@ -42,11 +42,29 @@ export function VoiceCard() {
         })}
       </View>
       <View style={styles.hr} />
+      <Body>🎙️ 말로 입력하기</Body>
+      <Body muted>
+        입력칸을 <Text style={{ fontWeight: '700' }}>길게 누르고</Text> 말한 뒤 손을 떼요. 짧게 누르면 평소처럼 글을 써요. 오른쪽 🎤는 한 번 눌러 받아쓰고 다시 눌러 멈춰요.
+      </Body>
+      <View style={styles.toggleRow}>
+        <View style={{ flex: 1 }}>
+          <Body>📤 손 떼면 바로 보내기</Body>
+          <Body muted>
+            꺼짐(기본): 말한 내용이 입력칸에 들어가요. 틀린 글자를 고친 뒤 ↑로 보내요. 켜짐: 손을 떼자마자 보내요(빠르지만 틀려도 그대로 가요).
+          </Body>
+        </View>
+        <Switch
+          value={state.voiceAutoSend}
+          onValueChange={(on) => actions.setVoiceAutoSend(on)}
+          trackColor={{ true: t.accent }}
+        />
+      </View>
+      <View style={styles.hr} />
       <View style={styles.toggleRow}>
         <View style={{ flex: 1 }}>
           <Body>🧠 고급 받아쓰기 (회사 Gemini)</Body>
           <Body muted>
-            켜짐(기본): 녹음을 회사 서버 Gemini(빠른 경량 모델)로 보내 정확히 받아써요(회사 연결 필요). 끄면 폰이 실시간으로 들은 대로 손 떼자마자 바로 전송돼 가장 빠르지만 덜 정확해요.
+            켜짐(기본): 폰이 들은 글자가 바로 입력칸에 뜨고, 1~2초 뒤 회사 서버 Gemini가 물류 용어·이름을 바로잡아 줘요(회사 연결 필요). 폰이 아무 말도 못 들었거나 결과가 원래 말과 너무 다르면 서버 결과는 버려요.
           </Body>
         </View>
         <Switch

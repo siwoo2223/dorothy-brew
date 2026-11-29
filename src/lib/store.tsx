@@ -42,6 +42,7 @@ const KEYS = {
   pricing: 'dorothy.pricing',
   styleProfile: 'dorothy.styleProfile',
   journal: 'dorothy.journal',
+  voiceAutoSend: 'dorothy.voiceAutoSend',
 };
 const API_KEY = 'dorothy.anthropicApiKey';
 const COMPANY_TOKEN = 'dorothy.companyToken';
@@ -114,6 +115,8 @@ export type AppState = {
   styleProfile: StyleProfile;
   /** 여행·생활 일지(날짜별). '작년 오늘 뭐 했는지'를 되살려 준다. */
   journal: JournalEntry[];
+  /** 입력칸을 길게 눌러 말한 뒤 손을 떼면 바로 보낼지(켜짐) / 입력칸에 넣어 고친 뒤 ↑로 보낼지(꺼짐, 기본). */
+  voiceAutoSend: boolean;
 };
 
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
@@ -169,6 +172,7 @@ const initialState: AppState = {
   pricing: DEFAULT_PRICING,
   styleProfile: DEFAULT_STYLE,
   journal: [],
+  voiceAutoSend: false,
 };
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -209,7 +213,7 @@ function useStoreValue() {
 
   useEffect(() => {
     (async () => {
-      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal] = await Promise.all([
+      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend] = await Promise.all([
         AsyncStorage.getItem(KEYS.tasks),
         AsyncStorage.getItem(KEYS.followups),
         AsyncStorage.getItem(KEYS.memories),
@@ -243,6 +247,7 @@ function useStoreValue() {
         AsyncStorage.getItem(KEYS.pricing),
         AsyncStorage.getItem(KEYS.styleProfile),
         AsyncStorage.getItem(KEYS.journal),
+        AsyncStorage.getItem(KEYS.voiceAutoSend),
       ]);
       ref.current = {
         tasks: tasks ? JSON.parse(tasks) : [],
@@ -278,6 +283,7 @@ function useStoreValue() {
         pricing: pricing ? { ...DEFAULT_PRICING, ...JSON.parse(pricing) } : DEFAULT_PRICING,
         styleProfile: styleProfile ? { ...DEFAULT_STYLE, ...JSON.parse(styleProfile) } : DEFAULT_STYLE,
         journal: journal ? JSON.parse(journal) : [],
+        voiceAutoSend: voiceAutoSend ? JSON.parse(voiceAutoSend) : false,
       };
       setSpeechVoice(ref.current.voiceId);
       setSpeechRate(ref.current.speechRate);
@@ -322,6 +328,7 @@ function useStoreValue() {
       setWeeklyReportDay: (day: number | null) => update('weeklyReportDay', day),
       setStandbyShortcut: (on: boolean) => update('standbyShortcut', on),
       setVoiceHiAccuracy: (on: boolean) => update('voiceHiAccuracy', on),
+      setVoiceAutoSend: (on: boolean) => update('voiceAutoSend', on),
       setAutoUpgrade: (on: boolean) => update('autoUpgrade', on),
       setServerBrain: (config: ServerBrainConfig) =>
         update('serverBrain', { url: config.url.trim(), model: config.model.trim(), key: config.key.trim() }),

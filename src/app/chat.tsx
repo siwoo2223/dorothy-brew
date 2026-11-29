@@ -57,6 +57,7 @@ import type { ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { extractWakeCommand, speak, stopSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
+import { acceptRefinement } from '../lib/voiceGuard';
 
 
 type Phase = 'off' | 'wake' | 'command' | 'busy';
@@ -135,13 +136,8 @@ export default function Chat() {
   const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; company?: string; ask?: string }>();
   const canListen = voiceInputAvailable();
 
-  // 입력창 제안을 4초마다 바꿔 보여준다(입력 중·듣는 중이면 어차피 플레이스홀더가 안 보임).
-  useEffect(() => {
-    const n = suggestions.length;
-    if (n <= 1) return;
-    const id = setInterval(() => setPhIdx((i) => (i + 1) % n), 4000);
-    return () => clearInterval(id);
-  }, [suggestions.length]);
+  // 제안 문구는 저절로 바뀌지 않는다: [적용]을 누르려는 순간 다른 문구로 바뀌면 원치 않는 게 들어가므로.
+  // 다른 제안은 › 버튼으로 넘겨 본다(새 AI 제안이 오면 첫 제안으로 돌아감).
 
   // AI 예측 제안: 화면이 쉬고 있을 때(응답 끝난 직후·진입 시) 최근 대화로 다음 지시를 예측해 갱신.
   // 대화 길이당 한 번만 호출(비용 아낌). 로컬 두뇌/키 없음이면 규칙 기반으로 둔다.
@@ -179,14 +175,64 @@ export default function Chat() {
 
   // send is declared below and needs `voice`, so the recognizer reaches it through a ref.
   const sendRef = useRef<(text: string, spoken?: boolean, extra?: string) => void>(() => {});
+  // 입력칸 길게 누르기로 말하는 중인지(화면 표시용) + 손을 뗄 때 멈출 대상인지(렌더와 무관하게 즉시 확인).
+  const [ptt, setPtt] = useState(false);
+  const holdRef = useRef(false);
+  // 말한 내용을 회사 Gemini가 뒤에서 다듬는 중(입력칸은 그대로 고칠 수 있음).
+  const [refining, setRefining] = useState(false);
+  // 입력칸에 키보드 포커스가 있는지: 없고 비어 있을 때만 '길게 눌러 말하기'를 받는다.
+  const [focused, setFocused] = useState(false);
+  const draftRef = useRef('');
+  draftRef.current = draft;
+  // 키보드를 내리면(뒤로 가기) 입력칸이 비어 있을 때 포커스를 풀어, 다시 '길게 눌러 말하기'를 받게 한다.
+  // (안드로이드는 키보드만 내려도 입력칸 포커스가 남아 있어, 그대로 두면 길게 누르기가 안 먹는다.)
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidHide', () => {
+      if (!draftRef.current.trim()) inputRef.current?.blur();
+    });
+    return () => sub.remove();
+  }, []);
+
+  /** 회사 Gemini로 다시 받아써서, 폰 초안을 '고친' 결과일 때만 돌려준다(아니면 null → 폰 초안 유지). */
+  const refineVoice = async (said: string, audioUri: string, capMs?: number): Promise<string | null> => {
+    const nm = getState().profile.name?.trim();
+    const job = transcribeAudio(audioUri, nm ? `${nm}, ${VOICE_VOCAB}` : VOICE_VOCAB, said).catch(() => '');
+    const better = capMs ? await Promise.race([job, new Promise<string>((r) => setTimeout(() => r(''), capMs))]) : await job;
+    return acceptRefinement(said, better);
+  };
 
   const voice = useVoiceInput(
-    (text, audioUri, dictation) => {
-      // 받아쓰기(탭으로 말하기): 전송하지 말고 입력칸에 넣어 고칠 수 있게 한다(서버 왕복 없이 바로).
-      if (dictation) {
+    (text, audioUri, mode) => {
+      // 채팅 입력으로 말한 것(입력칸 길게 누르기 · 🎤 받아쓰기): 폰이 들은 글자를 바로 입력칸에 넣는다.
+      // 고급 받아쓰기가 켜져 있으면 회사 Gemini가 뒤에서 다듬고, 사장님이 아직 안 고쳤을 때만 바꿔 넣는다.
+      // '손 떼면 바로 보내기'(길게 누르기 전용)가 켜져 있으면 다듬기를 잠깐(최대 2.5초) 기다렸다 바로 보낸다.
+      if (mode) {
+        const fromHold = mode === 'hold';
         const said = text.trim();
-        if (said) setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + ' ' : '') + said);
-        setTimeout(() => inputRef.current?.focus?.(), 50);
+        if (!said) return;
+        const refine = !!audioUri && companyConfigured() && getState().voiceHiAccuracy;
+        if (fromHold && getState().voiceAutoSend) {
+          if (!refine) {
+            sendRef.current(said);
+            return;
+          }
+          setPendingVoice(said);
+          setTranscribing(true);
+          refineVoice(said, audioUri!, 2500).then((better) => {
+            setTranscribing(false);
+            setPendingVoice('');
+            sendRef.current(better ?? said);
+          });
+          return;
+        }
+        setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + ' ' : '') + said);
+        if (refine) {
+          setRefining(true);
+          refineVoice(said, audioUri!).then((better) => {
+            setRefining(false);
+            if (better && better !== said) setDraft((d) => (d.endsWith(said) ? d.slice(0, d.length - said.length) + better : d));
+          });
+        }
         return;
       }
       if (phase.current === 'wake') {
@@ -201,28 +247,12 @@ export default function Chat() {
         text = command;
       }
       if (phase.current !== 'off') phase.current = 'busy';
-      // 꾹 눌러 말하기(audioUri 있음): '고급 받아쓰기'(기본 켜짐)면 회사 Gemini(빠른 경량 모델)로
-      // 받아쓴다. 폰 인식 결과를 바로 보여줘 기다림이 덜 느껴지게 하고, Gemini가 돌아오면 그 정확한
-      // 결과로 전송(실패/빈값이면 폰 결과로 대체). 꺼져 있으면 폰 결과를 손 떼자마자 바로 전송.
-      if (audioUri && companyConfigured() && getState().voiceHiAccuracy) {
-        setPendingVoice(text);
-        setTranscribing(true);
-        // 자주 쓰는 용어 + 사장님 이름을 힌트로 넘겨 받아쓰기 정확도를 높인다.
-        const nm = getState().profile.name?.trim();
-        transcribeAudio(audioUri, nm ? `${nm}, ${VOICE_VOCAB}` : VOICE_VOCAB)
-          .catch(() => '')
-          .then((better) => {
-            setTranscribing(false);
-            setPendingVoice('');
-            const finalText = (better && better.trim()) || text;
-            // 대기 모드(standby)에서만 음성으로 답한다. 채팅에서 🎤로 말한 건 글로 답한다.
-            if (finalText.trim()) sendRef.current(finalText, phase.current !== 'off');
-          });
-        return;
-      }
+      // 대기 모드(standby) 음성: 음성으로 답한다.
       if (text.trim()) sendRef.current(text, phase.current !== 'off');
     },
     (info) => {
+      // 길게 누르기 표시는 세션이 끝나면 항상 풀어 둔다(아무 말 없이 끝난 경우 포함).
+      setPtt(false);
       // The recognizer stops on silence or timeouts; in standby, quietly pick up listening again.
       const was = listeningFor.current;
       listeningFor.current = null;
@@ -605,8 +635,9 @@ export default function Chat() {
             <Text style={[styles.emptyTitle, { color: t.text }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext }]}>무엇을 도와드릴까요?</Text>
             <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19 }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>
+            {/* 제안은 누르면 '입력칸에만' 들어간다(바로 전송 X) — 고치거나 ↑로 보낼지 사장님이 정한다. */}
             {emptyPicks.map((s) => (
-              <Pressable key={s} onPress={() => { tap(); send(s); }} style={[styles.chip, { borderColor: t.border, backgroundColor: t.card }]}>
+              <Pressable key={s} onPress={() => { tap(); setDraft(s); }} style={[styles.chip, { borderColor: t.border, backgroundColor: t.card }]}>
                 <Text style={{ color: t.text }}>{s}</Text>
               </Pressable>
             ))}
@@ -637,6 +668,10 @@ export default function Chat() {
                 </Pressable>
                 <Pressable onPress={() => saveAsImage(item)} hitSlop={6} style={styles.copyBtn}>
                   <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>🖼️ 이미지</Text>
+                </Pressable>
+                {/* 카톡식 답장: 말풍선 길게 누르기는 '부분 복사'에 양보했으니 버튼으로 연다. */}
+                <Pressable onPress={() => { tap(); setReplyTo({ role: 'assistant', text: item.text.replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
+                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
                 </Pressable>
               </View>
             </View>
@@ -679,9 +714,17 @@ export default function Chat() {
                   : listeningFor.current === 'command'
                     ? '🎙️ 말씀하세요'
                     : '👂 대기 중 — "도로시야"라고 불러 주세요'
-                : listening
-                  ? '🎙️ 듣고 있어요… 다 말하면 🎤를 다시 눌러요 (입력칸에 들어가 고칠 수 있어요)'
-                  : '🎤를 눌러 말하면 글로 적혀요. 고친 뒤 ↑로 보내거나, 바로 글로 입력하세요'}
+                : transcribing
+                  ? '✨ 다듬는 중… 곧 보내요'
+                  : listening && ptt
+                    ? state.voiceAutoSend
+                      ? '🎙️ 듣고 있어요… 손을 떼면 바로 보내요'
+                      : '🎙️ 듣고 있어요… 손을 떼면 입력칸에 들어가요'
+                    : listening
+                      ? '🎙️ 듣고 있어요… 다 말하면 ⏹를 눌러요'
+                      : refining
+                        ? '✨ 물류 용어·이름을 다듬는 중… (그동안 고쳐도 돼요)'
+                        : '입력칸을 길게 누르면 말로, 짧게 누르면 글로 입력해요'}
             </Text>
           )}
           {canListen && (
@@ -740,6 +783,27 @@ export default function Chat() {
           </Pressable>
         </View>
       )}
+      {/* 제안 문구: 입력칸을 눌러도 절대 들어가지 않고, 끝의 [적용] 버튼을 눌렀을 때만 입력칸에 넣는다. */}
+      {!draft.trim() && !listening && !busy && !transcribing && state.chat.length > 0 && suggestions.length > 0 && (
+        <View style={[styles.suggestRow, { borderTopColor: t.border, backgroundColor: t.bg }]}>
+          <Text numberOfLines={1} style={{ flex: 1, color: t.subtext, fontSize: 13 }}>
+            💡 {suggestions[phIdx % suggestions.length]}
+          </Text>
+          {suggestions.length > 1 && (
+            <Pressable onPress={() => { tap(); setPhIdx((i) => (i + 1) % suggestions.length); }} hitSlop={10} accessibilityLabel="다른 제안 보기" style={styles.suggestNext}>
+              <Text style={{ color: t.subtext, fontSize: 16, fontWeight: '700' }}>›</Text>
+            </Pressable>
+          )}
+          <Pressable
+            onPress={() => { tap(); setDraft(suggestions[phIdx % suggestions.length]); }}
+            hitSlop={6}
+            accessibilityLabel="제안을 입력칸에 적용"
+            style={[styles.applyBtn, { borderColor: t.accent }]}
+          >
+            <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>적용 ↵</Text>
+          </Pressable>
+        </View>
+      )}
       <View style={[styles.composer, { borderTopColor: t.border, backgroundColor: t.bg }]}>
         <View style={[styles.pill, { backgroundColor: t.card, borderColor: t.border }]}>
           {/* ＋ 첨부: 사진/카메라 */}
@@ -751,26 +815,54 @@ export default function Chat() {
           >
             <Text style={{ fontSize: 22, color: t.text, marginTop: -2 }}>＋</Text>
           </Pressable>
-          {/* 입력칸: 탭하면 바로 키보드로 글을 쓸 수 있어요. 음성은 오른쪽 🎤 버튼으로 분리. */}
-          <Input
-            ref={inputRef}
-            style={{ flex: 1, maxHeight: 120, paddingTop: 10, paddingBottom: 10, borderWidth: 0, backgroundColor: 'transparent' }}
-            // 듣는 중엔 받아쓴 말을 입력칸에 그대로 보여준다(끝나면 전송).
-            value={listening ? voice.transcript : transcribing ? (pendingVoice || '받아쓰는 중…') : draft}
-            onChangeText={setDraft}
-            placeholder={listening ? '' : suggestions.length ? `예) ${suggestions[phIdx % suggestions.length]}` : '도로시에게 메시지…'}
-            editable={!listening && !transcribing}
-            multiline
-            onSubmitEditing={() => send(draft)}
-          />
-          {/* 오른쪽: 생성 중 ⏹ 정지 · 받아쓰는 중 ⏹ 완료 · 글이 있으면 ↑ 전송 · 비어 있으면 🎤 말하기 */}
+          {/* 입력칸 = 클로드 앱처럼: 짧게 누르면 글쓰기(키보드), 길게 누르면 말하기(누르는 동안 듣고, 떼면 멈춤).
+              예전엔 0.16초만 눌러도 말하기로 넘어가 글을 칠 수 없었다 → 0.4초로. 키보드가 열려 있거나
+              글자가 있으면 덮개 없이 평소처럼 편집한다. */}
+          <View style={{ flex: 1, justifyContent: 'center' }}>
+            <Input
+              ref={inputRef}
+              style={{ maxHeight: 120, paddingTop: 10, paddingBottom: 10, borderWidth: 0, backgroundColor: 'transparent' }}
+              // 듣는 중엔 받아쓰는 말을 입력칸에 실시간으로 보여준다.
+              value={listening && !standby ? voice.transcript : transcribing ? (pendingVoice || '받아쓰는 중…') : draft}
+              onChangeText={setDraft}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              placeholder={listening && !standby ? '듣고 있어요…' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
+              editable={!(listening && !standby) && !transcribing}
+              multiline
+              onSubmitEditing={() => send(draft)}
+            />
+            {canListen && !focused && !draft && !busy && !standby && !transcribing && (
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={() => inputRef.current?.focus()}
+                onLongPress={() => {
+                  if (listening) return;
+                  tap();
+                  holdRef.current = true;
+                  setPtt(true);
+                  voice.pushStart();
+                }}
+                onPressOut={() => {
+                  if (!holdRef.current) return;
+                  holdRef.current = false;
+                  voice.pushEnd();
+                }}
+                delayLongPress={400}
+                // 말하는 동안 손가락이 조금 움직여도 끊기지 않게.
+                pressRetentionOffset={{ top: 240, bottom: 240, left: 240, right: 240 }}
+                accessibilityLabel="짧게 누르면 글쓰기, 길게 누르면 말하기"
+              />
+            )}
+          </View>
+          {/* 오른쪽: 생성 중 ⏹ 정지 · 듣는 중 ⏹ 멈춤 · 글이 있으면 ↑ 전송 · 비어 있으면 🎤 받아쓰기 */}
           {busy ? (
             <Pressable onPress={stop} accessibilityLabel="정지" style={[styles.round, { backgroundColor: t.danger }]}>
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : listening && !standby ? (
-            // 받아쓰기 중: 탭하면 멈춘다(모은 말이 입력칸에 들어가 고칠 수 있음).
-            <Pressable onPress={() => { tap(); voice.dictateStop(); }} accessibilityLabel="받아쓰기 완료" style={[styles.round, { backgroundColor: t.danger }]}>
+            // 듣는 중: 탭하면 멈춘다(모은 말이 입력칸에 들어가 고칠 수 있음).
+            <Pressable onPress={() => { tap(); voice.dictateStop(); voice.pushEnd(); }} accessibilityLabel="듣기 멈춤" style={[styles.round, { backgroundColor: t.danger }]}>
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : draft.trim() || images.length > 0 || files.length > 0 || !canListen ? (
@@ -784,9 +876,9 @@ export default function Chat() {
             </Pressable>
           ) : (
             <Pressable
-              // 클로드처럼: 🎤를 한 번 탭하면 말이 입력칸에 실시간으로 뜨고, 다시 탭하면 멈춘다(바로 고쳐서 전송).
+              // 🎤 한 번 탭: 받아쓰기 시작(손을 대고 있지 않아도 됨) · 다시 탭(⏹): 멈추고 입력칸에서 고쳐서 전송.
               onPress={() => { if (!standby && !listening) { tap(); voice.dictateStart(); } }}
-              accessibilityLabel="말하기"
+              accessibilityLabel="받아쓰기"
               style={[styles.round, { backgroundColor: t.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border }]}
             >
               <Text style={{ fontSize: 18 }}>🎤</Text>
@@ -817,6 +909,9 @@ const styles = StyleSheet.create({
   olderPill: { alignSelf: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 8, marginBottom: 4 },
   fileChip: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 220, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
   replyPreview: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  suggestRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6 },
+  suggestNext: { paddingHorizontal: 6, paddingVertical: 2 },
+  applyBtn: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
   composer: { padding: 10, borderTopWidth: StyleSheet.hairlineWidth },
   pill: { flexDirection: 'row', alignItems: 'flex-end', gap: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: 28, paddingHorizontal: 6, paddingVertical: 5 },
   round: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
