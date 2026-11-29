@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { Body, Card } from '../components/ui';
 import { ImageBlock } from '../components/ImageBlock';
 import { companyConfigured, fetchCompanyPhotos, loadCompanyConfig } from '../lib/company';
+import { boxLabel } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
 /**
@@ -17,7 +18,7 @@ export default function ShipmentDetail() {
   const router = useRouter();
   const p = useLocalSearchParams<{
     no?: string; customer?: string; voyage?: string; status?: string; days?: string;
-    items?: string; boxes?: string; cbm?: string; weight?: string; unpaid?: string;
+    items?: string; boxes?: string; lines?: string; cbm?: string; weight?: string; unpaid?: string;
   }>();
   const no = p.no || '';
 
@@ -74,7 +75,7 @@ export default function ShipmentDetail() {
         {line('항차', p.voyage)}
         {line('상태', p.status ? `${p.status}${p.days ? ` · ${p.days}일째` : ''}` : undefined)}
         {line('품목', p.items)}
-        {line('수량', [p.boxes ? `박스 ${p.boxes}` : '', p.cbm ? `${p.cbm} CBM` : '', p.weight ? `${p.weight} kg` : ''].filter(Boolean).join(' · ') || undefined)}
+        {line('수량', [p.boxes ? boxLabel(Number(p.boxes) || 0, p.lines && Number.isFinite(Number(p.lines)) ? Number(p.lines) : null) : '', p.cbm ? `${p.cbm} CBM` : '', p.weight ? `${p.weight} kg` : ''].filter(Boolean).join(' · ') || undefined)}
         {p.unpaid === '1' && <Text style={{ color: t.danger, fontSize: 13, fontWeight: '700', marginTop: 4 }}>💰 배송완료인데 입금 기록 0 — 미수 확인 필요</Text>}
       </Card>
 

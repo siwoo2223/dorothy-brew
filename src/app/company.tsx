@@ -129,9 +129,13 @@ export default function Company() {
             </View>
           </Pressable>
           {dash && dash.next && (
-            <View style={[styles.listCard, { backgroundColor: t.card, borderColor: t.border }]}>
-              <Text style={{ color: t.subtext, fontSize: 13, paddingHorizontal: 16, paddingVertical: 12 }}>🚢 다음 출항 · {dash.next}</Text>
-            </View>
+            <Pressable
+              disabled={!dash.nextCode}
+              onPress={() => dash.nextCode && router.navigate({ pathname: '/shipments', params: { code: dash.nextCode, status: '', filter: '', title: `${dash.nextCode} 화물` } })}
+              style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
+            >
+              <Text style={{ color: t.subtext, fontSize: 13, paddingHorizontal: 16, paddingVertical: 12 }}>🚢 다음 출항 · {dash.next}{dash.nextCode ? '  ›' : ''}</Text>
+            </Pressable>
           )}
 
           {/* 오늘 챙길 화물 */}

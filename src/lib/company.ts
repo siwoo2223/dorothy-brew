@@ -237,6 +237,10 @@ export async function fetchCompanyShipments(opts: {
   from?: string;
   to?: string;
   page?: number;
+  /** 배송완료인데 입금 0/빈 값만 (서버 필터, total 도 그 기준). 예전 서버는 무시한다. */
+  unpaid?: boolean;
+  /** 지금 상태로 N일 이상 머문 화물만 (서버 필터). 예전 서버는 무시한다. */
+  stuckDays?: number;
 }): Promise<string> {
   const p: Record<string, string> = { mode: 'shipments' };
   if (opts.status) p.status = opts.status;
@@ -245,6 +249,8 @@ export async function fetchCompanyShipments(opts: {
   if (opts.from) p.from = opts.from;
   if (opts.to) p.to = opts.to;
   if (opts.page && opts.page > 1) p.page = String(opts.page);
+  if (opts.unpaid) p.unpaid = '1';
+  if (opts.stuckDays && opts.stuckDays > 0) p.stuck_days = String(Math.floor(opts.stuckDays));
   return get(p);
 }
 
@@ -267,13 +273,75 @@ function patternUrl(): string {
   return endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_pattern.php');
 }
 
+// ── 업무 패턴의 '내 이름' (사장님 본인 기록만 보게) ──
+// 서버 활동 기록(air_entry_log)은 직원 이름별이라, 이름을 안 주면 서버가 가장 활발한 사람으로 추정한다.
+// 설정 → 회사 현황 연결에서 고른 이름을 이 기기에 저장해 두고 who= 로 보낸다. 백그라운드(새 JS 컨텍스트)
+// 에서도 쓰이므로 store 를 거치지 않고 여기서 직접 읽는다.
+const OWNER_KEY = 'dorothy.companyOwner';
+let ownerName = '';
+let ownerLoaded = false;
+
+/** 저장된 '내 이름'(업무 패턴용). 없으면 ''. */
+export async function getCompanyOwner(): Promise<string> {
+  if (!ownerLoaded) {
+    try {
+      ownerName = (await AsyncStorage.getItem(OWNER_KEY)) ?? '';
+    } catch {
+      ownerName = '';
+    }
+    ownerLoaded = true;
+  }
+  return ownerName;
+}
+
+/** '내 이름'을 저장한다(빈 값이면 지움 → 서버가 다시 추정). 서버 목록의 이름 그대로(정확히 일치해야 함). */
+export async function setCompanyOwner(name: string): Promise<void> {
+  ownerName = (name || '').trim() ? name : '';
+  ownerLoaded = true;
+  try {
+    if (ownerName) await AsyncStorage.setItem(OWNER_KEY, ownerName);
+    else await AsyncStorage.removeItem(OWNER_KEY);
+  } catch {
+    // 저장 실패해도 이번 실행 동안은 메모리 값으로 동작
+  }
+}
+
+/** 서버 활동 기록에 있는 사용자 이름 목록(많이 쓴 순). 실패하면 throw. */
+export async function fetchCompanyPatternUsers(): Promise<{ name: string; count: number }[]> {
+  const d = JSON.parse(await fetchPatternText(30, '')) as { ok?: boolean; error?: string; users?: unknown };
+  if (d?.ok === false && d.error) throw new Error(d.error === 'no_activity_log' ? '서버에 활동 기록 표가 없어요.' : '이름 목록을 받지 못했어요.');
+  const list = Array.isArray(d?.users) ? (d.users as { name?: unknown; count?: unknown }[]) : [];
+  return list
+    .map((u) => ({ name: typeof u?.name === 'string' ? u.name : '', count: Number(u?.count) || 0 }))
+    .filter((u) => u.name.trim() !== '');
+}
+
 /** Fetches the owner's work-pattern JSON (hours/weekdays/work-type distribution + summary) as text. */
 export async function fetchCompanyPattern(days = 90): Promise<string> {
+  const who = await getCompanyOwner();
+  const text = await fetchPatternText(days, who);
+  // 이름을 안 골랐거나(서버 추정) 고른 이름이 서버 목록에 없으면, 도로시가 남의 기록을 사장님 것으로
+  // 말하지 않게 그 사실을 응답에 덧붙인다.
+  try {
+    const d = JSON.parse(text) as Record<string, unknown>;
+    if (d && typeof d === 'object' && d.who_guessed === true) {
+      d.app_note = who
+        ? `설정에서 고른 이름 '${who}'이(가) 서버 기록에 없어 가장 활발한 사용자로 추정했어요. 사장님 본인 기록이 아닐 수 있어요.`
+        : '사장님 이름이 아직 지정되지 않아 가장 활발한 사용자로 추정했어요. 사장님 본인 기록이 아닐 수 있어요(설정 → 회사 현황 연결 → 내 이름).';
+      return JSON.stringify(d);
+    }
+  } catch {
+    // JSON 이 아니면 그대로
+  }
+  return text;
+}
+
+async function fetchPatternText(days: number, who: string): Promise<string> {
   const base = patternUrl();
   if (!base || !token) {
     throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
-  const url = `${base}${base.includes('?') ? '&' : '?'}days=${encodeURIComponent(String(days))}`;
+  const url = `${base}${base.includes('?') ? '&' : '?'}days=${encodeURIComponent(String(days))}${who ? `&who=${encodeURIComponent(who)}` : ''}`;
   let res: Response;
   try {
     res = await fetch(url, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
@@ -375,6 +443,34 @@ export async function fetchCompanyTables(): Promise<string> {
   return getData({ mode: 'tables' });
 }
 
+/** 기기 날짜 기준 오늘 'YYYY-MM-DD'. */
+function localYmd(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 행의 etd 를 'YYYY-MM-DD' 로(없거나 형식이 다르면 ''). 서버 kf_carrier_schedule.etd 는 DATE. */
+function rowEtd(r: Record<string, unknown>): string {
+  const m = String(r?.etd ?? '').match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function parseRowsPayload(text: string): { rows: Record<string, unknown>[]; total: number | null } {
+  const j = JSON.parse(text) as unknown;
+  const obj = j as { rows?: unknown; data?: unknown; items?: unknown; total?: unknown };
+  const rows = obj?.rows ?? obj?.data ?? obj?.items ?? (Array.isArray(j) ? j : []);
+  const total = typeof obj?.total === 'number' ? obj.total : null;
+  return { rows: Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [], total };
+}
+
+export type CarrierRowsResult = {
+  /** 오늘 이후(오늘 포함) 출항 선편, 출항일 빠른 순. */
+  rows: Record<string, unknown>[];
+  /** 서버에 더 있는데 한 번에 다 못 받았으면 true(서버 한도 200행). */
+  truncated: boolean;
+};
+
+const CARRIER_LIMIT = 200; // dorothy_data.php rows 모드 상한
+
 /**
  * Every readable table with its columns in one call (mode=schema), so Dorothy can go straight to
  * company_rows / company_aggregate. Falls back to the plain table list on a server without it.
@@ -423,24 +519,43 @@ export async function fetchCompanyAggregate(opts: {
 }
 
 /**
- * 선사 사이트에서 매일 수집해 서버 테이블(kf_carrier_schedule)에 적재된 선편 행들을 파싱해 돌려준다.
- * 자동 Sailing 공급용. 테이블이 아직 없거나 비면 빈 배열.
+ * 선사 사이트에서 수집해 서버 테이블(kf_carrier_schedule)에 적재된 선편 중 '오늘 이후 출항'만, 출항일
+ * 빠른 순으로 돌려준다. 자동 Sailing 공급용. 테이블이 아직 없거나 비면 빈 배열.
+ *
+ * 서버가 since_col/since_val(etd >= 오늘)을 알면 서버에서 거르고, 모르는 예전 서버면 그 값을 무시하고
+ * 지난 행부터 주므로(첫 행이 오늘 이전), 그때는 최신 출항순(desc)으로 다시 받아 앱에서 거른다.
  */
+export async function fetchUpcomingCarrierRows(today = localYmd()): Promise<CarrierRowsResult> {
+  const base = { mode: 'rows', table: 'kf_carrier_schedule', limit: String(CARRIER_LIMIT), order: 'etd' };
+  const upcoming = (rs: Record<string, unknown>[]) =>
+    rs.filter((r) => { const e = rowEtd(r); return e !== '' && e >= today; }).sort((a, b) => rowEtd(a).localeCompare(rowEtd(b)));
+  let first: { rows: Record<string, unknown>[]; total: number | null } | null = null;
+  try {
+    first = parseRowsPayload(await getData({ ...base, dir: 'asc', since_col: 'etd', since_val: today }));
+  } catch {
+    first = null; // since 를 거부하는 서버일 수도 있으니 아래 방식으로 한 번 더
+  }
+  if (first && first.rows.every((r) => { const e = rowEtd(r); return e === '' || e >= today; })) {
+    return {
+      rows: upcoming(first.rows),
+      truncated: first.total !== null ? first.total > first.rows.length : first.rows.length >= CARRIER_LIMIT,
+    };
+  }
+  // 예전 서버(since 미지원): 가장 늦은 출항부터 200행을 받아 오늘 이후만 남긴다.
+  try {
+    const desc = parseRowsPayload(await getData({ ...base, dir: 'desc' }));
+    const rows = upcoming(desc.rows);
+    // 받은 200행이 전부 미래면, 그보다 가까운 출항이 더 있을 수 있다.
+    const truncated = desc.rows.length >= CARRIER_LIMIT && rows.length === desc.rows.length && (desc.total === null || desc.total > desc.rows.length);
+    return { rows, truncated };
+  } catch {
+    return { rows: first ? upcoming(first.rows) : [], truncated: false };
+  }
+}
+
+/** (예전 이름) 오늘 이후 출항 선편 행 배열. */
 export async function fetchCarrierScheduleRows(): Promise<Record<string, unknown>[]> {
-  let text: string;
-  try {
-    text = await getData({ mode: 'rows', table: 'kf_carrier_schedule', limit: '300' });
-  } catch {
-    return [];
-  }
-  try {
-    const j = JSON.parse(text) as unknown;
-    const obj = j as { rows?: unknown; data?: unknown; items?: unknown };
-    const rows = obj?.rows ?? obj?.data ?? obj?.items ?? (Array.isArray(j) ? j : []);
-    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
-  } catch {
-    return [];
-  }
+  return (await fetchUpcomingCarrierRows()).rows;
 }
 
 /**

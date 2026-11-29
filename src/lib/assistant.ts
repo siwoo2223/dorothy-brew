@@ -8,7 +8,7 @@ import * as contacts from './contacts';
 import * as fx from './fx';
 import * as google from './google';
 import * as inbox from './inbox';
-import { syncCarrierSchedule } from './sailingSync';
+import { syncCarrierSchedule, truncatedNote } from './sailingSync';
 import { planShipment } from './schedulePlan';
 import * as location from './location';
 import * as recordings from './recordings';
@@ -1663,7 +1663,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     case 'sync_sailing_schedule': {
       const r = await syncCarrierSchedule(actions);
       if (r.total === 0) return '서버에 아직 자동 수집된 선편이 없어요(PC 수집이 아직 안 돌았거나 테이블이 비었어요). 나중에 다시 시도해 주세요.';
-      return `출항 스케줄을 갱신했어요 — 새로 ${r.added}건, 변경 ${r.updated}건 반영(총 ${r.total}건 확인). 스케줄 탭에서 보실 수 있고, 마감·출항 하루 전 알림도 예약돼요.`;
+      return `출항 스케줄을 갱신했어요 — 새로 ${r.added}건, 변경 ${r.updated}건 반영(오늘 이후 출항 ${r.total}건 확인).${truncatedNote(r)} 스케줄 탭에서 보실 수 있어요. 자동 수집된 배는 알림이 없고, 부킹한 배만 스케줄 탭 카드에서 '부킹했으면 눌러서 알림 받기'를 누르면 마감·출항 하루 전 알림이 와요.`;
     }
     case 'company_lookup':
       return await company.fetchCompanyLookup(

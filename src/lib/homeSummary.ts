@@ -31,7 +31,13 @@ export async function overnightCounts(): Promise<Overnight> {
   };
 }
 
-export type CompanySummary = { line: string; badge: string | null; next: string | null };
+export type CompanySummary = {
+  line: string;
+  badge: string | null;
+  next: string | null;
+  /** 다음 출항 항차 코드(예: DRY35) — 누르면 그 항차 화물 목록으로. 없으면 null. */
+  nextCode: string | null;
+};
 
 // ── Exact readers for the dorothy_report.php payload (backend/api/dorothy_report.php) ──
 // report  : { totals, by_status:[{status,cnt}], recent_status_change:{today,last7days} }
@@ -55,11 +61,14 @@ function statusList(report: Row): { label: string; value: number }[] {
     .filter((s) => s.label !== '' && s.value > 0);
 }
 
-/** The first voyage leaving this week, as "DRY35 · 마닐라 · 11/18". */
-function firstDeparture(attention: Row | null): string | null {
+/** The first voyage leaving this week, as "DRY35 · 마닐라 · 11/18", plus its code for drilling in. */
+function firstDeparture(attention: Row | null): { text: string | null; code: string | null } {
   const it = asArr(attention?.departing_this_week)[0];
-  if (!it) return null;
-  return [str(it.voyage_code), str(it.route), md(it.departure_date)].filter(Boolean).join(' · ') || null;
+  if (!it) return { text: null, code: null };
+  return {
+    text: [str(it.voyage_code), str(it.route), md(it.departure_date)].filter(Boolean).join(' · ') || null,
+    code: str(it.voyage_code) || null,
+  };
 }
 
 export async function companySummary(): Promise<CompanySummary | null> {
@@ -77,16 +86,19 @@ export async function companySummary(): Promise<CompanySummary | null> {
       ? picked.map((k) => `${k} ${fmt(map[k])}`).join(' · ')
       : counts.slice(0, 2).map((c) => `${c.label} ${fmt(c.value)}`).join(' · ') || '진행 중 화물 없음';
     // No money badge on the home card: a single number can't show ₱/₩ correctly — real money
-    // lives on the 자금·손익 page (dorothy_finance.php). Show today's new count instead.
+    // lives on the 자금·손익 page (dorothy_finance.php). Show how many shipments changed status today
+    // (report.recent_status_change.today = 오늘 상태가 바뀐 화물 수 — 새로 들어온 수가 아님).
     const todayNew = int((d.recent_status_change as Row)?.today);
-    const badge = todayNew ? `오늘 +${fmt(todayNew)}` : null;
+    const badge = todayNew ? `오늘 상태 변경 ${fmt(todayNew)}건` : null;
     let next: string | null = null;
+    let nextCode: string | null = null;
     try {
-      next = attentionText ? firstDeparture(JSON.parse(attentionText) as Row) : null;
+      if (attentionText) ({ text: next, code: nextCode } = firstDeparture(JSON.parse(attentionText) as Row));
     } catch {
       next = null;
+      nextCode = null;
     }
-    return { line, badge, next };
+    return { line, badge, next, nextCode };
   } catch {
     return null;
   }
@@ -124,13 +136,25 @@ export type Shipment = {
   status: string;
   daysInStatus: number | null; // how long it has sat in its current status
   items: string;
-  boxes: number;
+  boxes: number; // 박스 수 = 품목 줄 수량(qty) 합계(새 서버). 예전 서버는 줄 수를 줬다.
+  lines: number | null; // 품목 줄 수(새 서버만). null이면 모름.
   cbm: number;
   weightKg: number;
   unpaid: boolean; // 배송완료인데 입금액 0/빈 값
   departureDate: string;
 };
-export type ShipmentsPage = { total: number | null; hasMore: boolean; shipments: Shipment[] };
+export type ShipmentsPage = {
+  total: number | null;
+  hasMore: boolean;
+  shipments: Shipment[];
+  /** 서버가 stuck/unpaid 조건을 직접 걸러 줬으면 true(total도 그 기준). false면 이 페이지 안에서만 거른 것. */
+  serverFiltered: boolean;
+};
+
+/** "박스 126 (품목 61줄)" — 줄 수를 알고 박스 수와 다를 때만 괄호를 붙인다. */
+export function boxLabel(boxes: number, lines: number | null): string {
+  return `박스 ${fmt(boxes)}${lines !== null && lines !== boxes ? ` (품목 ${fmt(lines)}줄)` : ''}`;
+}
 
 const daysSince = (v: unknown): number | null => {
   const s = str(v);
@@ -140,10 +164,24 @@ const daysSince = (v: unknown): number | null => {
   return Math.max(0, Math.floor((Date.now() - ms) / 86400_000));
 };
 
-/** One page of shipments for a status (optionally refined client-side to stuck-7day+ or unpaid). */
+/** Days a shipment must sit in one status to count as "오래 멈춤" (matches attention.stuck_7days_plus). */
+export const STUCK_DAYS = 7;
+
+/**
+ * One page of shipments for a status, optionally only stuck-7day+ or unpaid. The server filters these
+ * (so paging and total are right); an older server ignores the params, and then this page is refined here.
+ */
 export async function shipmentsPage(opts: { status?: string; code?: string; filter?: 'stuck' | 'unpaid'; page?: number }): Promise<ShipmentsPage> {
-  const text = await company.fetchCompanyShipments({ status: opts.status, code: opts.code, page: opts.page });
+  const text = await company.fetchCompanyShipments({
+    status: opts.status,
+    code: opts.code,
+    page: opts.page,
+    unpaid: opts.filter === 'unpaid',
+    stuckDays: opts.filter === 'stuck' ? STUCK_DAYS : undefined,
+  });
   const d = JSON.parse(text) as Row;
+  const f = (d.filters && typeof d.filters === 'object' ? d.filters : {}) as Row;
+  const serverFiltered = opts.filter === 'stuck' ? int(f.stuck_days) !== null : opts.filter === 'unpaid' ? f.unpaid === true : true;
   let list: Shipment[] = asArr(d.shipments).map((r) => {
     const paid = int(r.paid_amount);
     return {
@@ -154,15 +192,19 @@ export async function shipmentsPage(opts: { status?: string; code?: string; filt
       daysInStatus: daysSince(r.status_changed_at),
       items: str(r.items),
       boxes: int(r.boxes) ?? 0,
+      lines: int(r.lines),
       cbm: int(r.cbm) ?? 0,
       weightKg: int(r.weight_kg) ?? 0,
       unpaid: str(r.status) === '배송완료' && (paid === null || paid === 0),
       departureDate: str(r.departure_date),
     };
   });
-  if (opts.filter === 'stuck') list = list.filter((s) => s.daysInStatus !== null && s.daysInStatus >= 7);
-  else if (opts.filter === 'unpaid') list = list.filter((s) => s.unpaid);
-  return { total: int(d.total), hasMore: d.has_more === true, shipments: list };
+  if (!serverFiltered) {
+    // 예전 서버: 이 페이지 50건 안에서만 거른다(그래서 total 은 조건 전 전체 수).
+    if (opts.filter === 'stuck') list = list.filter((s) => s.daysInStatus !== null && s.daysInStatus >= STUCK_DAYS);
+    else if (opts.filter === 'unpaid') list = list.filter((s) => s.unpaid);
+  }
+  return { total: int(d.total), hasMore: d.has_more === true, shipments: list, serverFiltered };
 }
 
 export type Dashboard = {
@@ -170,6 +212,7 @@ export type Dashboard = {
   todayNew: number | null; // 오늘 상태 바뀐 화물 수
   attention: AttentionItem[];
   next: string | null;
+  nextCode: string | null; // 다음 출항 항차 코드 → /shipments?code=
 };
 
 /** Full read-only snapshot for the 회사 dashboard tab — all fields read exactly from the server. */
@@ -185,11 +228,12 @@ export async function companyDashboard(): Promise<Dashboard | null> {
     const todayNew = int((d.recent_status_change as Row)?.today);
     let attention: AttentionItem[] = [];
     let next: string | null = null;
+    let nextCode: string | null = null;
     if (attentionText) {
       try {
         const a = JSON.parse(attentionText) as Row;
         attention = attentionItems(a);
-        next = firstDeparture(a);
+        ({ text: next, code: nextCode } = firstDeparture(a));
       } catch {
         /* ignore malformed attention payload */
       }
@@ -199,6 +243,7 @@ export async function companyDashboard(): Promise<Dashboard | null> {
       todayNew,
       attention,
       next,
+      nextCode,
     };
   } catch {
     return null;

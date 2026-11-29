@@ -48,7 +48,8 @@ function parseCut(cut: string, today: Date): { date: string; time: string } {
   if (!c) return { date: '', time: '' };
   const date = mdToIso(c, today);
   const tm = c.match(/(\d{1,2}:\d{2})/);
-  return { date, time: tm ? tm[1] : '' };
+  // 서버 DATETIME 은 시각이 없으면 00:00:00 으로 채워져 온다 → '마감 00:00'으로 보이지 않게 비운다.
+  return { date, time: tm && !/^0?0:00$/.test(tm[1]) ? tm[1] : '' };
 }
 
 /** 한 서버 행 → Sailing 후보(없는 값은 비움). 컬럼명은 여러 표기를 관대하게 받아들인다. */
@@ -92,16 +93,31 @@ export function rowToSailing(row: Record<string, unknown>, today = new Date()): 
   };
 }
 
-export type SailingSyncResult = { added: number; updated: number; unchanged: number; total: number };
+export type SailingSyncResult = {
+  added: number;
+  updated: number;
+  unchanged: number;
+  total: number;
+  /** 서버에 선편이 더 있는데 한 번에 다 못 받았으면 true. */
+  truncated?: boolean;
+};
 
-/** 서버에서 수집된 선편을 읽어 Sailing으로 공급한다. 데이터가 없으면 total 0. */
+/**
+ * 서버에서 수집된 선편 중 오늘 이후 출항만, 가까운 순으로 읽어 Sailing으로 공급한다. 데이터가 없으면 total 0.
+ * 자동 수집분에는 마감·출항 알림을 걸지 않는다(사장님이 '부킹함'으로 표시한 배만 알림 — store 참고).
+ */
 export async function syncCarrierSchedule(actions: StoreActions): Promise<SailingSyncResult> {
-  const rows = await company.fetchCarrierScheduleRows();
+  const { rows, truncated } = await company.fetchUpcomingCarrierRows();
   const today = new Date();
   const candidates = rows
     .map((r) => rowToSailing(r, today))
     .filter((s): s is Omit<Sailing, 'id' | 'createdAt'> => !!s);
-  if (candidates.length === 0) return { added: 0, updated: 0, unchanged: 0, total: 0 };
+  if (candidates.length === 0) return { added: 0, updated: 0, unchanged: 0, total: 0, truncated };
   const r = await actions.upsertAutoSailings(candidates);
-  return { ...r, total: candidates.length };
+  return { ...r, total: candidates.length, truncated };
+}
+
+/** 동기화 결과 뒤에 붙일 '다 못 받음' 안내(없으면 ''). */
+export function truncatedNote(r: SailingSyncResult): string {
+  return r.truncated ? ' 선편이 많아 일부(200건)만 받았어요.' : '';
 }
