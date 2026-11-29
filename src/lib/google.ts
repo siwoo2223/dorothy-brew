@@ -363,6 +363,9 @@ export async function readMail(id: string): Promise<MailSummary & { body: string
   };
 }
 
+/** A header value on one line: a CR/LF inside To/Subject would let the text inject extra headers (Bcc:…). */
+const headerSafe = (v: string) => String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
+
 /**
  * Saves a draft in Gmail; Dorothy never sends mail on her own, so the user reviews and sends it.
  * A reply (thread_id from searchMail/readMail) is drafted in that message's account; a brand-new
@@ -371,8 +374,8 @@ export async function readMail(id: string): Promise<MailSummary & { body: string
 export async function createDraft(input: { to: string; subject: string; body: string; threadId?: string }) {
   const routed = input.threadId ? routeId(input.threadId) : { email: '', realId: undefined as string | undefined };
   const token = await tokenForEmail(routed.email);
-  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(input.subject)))}?=`;
-  const raw = [`To: ${input.to}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
+  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(headerSafe(input.subject))))}?=`;
+  const raw = [`To: ${headerSafe(input.to)}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
   const draft = await api<{ id: string }>(token, `${GMAIL}/drafts`, {
     method: 'POST',
     body: JSON.stringify({ message: { raw: utf8ToBase64Url(raw), threadId: routed.realId } }),
@@ -384,13 +387,21 @@ export async function createDraft(input: { to: string; subject: string; body: st
 export async function sendMail(input: { to: string; subject: string; body: string; threadId?: string }) {
   const routed = input.threadId ? routeId(input.threadId) : { email: '', realId: undefined as string | undefined };
   const token = await tokenForEmail(routed.email);
-  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(input.subject)))}?=`;
-  const raw = [`To: ${input.to}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
+  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(headerSafe(input.subject))))}?=`;
+  const raw = [`To: ${headerSafe(input.to)}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
   const sent = await api<{ id: string }>(token, `${GMAIL}/messages/send`, {
     method: 'POST',
     body: JSON.stringify({ raw: utf8ToBase64Url(raw), threadId: routed.realId }),
   });
   return { id: sent.id, from: routed.email || undefined };
+}
+
+/** Deletes an event Dorothy just created (the chat's ↩ 되돌리기). Same account as createEvent's default. */
+export async function deleteEvent(id: string, account = ''): Promise<void> {
+  const token = await tokenForEmail(account);
+  const res = await fetch(`${CAL}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+  // 404/410: already gone, which is what was wanted.
+  if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`일정을 지우지 못했어요 (${res.status}).`);
 }
 
 // ---------- Drive (call-recording backup) ----------

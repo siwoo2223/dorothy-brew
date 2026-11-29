@@ -3,6 +3,7 @@
 // run number in via EXPO_PUBLIC_BUILD_NUMBER, so the app can compare itself to the latest
 // release and, when newer, download the APK and hand it to Android's package installer —
 // no more "open GitHub, download, install" by hand.
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
@@ -84,6 +85,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
       const info = await checkUpdateViaCompany();
       if (info && info.build > 0) {
         const latest: UpdateInfo = { build: info.build, tag: info.tag, name: info.name || info.tag, url: COMPANY_SENTINEL, notes: info.notes };
+        rememberNotes(latest.build, latest.notes).catch(() => {});
         return { available: info.build > CURRENT_BUILD, current: CURRENT_BUILD, latest };
       }
     } catch {
@@ -106,7 +108,99 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
     url,
     notes: typeof data.body === 'string' ? data.body : '',
   };
+  rememberNotes(latest.build, latest.notes).catch(() => {});
   return { available: build > CURRENT_BUILD && !!url, current: CURRENT_BUILD, latest };
+}
+
+// ---------- Release notes ('새로 생긴 기능') ----------
+
+const SEEN_BUILD_KEY = 'dorothy.seenBuild';
+const NOTES_KEY = 'dorothy.releaseNotes';
+type NoteEntry = { build: number; text: string };
+
+/** The useful part of a release body: drops the install boilerplate line and markdown headings. */
+export function cleanReleaseNotes(body: string): string {
+  return String(body ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^휴대폰에서 이 페이지를 열고/.test(l) && !/^#+\s/.test(l))
+    .join('\n')
+    .slice(0, 1200)
+    .trim();
+}
+
+async function readNotes(): Promise<NoteEntry[]> {
+  try {
+    const raw = await AsyncStorage.getItem(NOTES_KEY);
+    const arr: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr)
+      ? arr.filter((x): x is NoteEntry => !!x && typeof x.build === 'number' && typeof x.text === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Keeps the last few builds' notes on the phone so Dorothy can say what was added. */
+async function rememberNotes(build: number, body: string): Promise<void> {
+  const text = cleanReleaseNotes(body);
+  if (!build || !text) return;
+  const list = (await readNotes()).filter((n) => n.build !== build);
+  list.push({ build, text });
+  list.sort((a, b) => b.build - a.build);
+  await AsyncStorage.setItem(NOTES_KEY, JSON.stringify(list.slice(0, 5)));
+}
+
+/** The release body for one build: GitHub first (public repo), else the company relay (latest only). null = offline. */
+async function fetchNotesFor(build: number): Promise<string | null> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/build-${build}`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.ok) {
+      const d = await res.json();
+      return typeof d?.body === 'string' ? d.body : '';
+    }
+  } catch {
+    // offline or blocked: try the company relay below
+  }
+  if (companyConfigured()) {
+    try {
+      const info = await checkUpdateViaCompany();
+      if (info && info.build === build) return info.notes;
+      if (info) return '';
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
+
+let whatsNewAsked = false;
+/**
+ * Once per installed build: what's new, ready to post in chat as Dorothy's message. null when it was
+ * already shown, the notes say nothing useful, or the phone is offline (then it tries again next time).
+ */
+export async function whatsNewOnce(): Promise<string | null> {
+  // Once per app run is enough (the chat screen can mount more than once); the stored build covers restarts.
+  if (!CURRENT_BUILD || whatsNewAsked) return null;
+  whatsNewAsked = true;
+  const seen = Number(await AsyncStorage.getItem(SEEN_BUILD_KEY).catch(() => null)) || 0;
+  if (seen >= CURRENT_BUILD) return null;
+  const body = await fetchNotesFor(CURRENT_BUILD);
+  if (body == null) return null;
+  await AsyncStorage.setItem(SEEN_BUILD_KEY, String(CURRENT_BUILD)).catch(() => {});
+  await rememberNotes(CURRENT_BUILD, body).catch(() => {});
+  const text = cleanReleaseNotes(body);
+  return text ? `🎉 새로 생긴 기능 (빌드 ${CURRENT_BUILD})\n${text}` : null;
+}
+
+/** The last few builds' notes for Dorothy's context, newest first ('' when none are known yet). */
+export async function recentReleaseNotes(max = 3): Promise<string> {
+  const list = (await readNotes()).slice(0, max);
+  return list
+    .map((n) => `[빌드 ${n.build}${n.build > CURRENT_BUILD ? ' · 아직 설치 안 함' : ' · 설치됨'}]\n${n.text.slice(0, 500)}`)
+    .join('\n');
 }
 
 /**

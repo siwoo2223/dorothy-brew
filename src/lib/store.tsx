@@ -667,6 +667,10 @@ function useStoreValue() {
         update('chatSummary', '');
         update('chatSummaryUpto', 0);
       },
+      /** ⏹ 멈춤으로 보낸 말을 되돌릴 때: 그 턴 하나만 대화에서 뺀다(아무 작업도 안 된 경우에만 호출). */
+      removeChatTurn: (id: string) => {
+        update('chat', ref.current.chat.filter((t) => t.id !== id));
+      },
     };
     return a;
   }, [update]);

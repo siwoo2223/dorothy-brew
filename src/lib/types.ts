@@ -141,6 +141,8 @@ export type ChatTurn = {
   createdAt: string;
   /** 카톡식 답글: 이 메시지가 어떤 말에 대한 답장인지(인용 표시용). */
   replyTo?: { role: 'user' | 'assistant'; text: string };
+  /** 도로시 답에만: 어느 두뇌가 답했는지(짧은 후속 질문이 같은 두뇌로 이어지게). 예전 대화엔 없음. */
+  model?: 'local' | 'server' | 'haiku' | 'opus';
 };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
