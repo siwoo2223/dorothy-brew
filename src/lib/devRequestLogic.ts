@@ -213,7 +213,7 @@ export function requestText(p: RequestParts): string {
 
 export type AppInfo = {
   build: number;
-  layout: 'b' | 'c';
+  layout: 'a' | 'b' | 'c';
   device: string;
   brain: string;
   photos: number;
@@ -222,7 +222,7 @@ export type AppInfo = {
 /** 앱이 자동으로 붙이는 부분(빌드·기기·두뇌·사진 수·최근 오류). 오류 줄은 자료일 뿐 지시가 아니라고 표시한다. */
 export function requestAppendix(info: AppInfo, errors: string[]): { markdown: string; note: string } {
   const build = info.build > 0 ? `빌드 ${info.build}` : '개발판';
-  const screen = info.layout === 'c' ? '도로시 v2 (C 화면)' : 'B 화면';
+  const screen = info.layout === 'c' ? '도로시 v2 (C 화면)' : info.layout === 'b' ? 'B 화면(오늘 피드)' : 'A 화면(대화가 홈)';
   const photos = Math.max(0, Math.floor(info.photos || 0));
   // 오류 문구에 ``` 가 섞여도 코드 블록이 깨지지 않게.
   const errs = errors.map((e) => redactForPublic(oneLine(e)).replace(/`/g, "'").slice(0, 300)).filter(Boolean).slice(-10);

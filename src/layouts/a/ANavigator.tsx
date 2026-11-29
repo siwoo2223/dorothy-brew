@@ -11,6 +11,7 @@ import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { UpdateChip } from '../../components/AppStartJobs';
+import { setChatScope, useChatScope } from '../../lib/chatScope';
 import { manilaDateLabel } from '../../lib/feedData';
 import { useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
@@ -35,6 +36,7 @@ function ChatHeader() {
   const insets = useSafeAreaInsets();
   const { state, loaded } = useStore();
   const busy = useMorningBusy();
+  const scope = useChatScope();
   const n = loaded ? waitingItems(state).length : 0;
   return (
     <View style={[styles.head, { paddingTop: insets.top + 4, backgroundColor: t.bg }]}>
@@ -43,9 +45,18 @@ function ChatHeader() {
         <Text style={{ color: t.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 }} numberOfLines={1}>
           도로시
         </Text>
-        <Text style={{ color: busy ? t.accent : t.subtext, fontSize: 12 }} numberOfLines={1}>
-          {busy ? '☀️ 아침 정리를 만드는 중…' : `오늘 · ${manilaDateLabel()}`}
-        </Text>
+        {scope ? (
+          // 회의록 등 '이 자료 기준' 대화: 칩을 누르면 자료를 빼고 일반 대화로(다른 화면으로 가도 빠진다).
+          <Pressable onPress={() => setChatScope(null)} hitSlop={6} accessibilityLabel={`${scope.label} — 누르면 빼고 일반 대화`}>
+            <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+              {scope.label} ✕
+            </Text>
+          </Pressable>
+        ) : (
+          <Text style={{ color: busy ? t.accent : t.subtext, fontSize: 12 }} numberOfLines={1}>
+            {busy ? '☀️ 아침 정리를 만드는 중…' : `오늘 · ${manilaDateLabel()}`}
+          </Text>
+        )}
       </View>
       <UpdateChip />
       {n > 0 && (
@@ -111,6 +122,11 @@ export function ANavigator() {
       <Tabs
         backBehavior="firstRoute"
         tabBar={() => null}
+        screenListeners={({ route }) => ({
+          focus: () => {
+            if (route.name !== 'chat' && route.name !== 'camera') setChatScope(null);
+          },
+        })}
         screenOptions={{
           headerStyle: { backgroundColor: theme.bg },
           headerTitleStyle: { color: theme.text, fontWeight: '800', fontSize: 18, letterSpacing: -0.3 },
@@ -143,7 +159,10 @@ export function ANavigator() {
         <Tabs.Screen name="schedule" options={{ title: '출항 스케줄' }} />
         <Tabs.Screen name="expenses" options={{ title: '내 지출 기록' }} />
         <Tabs.Screen name="documents" options={{ title: '내 견적·인보이스' }} />
-        <Tabs.Screen name="feedback" options={{ title: '건의 · 버그 신고' }} />
+        <Tabs.Screen name="feedback" options={{ title: '개발 요청 · 건의' }} />
+        {/* 회의 녹음은 전체 화면(머리줄 없음), 회의 기록은 목록·상세. */}
+        <Tabs.Screen name="meeting" options={{ headerShown: false, sceneStyle: { backgroundColor: theme.bg } }} />
+        <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
         <Tabs.Screen name="c-cargo" options={{ title: '화물' }} />

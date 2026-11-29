@@ -28,7 +28,8 @@ export type TelegramConnectResult = TelegramStatus & { pairCode: string | null }
 /** The setup endpoint sits next to the report endpoint. Any query (e.g. an old ?key=) is dropped. */
 export function telegramSetupUrl(companyUrl: string): string {
   const u = (companyUrl || '').trim().replace(/[?#].*$/, '');
-  if (!/^https?:\/\//i.test(u)) return '';
+  // 봇 토큰·Claude 키를 보내므로 암호화된 https 주소일 때만 쓴다(http면 연결 안 함).
+  if (!/^https:\/\//i.test(u)) return '';
   if (u.includes('dorothy_report.php')) return u.replace('dorothy_report.php', 'dorothy_telegram_setup.php');
   return u.replace(/[^/]*$/, 'dorothy_telegram_setup.php');
 }

@@ -208,6 +208,9 @@ export function ADrawerHost() {
                 <GridItem t={t} icon="book" label="여행 일지" onPress={() => go('/journal')} />
                 <GridItem t={t} icon="doc" label="견적·인보이스" onPress={() => go('/documents')} />
                 <GridItem t={t} icon="receipt" label="지출" onPress={() => go('/expenses')} />
+                <GridItem t={t} icon="mic" label="회의 녹음" onPress={() => go('/meeting')} />
+                <GridItem t={t} icon="notes" label="회의 기록" onPress={() => go('/meetings')} />
+                <GridItem t={t} icon="tool" label="개발 요청" onPress={() => go('/feedback')} />
                 <GridItem t={t} icon="gear" label="설정" onPress={() => go('/settings')} />
               </View>
             </View>

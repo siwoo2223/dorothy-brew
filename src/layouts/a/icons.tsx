@@ -1,7 +1,7 @@
 /** A 화면의 선 아이콘(시안과 같은 모양). 색은 부르는 쪽이 테마 색으로 준다. */
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
-export type AIconName = 'menu' | 'search' | 'chev' | 'back' | 'check' | 'ship' | 'wallet' | 'cal' | 'list' | 'brain' | 'book' | 'gear' | 'doc' | 'receipt' | 'sun';
+export type AIconName = 'menu' | 'search' | 'chev' | 'back' | 'check' | 'ship' | 'wallet' | 'cal' | 'list' | 'brain' | 'book' | 'gear' | 'doc' | 'receipt' | 'sun' | 'mic' | 'notes' | 'tool';
 
 export function AIcon({ name, size = 22, color }: { name: AIconName; size?: number; color: string }) {
   const sw = 1.9;
@@ -51,6 +51,14 @@ export function AIcon({ name, size = 22, color }: { name: AIconName; size?: numb
           <Path d="M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6" {...line} />
         </>
       )}
+      {name === 'mic' && (
+        <>
+          <Rect x={9} y={3.5} width={6} height={11} rx={3} {...line} />
+          <Path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5" {...line} />
+        </>
+      )}
+      {name === 'notes' && <Path d="M6 3.5h12v17H6zM9 8h6M9 11.5h6M9 15h4" {...line} />}
+      {name === 'tool' && <Path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4.5 16.5l3 3 4.7-4.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.1-.6-.6-2.1z" {...line} />}
       {name === 'doc' && <Path d="M7 3.5h7l4 4v13H7zM14 3.5v4h4M9.5 12.5h6M9.5 16h6" {...line} />}
       {name === 'receipt' && <Path d="M6 3.5h12v17l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4-2 1.4zM9 8.5h6M9 12h6M9 15.5h4" {...line} />}
       {name === 'sun' && (
