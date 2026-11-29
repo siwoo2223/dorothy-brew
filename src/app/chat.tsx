@@ -1,11 +1,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Keyboard, LayoutAnimation, Platform, Pressable, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
+import { plainText, widestTable } from '../lib/markdown';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -15,13 +19,21 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 /** Smoothly animates the next layout change (e.g. the photo preview sliding in/out). */
 const smooth = () => LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-/** Dorothy's reply as plain text to copy/send: drop the ```chart/```image blocks and the ⚠️ prefix. */
-const shareText = (raw: string) =>
-  raw.replace(/```(chart|image)\s*\n[\s\S]*?```/g, '').replace(/^⚠️\s*/, '').replace(/\n{3,}/g, '\n\n').trim();
-/** Opens the system share sheet (복사 · 카카오톡 · 문자 …) with the given text. */
-const copyOrSend = (raw: string) => {
-  const text = shareText(raw);
+/** 📤 공유: 공유창(카카오톡 · 문자 …)을 연다. 글은 마크다운 기호(**, |---|)를 뺀 깔끔한 글로. */
+const shareOut = (raw: string) => {
+  const text = plainText(raw);
   if (text) Share.share({ message: text }).catch(() => {});
+};
+/** 📋 클립보드에 바로 복사(공유창 없이). 클립보드 모듈이 없는 옛 빌드면 false → 공유창으로 대신한다. */
+const copyToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Clipboard = require('expo-clipboard') as typeof import('expo-clipboard');
+    await Clipboard.setStringAsync(text);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 import { captureRef } from 'react-native-view-shot';
@@ -114,6 +126,18 @@ export default function Chat() {
   const [images, setImages] = useState<Img[]>([]);
   // 파일 첨부(PDF·엑셀·워드·텍스트 등). PDF는 Claude가 직접 읽고, 나머지는 내용을 뽑아 전달.
   const [files, setFiles] = useState<Attached[]>([]);
+  // 앞서 보낸 첨부 파일(다음 메시지에도 다시 붙임). 대화를 지우면 함께 놓는다.
+  const [carried, setCarried] = useState<Carried[]>([]);
+  const carriedLive = state.chat.length ? carried : [];
+  useEffect(() => {
+    if (!carried.length) return;
+    const id = setTimeout(() => setCarried([]), CARRY_MAX_MS);
+    return () => clearTimeout(id);
+  }, [carried]);
+  // 📋 복사 직후 잠깐 '✓ 복사됨'을 보여줄 메시지 id · '글자 선택' 창에 띄운 글(null이면 닫힘).
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectText, setSelectText] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
   // The phone brain streams its reply; show it as it is written.
   const [streaming, setStreaming] = useState('');
   // 오래된 대화는 화면에서 접어 둔다(두뇌는 요약으로 계속 기억). 탭하면 모두 펼침.
@@ -522,13 +546,18 @@ export default function Chat() {
     const fileBlock = textFiles.length
       ? textFiles.map((a) => `<첨부파일 이름="${a.name}">\n${a.text}\n</첨부파일>`).join('\n\n') + '\n\n'
       : '';
+    // 앞서 올린 파일도 다시 붙인다(새로 올린 것과 이름이 같으면 새것만). 계획·통화 정리처럼
+    // 따로 자료가 붙는 턴과 폰·서버 두뇌(파일을 못 읽음)에는 싣지 않는다.
+    const carry = planCarry(carriedLive, atts, Date.now(), !!extra || state.model === 'local' || state.model === 'server');
+    if (atts.length || carried.length) setCarried(carry.next);
+    const docs = [...pdfFiles.map((p) => ({ name: p.name, base64: p.base64 })), ...carry.docs];
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
     try {
-      const reply = await chat(quoted + fileBlock + (message || defaultAsk), snapshot, actions, {
+      const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
         extra,
         images: imgs.length ? imgs.map((i) => ({ base64: i.base64, mediaType: i.mediaType })) : undefined,
-        documents: pdfFiles.length ? pdfFiles.map((p) => ({ name: p.name, base64: p.base64 })) : undefined,
+        documents: docs.length ? docs : undefined,
         onToken: (token) => setStreaming((s) => s + token),
         signal: controller.signal,
       });
@@ -565,6 +594,20 @@ export default function Chat() {
         setImageTarget(null);
       }
     }, 350);
+  };
+
+  const shotWidth = imageTarget && imageTarget.role !== 'user' ? Math.min(720, Math.max(360, widestTable(imageTarget.text, 14) + 36)) : 360;
+
+  /** 📋 복사: 공유창 없이 바로 클립보드로. 잠깐 '✓ 복사됨'으로 바뀐다. */
+  const copyMessage = async (item: ChatTurn, text: string) => {
+    tap();
+    if (!text) return;
+    if (await copyToClipboard(text)) {
+      setCopiedId(item.id);
+      setTimeout(() => setCopiedId((id) => (id === item.id ? null : id)), 1500);
+    } else {
+      Share.share({ message: text }).catch(() => {});
+    }
   };
 
   /** ⏹ 정지: 생성 중인 답을 즉시 취소하고 입력을 돌려준다(클로드의 멈춤처럼). */
@@ -653,6 +696,12 @@ export default function Chat() {
                   {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
                   <Text selectable style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
                 </View>
+                {/* 내 말에도 카톡식 답장(길게 누르기는 부분 복사용이라 버튼으로). */}
+                <View style={[styles.actions, { alignSelf: 'flex-end' }]}>
+                  <Pressable onPress={() => { tap(); setReplyTo({ role: 'user', text: item.text.replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
+                    <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
+                  </Pressable>
+                </View>
               </View>
             );
           }
@@ -662,15 +711,22 @@ export default function Chat() {
                 {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
                 <RichMessage text={item.text} color={t.text} />
               </View>
-              <View style={{ flexDirection: 'row' }}>
-                <Pressable onPress={() => { tap(); copyOrSend(item.text); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>📋 복사 · 보내기</Text>
+              <View style={styles.actions}>
+                <Pressable onPress={() => copyMessage(item, plainText(item.text))} hitSlop={6} style={styles.copyBtn}>
+                  <Text style={{ color: copiedId === item.id ? t.accent : t.subtext, fontSize: 12, fontWeight: '600' }}>{copiedId === item.id ? '✓ 복사됨' : '📋 복사'}</Text>
+                </Pressable>
+                {/* 글자 선택: 답 전체를 한 덩어리 글로 띄워, 여러 줄·표까지 원하는 만큼 골라 복사. */}
+                <Pressable onPress={() => { tap(); setSelectText(plainText(item.text) || '(고를 글자가 없어요)'); }} hitSlop={6} style={styles.copyBtn}>
+                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✂️ 글자 선택</Text>
+                </Pressable>
+                <Pressable onPress={() => { tap(); shareOut(item.text); }} hitSlop={6} style={styles.copyBtn}>
+                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>📤 공유</Text>
                 </Pressable>
                 <Pressable onPress={() => saveAsImage(item)} hitSlop={6} style={styles.copyBtn}>
                   <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>🖼️ 이미지</Text>
                 </Pressable>
                 {/* 카톡식 답장: 말풍선 길게 누르기는 '부분 복사'에 양보했으니 버튼으로 연다. */}
-                <Pressable onPress={() => { tap(); setReplyTo({ role: 'assistant', text: item.text.replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
+                <Pressable onPress={() => { tap(); setReplyTo({ role: 'assistant', text: (plainText(item.text) || '(그래프·사진)').replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
                   <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
                 </Pressable>
               </View>
@@ -687,14 +743,16 @@ export default function Chat() {
           ) : null
         }
       />
-      {/* 화면 밖에서 메시지를 카드로 그려 PNG로 캡처한다(🖼️ 이미지 버튼). 레이아웃엔 영향 없음. */}
+      {/* 화면 밖에서 메시지를 카드로 그려 PNG로 캡처한다(🖼️ 이미지 버튼). 레이아웃엔 영향 없음.
+          넓은 표가 있으면 카드를 표 폭만큼(최대 720) 넓혀 금액이 줄바꿈되지 않게 한다. */}
       {imageTarget && (
         <View style={{ position: 'absolute', left: -9999, top: 0 }} pointerEvents="none">
-          <View ref={shotRef} collapsable={false} style={{ width: 360, backgroundColor: t.card, padding: 18, gap: 10 }}>
+          <View ref={shotRef} collapsable={false} style={{ width: shotWidth, backgroundColor: t.card, padding: 18, gap: 10 }}>
             {imageTarget.role === 'user' ? (
               <Text style={{ color: t.text, fontSize: 15, lineHeight: 22 }}>{imageTarget.text}</Text>
             ) : (
-              <RichMessage text={imageTarget.text} color={t.text} />
+              // 이미지엔 옆으로 밀기가 없으니 표는 카드 폭(여백 36 뺀)에 맞춰 그린다.
+              <RichMessage text={imageTarget.text} color={t.text} fit={shotWidth - 36} />
             )}
             <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border, paddingTop: 8, marginTop: 2 }}>
               <Text style={{ color: t.subtext, fontSize: 11 }}>🤖 도로시</Text>
@@ -702,6 +760,35 @@ export default function Chat() {
           </View>
         </View>
       )}
+      {/* ✂️ 글자 선택: 답 전체를 한 덩어리 글로 — 길게 눌러 여러 줄도 원하는 만큼 골라 복사. */}
+      <Modal visible={selectText !== null} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSelectText(null)}>
+        <View style={styles.sheetWrap}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSelectText(null)} accessibilityLabel="닫기" />
+          <View style={[styles.sheet, { backgroundColor: t.card, borderColor: t.border, paddingBottom: 14 + insets.bottom }]}>
+            <View style={styles.sheetHead}>
+              <Text style={{ color: t.text, fontSize: 16, fontWeight: '800', flex: 1 }}>글자 선택</Text>
+              <Pressable
+                onPress={async () => {
+                  tap();
+                  if (selectText && (await copyToClipboard(selectText))) setSelectText(null);
+                  else if (selectText) Share.share({ message: selectText }).catch(() => {});
+                }}
+                hitSlop={8}
+                style={[styles.sheetBtn, { borderColor: t.accent }]}
+              >
+                <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>📋 전체 복사</Text>
+              </Pressable>
+              <Pressable onPress={() => setSelectText(null)} hitSlop={8} style={[styles.sheetBtn, { borderColor: t.border }]}>
+                <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }}>닫기</Text>
+              </Pressable>
+            </View>
+            <Text style={{ color: t.subtext, fontSize: 12, marginBottom: 6 }}>복사할 곳을 길게 누르고, 양쪽 끝을 끌어 고른 뒤 &apos;복사&apos;를 누르세요.</Text>
+            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingVertical: 6 }}>
+              <Text selectable style={{ color: t.text, fontSize: 16, lineHeight: 25 }}>{selectText}</Text>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
       {(voice.error || canListen) && (
         <View style={[styles.voiceBar, { borderTopColor: t.border }]}>
           {voice.error ? (
@@ -769,6 +856,17 @@ export default function Chat() {
             ))}
           </View>
           <Text style={{ color: t.subtext, fontSize: 12 }}>파일 {files.length}개 · 전송하면 읽어요</Text>
+        </View>
+      )}
+      {/* 앞서 보낸 파일을 다음 말에도 같이 보고 있다는 표시(✕로 그만 보기). */}
+      {carriedLive.length > 0 && (
+        <View style={[styles.carryRow, { borderTopColor: t.border, backgroundColor: t.bg }]}>
+          <Text numberOfLines={1} style={{ color: t.subtext, fontSize: 12, flex: 1 }}>
+            📎 {carriedLive[0].file.name}{carriedLive.length > 1 ? ` 외 ${carriedLive.length - 1}개` : ''} · 이어서 보는 중
+          </Text>
+          <Pressable onPress={() => { tap(); setCarried([]); }} hitSlop={10} accessibilityLabel="앞 파일 그만 보기" style={{ paddingHorizontal: 4 }}>
+            <Text style={{ color: t.subtext, fontSize: 14, fontWeight: '800' }}>✕</Text>
+          </Pressable>
         </View>
       )}
       {replyTo && (
@@ -905,7 +1003,13 @@ const styles = StyleSheet.create({
   emptySub: { fontSize: 16, fontWeight: '600', marginTop: -2, marginBottom: 2 },
   chip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
   bubble: { maxWidth: '86%', borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
-  copyBtn: { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: 6, marginTop: 3 },
+  copyBtn: { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: 5, marginTop: 3 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap' },
+  carryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth },
+  sheetWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
+  sheet: { maxHeight: '80%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 14 },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  sheetBtn: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
   olderPill: { alignSelf: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 8, marginBottom: 4 },
   fileChip: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 220, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
   replyPreview: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth },
