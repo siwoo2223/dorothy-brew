@@ -1,9 +1,7 @@
 import type { ErrorBoundaryProps } from 'expo-router';
-import { router } from 'expo-router';
-import { Tabs } from 'expo-router/js-tabs';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { Pressable, Text, useColorScheme, View } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -15,14 +13,9 @@ import { VoiceLauncher } from '../components/VoiceLauncher';
 import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
-import { AppStartJobs, UpdateChip } from '../components/AppStartJobs';
+import { AppStartJobs } from '../components/AppStartJobs';
+import { BNavigator } from '../layouts/b/BNavigator';
 import { StoreProvider } from '../lib/store';
-import { useTheme } from '../lib/theme';
-
-const icon = (emoji: string) =>
-  function TabIcon({ focused }: { focused: boolean }) {
-    return <Text style={{ fontSize: 20, opacity: focused ? 1 : 0.5 }}>{emoji}</Text>;
-  };
 
 /**
  * App-wide safety net: Expo Router uses a route's exported `ErrorBoundary` to catch render errors in
@@ -53,7 +46,6 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 }
 
 export default function RootLayout() {
-  const theme = useTheme();
   useEffect(() => {
     ensureProactiveRegistered();
     loadEleven(); // ElevenLabs 고급 목소리 키를 캐시에 올려 둔다(설정돼 있으면 speak이 바로 씀)
@@ -71,59 +63,8 @@ export default function RootLayout() {
           <WidgetSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
-          <Tabs
-            screenOptions={{
-              headerStyle: { backgroundColor: theme.bg },
-              headerTitleStyle: { color: theme.text, fontWeight: '800', fontSize: 18, letterSpacing: -0.3 },
-              headerShadowVisible: false,
-              tabBarStyle: { backgroundColor: theme.card, borderTopColor: theme.border, borderTopWidth: StyleSheet.hairlineWidth, height: 62, paddingTop: 6, paddingBottom: 8 },
-              tabBarLabelStyle: { fontSize: 11, fontWeight: '700', letterSpacing: -0.2 },
-              tabBarActiveTintColor: theme.accent,
-              tabBarInactiveTintColor: theme.subtext,
-              // Hide the bottom tab bar while typing, so the keyboard doesn't cover the chat input.
-              tabBarHideOnKeyboard: true,
-              sceneStyle: { backgroundColor: theme.bg },
-            }}
-          >
-            {/* 홈은 '대화'. index는 대화로 보내는 리다이렉트라 탭에 안 보인다. */}
-            <Tabs.Screen name="index" options={{ href: null, headerShown: false }} />
-            {/* 1단계 재구성: 탭 4개 — 대화(홈) · 회사 · 할일·기억 · 설정 */}
-            <Tabs.Screen
-              name="chat"
-              options={{
-                title: '대화',
-                tabBarIcon: icon('💬'),
-                // 왼쪽 🏠 버튼으로 '오늘' 대시보드를 연다(탭에서 뺀 대신).
-                headerLeft: () => (
-                  <Pressable onPress={() => router.push('/today')} hitSlop={10} style={{ paddingLeft: 16, paddingRight: 8 }}>
-                    <Text style={{ fontSize: 20 }}>🏠</Text>
-                  </Pressable>
-                ),
-                // 새 업데이트가 있으면 오른쪽에 작은 칩(누르면 설정의 업데이트 칸).
-                headerRight: () => <UpdateChip />,
-              }}
-            />
-            <Tabs.Screen name="company" options={{ title: '회사', tabBarIcon: icon('🏢') }} />
-            <Tabs.Screen name="work" options={{ title: '할 일·기억', tabBarIcon: icon('✅') }} />
-            <Tabs.Screen name="settings" options={{ title: '설정', tabBarIcon: icon('⚙️') }} />
-            {/* 아래는 탭에 안 뜨는 화면들(href: null) — 다른 화면에서 열려 들어간다. */}
-            <Tabs.Screen name="today" options={{ href: null, title: '오늘' }} />
-            <Tabs.Screen name="journal" options={{ href: null, title: '여행 일지' }} />
-            <Tabs.Screen name="tasks" options={{ href: null, title: '할 일' }} />
-            <Tabs.Screen name="memory" options={{ href: null, title: '기억' }} />
-            {/* Full-screen camera mode: not a tab (href: null), no header, no tab bar. */}
-            <Tabs.Screen name="camera" options={{ href: null, headerShown: false, tabBarStyle: { display: 'none' } }} />
-            {/* Shipment list drill-down: not a tab, has a header (title set per group). */}
-            <Tabs.Screen name="shipments" options={{ href: null, title: '화물 목록' }} />
-            <Tabs.Screen name="shipment" options={{ href: null, title: '화물 상세' }} />
-            <Tabs.Screen name="finance" options={{ href: null, title: '자금 · 손익' }} />
-            <Tabs.Screen name="account" options={{ href: null, title: '계좌 상세' }} />
-            <Tabs.Screen name="schedule" options={{ href: null, title: '출항 스케줄' }} />
-            <Tabs.Screen name="expenses" options={{ href: null, title: '내 지출 기록' }} />
-            <Tabs.Screen name="documents" options={{ href: null, title: '내 견적·인보이스' }} />
-            <Tabs.Screen name="feedback" options={{ href: null, title: '건의 · 버그 신고' }} />
-            <Tabs.Screen name="receivables" options={{ href: null, title: '미수금' }} />
-          </Tabs>
+          {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). B = 오늘 피드 + 아래 고정 입력창. */}
+          <BNavigator />
         </StoreProvider>
       </KeyboardProvider>
     </SafeAreaProvider>

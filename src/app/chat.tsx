@@ -67,6 +67,7 @@ import { MAX_IMAGE_B64, watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
+import { subscribeDraftHandoff, takePendingDraft, type DraftHandoff } from '../lib/draftHandoff';
 import { logError } from '../lib/errorLog';
 import { readAttachment, type Attached } from '../lib/fileRead';
 import type { ChatTurn } from '../lib/types';
@@ -311,6 +312,31 @@ export default function Chat() {
     return acceptRefinement(said, better);
   };
 
+  /**
+   * 받아쓴 말을 입력칸 끝에 붙인다(보내지 않음). audioUri를 주면 회사 Gemini가 뒤에서 다듬고,
+   * 사장님이 아직 안 고쳤을 때만 바꿔 넣는다. 입력칸 길게 누르기·🎤 받아쓰기·아래 고정 입력창이 같이 쓴다.
+   */
+  const putVoiceInDraft = (said: string, audioUri?: string | null) => {
+    const prev = draftRef.current;
+    const next = (prev.trim() ? prev.replace(/\s*$/, '') + ' ' : '') + said;
+    draftRef.current = next;
+    setDraft(next);
+    voiceBase.current = next;
+    if (!audioUri) return;
+    setRefining(true);
+    refineVoice(said, audioUri).then((better) => {
+      setRefining(false);
+      if (!better || better === said) return;
+      // 사장님이 아직 안 고쳤을 때만 바꿔 넣는다.
+      const d = draftRef.current;
+      if (!d.endsWith(said)) return;
+      const fixed = d.slice(0, d.length - said.length) + better;
+      draftRef.current = fixed;
+      setDraft(fixed);
+      if (voiceBase.current === d) voiceBase.current = fixed;
+    });
+  };
+
   const voice = useVoiceInput(
     (text, audioUri, mode) => {
       // 채팅 입력으로 말한 것(입력칸 길게 누르기 · 🎤 받아쓰기): 폰이 들은 글자를 바로 입력칸에 넣는다.
@@ -335,25 +361,7 @@ export default function Chat() {
           });
           return;
         }
-        const prev = draftRef.current;
-        const next = (prev.trim() ? prev.replace(/\s*$/, '') + ' ' : '') + said;
-        draftRef.current = next;
-        setDraft(next);
-        voiceBase.current = next;
-        if (refine) {
-          setRefining(true);
-          refineVoice(said, audioUri!).then((better) => {
-            setRefining(false);
-            if (!better || better === said) return;
-            // 사장님이 아직 안 고쳤을 때만 바꿔 넣는다.
-            const d = draftRef.current;
-            if (!d.endsWith(said)) return;
-            const fixed = d.slice(0, d.length - said.length) + better;
-            draftRef.current = fixed;
-            setDraft(fixed);
-            if (voiceBase.current === d) voiceBase.current = fixed;
-          });
-        }
+        putVoiceInDraft(said, refine ? audioUri : null);
         return;
       }
       if (phase.current === 'wake') {
@@ -499,6 +507,36 @@ export default function Chat() {
     }, 80);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.fill]);
+
+  // 다른 화면(오늘 피드의 줄·아래 고정 입력창)에서 넘긴 것: 글은 입력칸에만 넣고(보내지 않음),
+  // 필요하면 키보드를 띄우거나 ＋ 첨부 메뉴를 연다. 매 렌더의 최신 함수를 ref로 부른다(오래된 state를 쓰지 않게).
+  const handoffRef = useRef<(h: DraftHandoff) => void>(() => {});
+  handoffRef.current = (h: DraftHandoff) => {
+    const text = h.text?.trim();
+    if (text) {
+      if (h.fromVoice) {
+        const refine = !!h.audioUri && companyConfigured() && getState().voiceHiAccuracy;
+        putVoiceInDraft(text, refine ? h.audioUri : null);
+      } else {
+        const d = draftRef.current;
+        const next = d.trim() ? `${d.replace(/\s*$/, '')}\n${text}` : text;
+        draftRef.current = next;
+        setDraft(next);
+      }
+    }
+    if (h.attach) setTimeout(() => plusMenu(), 150);
+    else if (h.focus) setTimeout(() => inputRef.current?.focus(), 120);
+  };
+  useFocusEffect(
+    useCallback(() => {
+      const run = () => {
+        const h = takePendingDraft();
+        if (h) handoffRef.current(h);
+      };
+      run();
+      return subscribeDraftHandoff(run);
+    }, []),
+  );
 
   // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
   useEffect(() => {
