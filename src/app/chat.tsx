@@ -16,6 +16,7 @@ import { useNavReady } from '../lib/useNavReady';
 import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
 import { setCiteHandler, showTurnSnippet } from '../lib/citeLink';
 import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
+import { hasTurnExtras, TurnExtras } from '../layouts/a/TurnExtras';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -898,11 +899,15 @@ export default function Chat() {
     actions.setChatDraftStatus(turnId, d.id, 'sent');
     actions.appendChat({ role: 'assistant', text: '📤 공유 화면을 열었어요 — 방을 고르고 전송을 눌러 주세요.' });
   };
-  /** 이 도로시 말에 붙은, 아직 보내거나 취소하지 않은 초안 카드들(48시간 안의 것만). */
+  /**
+   * 이 도로시 말에 붙은, 아직 보내거나 취소하지 않은 초안 카드들(48시간 안의 것만). A 화면이 올린 말이면
+   * 아침 인사의 항목 줄·할 일 후보 체크 줄도 함께(TurnExtras).
+   */
   const draftCards = (item: ChatTurn) => {
+    const extras = hasTurnExtras(item) ? <TurnExtras key="a-extras" item={item} /> : null;
     const list = Array.isArray(item.drafts) ? item.drafts.filter((d) => d && !d.status) : [];
-    if (!list.length || !(Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS)) return null;
-    return list.map((d) => (
+    if (!list.length || !(Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS)) return extras;
+    const cards = list.map((d) => (
       <SendConfirmCard
         key={d.id}
         action={draftAction(d)}
@@ -912,6 +917,7 @@ export default function Chat() {
         onShared={sharedPrepared(item.id, d)}
       />
     ));
+    return extras ? [extras, ...cards] : cards;
   };
   const cancelSend = (a: PendingAction) => {
     tap();

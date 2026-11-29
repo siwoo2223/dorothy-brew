@@ -1099,10 +1099,12 @@ function useStoreValue() {
       async reloadTodoCandidates() {
         await jobs.current.mergeIncoming().catch(() => {});
       },
-      /** Approves a candidate: a task when it has a time, else a 회신 대기 followup. Then removes it. */
-      async approveTodoCandidate(id: string): Promise<void> {
-        const c = ref.current.todoCandidates.find((x) => x.id === id);
-        if (!c) return;
+      /** Approves a candidate: a task when it has a time, else a 회신 대기 followup. Then removes it. patch.title = 사장님이 고친 제목. */
+      async approveTodoCandidate(id: string, patch?: { title?: string }): Promise<void> {
+        const found = ref.current.todoCandidates.find((x) => x.id === id);
+        if (!found) return;
+        const title = patch?.title?.trim();
+        const c = title ? { ...found, title } : found;
         const from = [c.room, c.shipment].filter(Boolean).join(' · ');
         if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: from || undefined });
         else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });

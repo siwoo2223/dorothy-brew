@@ -1,0 +1,323 @@
+/**
+ * A 화면의 왼쪽 서랍(☰ · 화면 왼쪽 끝 밀기 · 머리줄 '확인 N'): 지난 대화·서류 찾기, 확인 기다리는 것,
+ * 회사(화물 · 돈 · 출항 스케줄 한 줄 요약), 오늘 한눈에, 내 것, 지난 대화, 프로필. 바깥을 누르거나 뒤로 가기,
+ * 왼쪽으로 밀면 닫힌다. 숫자는 회사 서버·이 폰 저장소에서 온 것만(못 받으면 '못 불러왔어요'). ₱와 ₩는 따로.
+ */
+import { router, type Href } from 'expo-router';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Animated, Easing, Keyboard, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { handOffToChat } from '../../lib/draftHandoff';
+import { money } from '../../lib/homeSummary';
+import { useStore } from '../../lib/store';
+import { useTheme, type Theme } from '../../lib/theme';
+import { refreshC, useCData, type CData } from '../c/data';
+import { jumpToTurn } from './AThreadJobs';
+import { AIcon, type AIconName } from './icons';
+import { cargoLine, mdw, nextDeparture, recentTopics, waitingItems, type WaitItem } from './logic';
+import { closeADrawer, setTodoTurnLater, useADrawer } from './state';
+
+const FAILED = '못 불러왔어요';
+const short = (m: { currency: string; amount: number }) => money(m).replace(/\.00$/, '');
+
+function cargoText(d: CData['cargo']): string {
+  if (d.state === 'off') return '회사 서버 연결 전 · 설정에서 연결';
+  if (d.state === 'error') return FAILED;
+  if (d.state === 'ok') return cargoLine(d.data) ?? FAILED;
+  return '불러오는 중…';
+}
+
+function moneyText(d: CData['money']): string {
+  if (d.state === 'off') return '회사 서버 연결 전 · 설정에서 연결';
+  if (d.state === 'error' || (d.state === 'ok' && !d.data)) return FAILED;
+  if (d.state !== 'ok' || !d.data) return '불러오는 중…';
+  const r = d.data.rcv;
+  if (r.kind === 'old_server') return '받을 돈 · 서버 업데이트 필요';
+  if (r.kind !== 'ok') return `받을 돈 ${FAILED}`;
+  // 통화마다 따로(₱와 ₩는 절대 더하지 않는다). 페소 먼저.
+  const totals = [...(Array.isArray(r.data.totals) ? r.data.totals : [])]
+    .filter((x) => x && Number.isFinite(x.aging?.total) && Math.abs(x.aging.total) >= 0.005)
+    .sort((a, b) => (a.currency === 'PHP' ? -1 : b.currency === 'PHP' ? 1 : a.currency.localeCompare(b.currency)));
+  return totals.length ? `받을 돈 ${totals.map((x) => short({ currency: x.currency, amount: x.aging.total })).join(' · ')}` : '받을 돈 없음';
+}
+
+function scheduleText(cargo: CData['cargo'], sailings: Parameters<typeof nextDeparture>[1]): string {
+  const next = nextDeparture(cargo.state === 'ok' ? cargo.data?.departing : null, sailings);
+  if (next) return `다음 출항 ${mdw(next.ymd)} ${next.name}`;
+  if (cargo.state === 'ok') return '이번 주 출항 없음';
+  if (cargo.state === 'off') return '저장된 출항 없음';
+  if (cargo.state === 'error') return FAILED;
+  return '불러오는 중…';
+}
+
+export function ADrawerHost() {
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const req = useADrawer();
+  const { state, loaded, actions, getState } = useStore();
+  const data = useCData();
+  const panelW = Math.min(Math.round(width * 0.85), 380);
+  const [x] = useState(() => new Animated.Value(-panelW));
+  // 닫히는 동안(밀려 나가는 그림)에도 그려 둔다. 열림이 꺼지는 그 순간에 켠다(효과 안에서 바로 바꾸지 않게).
+  const [closing, setClosing] = useState(false);
+  const [wasOpen, setWasOpen] = useState(req.open);
+  if (wasOpen !== req.open) {
+    setWasOpen(req.open);
+    if (!req.open) setClosing(true);
+  }
+  const shown = req.open || closing;
+  const [q, setQ] = useState('');
+  const scrollRef = useRef<ScrollView>(null);
+  // '확인 N'으로 열었으면 '확인 기다리는 것'에 한 번 맞춘다(열 때마다 한 번).
+  const scrolledFor = useRef(-1);
+
+  useEffect(() => {
+    if (req.open) {
+      Keyboard.dismiss();
+      x.setValue(-panelW);
+      Animated.timing(x, { toValue: 0, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+      // 열 때마다 회사 숫자·할 일 후보를 새로 본다(2분 안에 다시 열면 받아 둔 것 그대로).
+      refreshC('cargo').catch(() => {});
+      refreshC('money').catch(() => {});
+      actions.reloadTodoCandidates().catch(() => {});
+    } else {
+      Animated.timing(x, { toValue: -panelW, duration: 170, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start(() => setClosing(false));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [req.open, req.seq]);
+
+  // 왼쪽으로 밀어 닫기(세로 스크롤은 그대로).
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) => g.dx < -12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+        onPanResponderMove: (_, g) => x.setValue(Math.min(0, g.dx)),
+        onPanResponderRelease: (_, g) => {
+          if (g.dx < -panelW / 3 || g.vx < -0.6) closeADrawer();
+          else Animated.spring(x, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start();
+        },
+        onPanResponderTerminate: () => Animated.spring(x, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start(),
+      }),
+    [x, panelW],
+  );
+
+  const go = (href: Href) => {
+    closeADrawer();
+    router.navigate(href);
+  };
+  const openItem = (it: WaitItem) => {
+    closeADrawer();
+    if (it.turnId) {
+      // 접어 둔 할 일 후보 말이면 다시 펼쳐서 보여 준다.
+      if (it.key === 'cand') setTodoTurnLater(it.turnId, false);
+      const id = it.turnId;
+      setTimeout(() => jumpToTurn(id, { getState }), 120);
+    } else if (it.href) router.navigate(it.href as Href);
+  };
+  const search = () => {
+    const s = q.trim();
+    if (!s) return;
+    setQ('');
+    closeADrawer();
+    router.navigate('/chat');
+    // 입력칸에만 넣는다(보내지 않음): 고치거나 ↑를 눌러야 도로시가 찾는다. 서랍이 다 닫힌 뒤 넣어야 키보드가 대화 입력칸에 뜬다.
+    setTimeout(() => handOffToChat({ text: `지난 대화에서 "${s}" 찾아줘`, focus: true }), 250);
+  };
+
+  if (!shown) return null;
+
+  const items = loaded ? waitingItems(state) : [];
+  const topics = loaded ? recentTopics(state.chat) : [];
+  const openTasks = (state.tasks ?? []).filter((x) => x && !x.done).length;
+  const name = state.profile?.name?.trim() || '사장님';
+  const fade = x.interpolate({ inputRange: [-panelW, 0], outputRange: [0, 1], extrapolate: 'clamp' });
+
+  return (
+    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={closeADrawer}>
+      <View style={{ flex: 1 }}>
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.38)', opacity: fade }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeADrawer} accessibilityLabel="서랍 닫기" />
+        </Animated.View>
+        <Animated.View
+          {...pan.panHandlers}
+          style={[
+            styles.panel,
+            { width: panelW, backgroundColor: t.card, paddingTop: insets.top + 10, paddingBottom: Math.max(insets.bottom, 10), transform: [{ translateX: x }] },
+          ]}
+        >
+          <ScrollView ref={scrollRef} contentContainerStyle={{ paddingBottom: 10, gap: 16 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {/* 지난 대화 · 서류 찾기: 입력칸에 '찾아줘'를 넣어 대화로 간다(보내지 않음). */}
+            <View style={[styles.search, { backgroundColor: t.bg }]}>
+              <AIcon name="search" size={18} color={t.subtext} />
+              <TextInput
+                value={q}
+                onChangeText={setQ}
+                placeholder="지난 대화 · 서류 찾기"
+                placeholderTextColor={t.subtext}
+                returnKeyType="search"
+                onSubmitEditing={search}
+                style={{ flex: 1, color: t.text, fontSize: 15, paddingVertical: 8 }}
+                accessibilityLabel="지난 대화 · 서류 찾기"
+              />
+              {!!q.trim() && (
+                <Pressable onPress={search} hitSlop={8} accessibilityRole="button" accessibilityLabel="입력칸에 넣기">
+                  <Text style={{ color: t.accent, fontSize: 13, fontWeight: '800' }}>찾기</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <View
+              onLayout={(e) => {
+                if (req.section !== 'pending' || scrolledFor.current === req.seq) return;
+                scrolledFor.current = req.seq;
+                const y = e.nativeEvent.layout.y;
+                scrollRef.current?.scrollTo({ y: Math.max(0, y - 4), animated: false });
+              }}
+            >
+              <SectionHead t={t} title="확인 기다리는 것" count={items.length} />
+              {items.length ? (
+                items.map((it) => (
+                  <Row key={it.key} t={t} onPress={() => openItem(it)}>
+                    <View style={[styles.dot, { backgroundColor: it.tone === 'danger' ? t.danger : it.tone === 'warn' ? t.warn : it.tone === 'sub' ? t.subtext : t.accent }]} />
+                    <Text style={[styles.rowText, { color: t.text }]} numberOfLines={1}>
+                      {it.title}
+                    </Text>
+                    {!!it.value && <Text style={[styles.value, { color: t.subtext }]}>{it.value}</Text>}
+                  </Row>
+                ))
+              ) : (
+                <Text style={[styles.empty, { color: t.subtext }]}>{loaded ? '지금은 없어요' : '불러오는 중…'}</Text>
+              )}
+            </View>
+
+            <View>
+              <SectionHead t={t} title="회사" />
+              <LinkRow t={t} icon="ship" title="화물" sub={cargoText(data.cargo)} onPress={() => go('/company')} />
+              <LinkRow t={t} icon="wallet" title="돈" sub={moneyText(data.money)} onPress={() => go('/receivables')} />
+              <LinkRow t={t} icon="cal" title="출항 스케줄" sub={scheduleText(data.cargo, state.sailings)} onPress={() => go('/schedule')} />
+              <LinkRow t={t} icon="sun" title="오늘 한눈에" sub="할 일 · 출항 · 돈 · 연락 · 일정을 한 화면에" onPress={() => go('/today')} />
+            </View>
+
+            <View>
+              <SectionHead t={t} title="내 것" />
+              <View style={styles.grid}>
+                <GridItem t={t} icon="list" label="할 일" count={openTasks} onPress={() => go('/tasks')} />
+                <GridItem t={t} icon="brain" label="기억" onPress={() => go('/memory')} />
+                <GridItem t={t} icon="book" label="여행 일지" onPress={() => go('/journal')} />
+                <GridItem t={t} icon="doc" label="견적·인보이스" onPress={() => go('/documents')} />
+                <GridItem t={t} icon="receipt" label="지출" onPress={() => go('/expenses')} />
+                <GridItem t={t} icon="gear" label="설정" onPress={() => go('/settings')} />
+              </View>
+            </View>
+
+            {topics.length > 0 && (
+              <View>
+                <SectionHead t={t} title="지난 대화" />
+                {topics.map((tp) => (
+                  <Row
+                    key={tp.turnId}
+                    t={t}
+                    onPress={() => {
+                      closeADrawer();
+                      setTimeout(() => jumpToTurn(tp.turnId, { getState }), 120);
+                    }}
+                  >
+                    <Text style={[styles.rowText, { color: t.text }]} numberOfLines={1}>
+                      {tp.text}
+                    </Text>
+                    <Text style={[styles.value, { color: t.subtext }]}>{tp.when}</Text>
+                  </Row>
+                ))}
+              </View>
+            )}
+          </ScrollView>
+
+          <Pressable onPress={() => go('/settings')} accessibilityRole="button" style={({ pressed }) => [styles.profile, { borderTopColor: t.border, opacity: pressed ? 0.7 : 1 }]}>
+            <View style={[styles.avatar, { backgroundColor: t.accentSoft }]}>
+              <Text style={{ color: t.accent, fontWeight: '800', fontSize: 13 }}>{name.slice(0, 1)}</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: t.text, fontSize: 14, fontWeight: '700' }} numberOfLines={1}>
+                {name}
+              </Text>
+              <Text style={{ color: t.subtext, fontSize: 11.5 }} numberOfLines={1}>
+                내 소개 · 설정
+              </Text>
+            </View>
+          </Pressable>
+        </Animated.View>
+      </View>
+    </Modal>
+  );
+}
+
+function SectionHead({ t, title, count }: { t: Theme; title: string; count?: number }) {
+  return (
+    <View style={styles.sectionHead}>
+      <Text style={{ color: t.subtext, fontSize: 12.5, fontWeight: '800', flex: 1 }}>{title}</Text>
+      {count !== undefined && count > 0 && (
+        <View style={[styles.count, { backgroundColor: t.accentSoft }]}>
+          <Text style={{ color: t.accent, fontSize: 11.5, fontWeight: '800' }}>{count}</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Row({ t, onPress, children }: { t: Theme; onPress: () => void; children: ReactNode }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.row, { backgroundColor: pressed ? t.accentSoft : 'transparent' }]}>
+      {children}
+    </Pressable>
+  );
+}
+
+function LinkRow({ t, icon, title, sub, onPress }: { t: Theme; icon: AIconName; title: string; sub: string; onPress: () => void }) {
+  return (
+    <Row t={t} onPress={onPress}>
+      <View style={[styles.ico, { backgroundColor: t.bg }]}>
+        <AIcon name={icon} size={18} color={t.text} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ color: t.text, fontSize: 14.5, fontWeight: '700' }} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={{ color: t.subtext, fontSize: 12 }} numberOfLines={2}>
+          {sub}
+        </Text>
+      </View>
+      <AIcon name="chev" size={16} color={t.subtext} />
+    </Row>
+  );
+}
+
+function GridItem({ t, icon, label, count, onPress }: { t: Theme; icon: AIconName; label: string; count?: number; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.gridItem, { backgroundColor: pressed ? t.accentSoft : 'transparent' }]}>
+      <AIcon name={icon} size={18} color={t.text} />
+      <Text style={{ color: t.text, fontSize: 14, flex: 1 }} numberOfLines={1}>
+        {label}
+      </Text>
+      {!!count && <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700' }}>{count}</Text>}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  panel: { position: 'absolute', top: 0, bottom: 0, left: 0, borderTopRightRadius: 24, borderBottomRightRadius: 24, paddingHorizontal: 12, elevation: 12 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 11, minHeight: 44 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, marginBottom: 2 },
+  count: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 6, paddingVertical: 8, minHeight: 44, borderRadius: 10 },
+  rowText: { flex: 1, fontSize: 14 },
+  value: { fontSize: 12, textAlign: 'right' },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  empty: { fontSize: 13, paddingHorizontal: 6, paddingVertical: 8 },
+  ico: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  gridItem: { width: '50%', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 6, paddingVertical: 8, minHeight: 44, borderRadius: 10 },
+  profile: { flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, paddingHorizontal: 4, marginTop: 4 },
+  avatar: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+});

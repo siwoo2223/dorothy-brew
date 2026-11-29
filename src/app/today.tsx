@@ -435,8 +435,8 @@ export default function Today() {
   const companyLoading = configured && (week === null || (rcv === null && fin === null));
 
   return (
-    // 상태 표시줄 아래부터 그린다(스크롤한 글이 시계·배터리 아이콘 밑으로 비치지 않게).
-    <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: t.bg }}>
+    // 상태 표시줄 아래부터 그린다(스크롤한 글이 시계·배터리 아이콘 밑으로 비치지 않게). A 화면은 위에 머리줄(‹ 대화 · ☰)이 있어 띄울 필요가 없다.
+    <View style={{ flex: 1, paddingTop: LAYOUT === 'a' ? 0 : insets.top, backgroundColor: t.bg }}>
       <ScrollView
         contentContainerStyle={[styles.container, { paddingTop: 10 }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.accent} colors={[t.accent]} />}

@@ -3,7 +3,9 @@ import { router, useRootNavigationState, type Href } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
+import { LAYOUT } from '../lib/layout';
 import { TASK_ACTION_DONE, TASK_ACTION_SNOOZE } from '../lib/notifications';
+import { requestMorningTurn } from '../layouts/a/state';
 import { useStore } from '../lib/store';
 
 /**
@@ -28,6 +30,12 @@ function NotificationResponses() {
     const id = `${response.notification.request.identifier}@${response.notification.date}`;
     if (typeof url !== 'string' || handled.current === id) return;
     handled.current = id;
+    // A 화면: 아침 정리 알림(/today?brief=1)은 대화를 열고 아침 인사로 간다(없으면 지금 만들어 올림).
+    if (LAYOUT === 'a' && /^\/today\?(?:.*&)?brief=1(?:&|$)/.test(url)) {
+      requestMorningTurn();
+      router.navigate('/chat');
+      return;
+    }
     router.navigate(url as Href);
   }, [navReady, response]);
 
