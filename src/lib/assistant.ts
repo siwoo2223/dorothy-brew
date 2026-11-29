@@ -1200,6 +1200,9 @@ const SIDE_EFFECT_TOOLS = new Set([
   'add_routine', 'delete_routine', 'add_followup', 'complete_followup', 'add_sailing', 'add_expense',
   'share_message', 'create_file', 'generate_image', 'add_journal', 'sync_sailing_schedule',
   'calendar_create_event', 'gmail_create_draft', 'gmail_send', 'send_kakao_reply',
+  // 전화·문자 앱을 번호·내용 채워 띄우기만 한다(확인 카드는 필요 없음: 거는 것·보내는 것은 사장님이 누름).
+  // 그래도 화면에 앱이 뜨므로 백그라운드(읽기 전용) 실행에서는 빼고, ⏹ 때 '이미 한 일'로 알린다.
+  'call_phone', 'sms_draft',
 ]);
 /** These only prepare a confirm card; nothing leaves the phone until the owner taps 보내기. */
 const CONFIRM_TOOLS = new Set(['gmail_send', 'send_kakao_reply']);
@@ -1225,6 +1228,7 @@ const TOOL_STATUS: Record<string, string> = {
   get_exchange_rate: '환율 확인 중…', quick_quote: '견적 계산 중…', plan_shipment_schedule: '작업 일정 계산 중…',
   sync_sailing_schedule: '선사 스케줄 받아오는 중…', add_sailing: '출항 스케줄 저장 중…', add_expense: '지출 기록 중…',
   company_finance: '회사 자금·손익 확인 중…', company_receivables: '미수금 계산 중…', company_aggregate: '회사 자료 합계 내는 중…',
+  call_phone: '전화 앱 여는 중…', sms_draft: '문자 앱 여는 중…', search_journal: '일지 찾는 중…',
 };
 
 /** The progress line shown while a tool runs ("회사 서버 조회 중…"). */
@@ -1241,6 +1245,7 @@ const TOOL_DONE_LABEL: Record<string, string> = {
   add_followup: '회신 대기 등록', complete_followup: '회신 대기 정리', add_sailing: '출항 스케줄 저장', add_expense: '지출 기록',
   share_message: '공유창 열기', create_file: '파일 만들기', generate_image: '그림 만들기', add_journal: '일지 기록',
   sync_sailing_schedule: '출항 스케줄 갱신', calendar_create_event: '캘린더 일정 만들기', gmail_create_draft: '메일 초안 저장',
+  call_phone: '전화 앱 열기', sms_draft: '문자 앱 열기',
 };
 
 /** Korean list of what already happened, e.g. "할 일 등록, 캘린더 일정 만들기". */
