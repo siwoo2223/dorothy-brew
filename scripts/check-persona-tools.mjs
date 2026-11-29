@@ -2,15 +2,17 @@
 // Checks that every tool name Dorothy's prompt (PERSONA) and the tool descriptions mention really
 // exists in src/lib/assistant.ts. A prompt that tells the model to call a tool that was renamed or
 // never shipped (e.g. "add_memory" when the tool is "remember") silently breaks that behavior, so
-// this fails loudly instead. Plain node (no test runner yet); it reads the source as text.
+// this fails loudly instead. Plain node; it reads the source as text. `npm test` also runs it
+// (tests/persona.test.ts), including on a copy with a made-up tool name to prove it still catches one.
 //
-//   npm run check:persona
+//   npm run check:persona            (checks src/lib/assistant.ts)
+//   node scripts/check-persona-tools.mjs <file>   (checks another copy)
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const file = path.join(here, '..', 'src', 'lib', 'assistant.ts');
+const file = process.argv[2] ? path.resolve(process.argv[2]) : path.join(here, '..', 'src', 'lib', 'assistant.ts');
 // Comments are not prompts: drop them so a file name in a comment isn't read as a tool name.
 const src = readFileSync(file, 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '')

@@ -222,7 +222,6 @@ export function CNavigator() {
       <Tabs.Screen name="journal" options={{ title: '여행 일지' }} />
       <Tabs.Screen name="today" options={{ title: '오늘' }} />
       <Tabs.Screen name="company" options={{ title: '회사 현황' }} />
-      <Tabs.Screen name="work" options={{ title: '할 일·기억' }} />
       <Tabs.Screen name="settings" options={{ title: '설정' }} />
       <Tabs.Screen name="expenses" options={{ title: '내 지출 기록' }} />
       <Tabs.Screen name="documents" options={{ title: '내 견적·인보이스' }} />

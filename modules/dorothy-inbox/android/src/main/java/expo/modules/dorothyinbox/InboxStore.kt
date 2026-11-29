@@ -7,6 +7,7 @@ import android.service.notification.StatusBarNotification
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.PriorityQueue
 
 /**
  * Messenger notifications saved as JSON lines in the app's private storage. Nothing leaves the
@@ -39,9 +40,12 @@ object InboxStore {
   /**
    * Chats imported from export files (e.g. KakaoTalk "대화 내보내기") and notifications that aged out of
    * the recent file (see prune); kept regardless of age. The app also backs this file up to Drive.
+   * Once it passes MAX_HISTORY_BYTES it is renamed to dorothy-history-<n>.jsonl (n = 1, 2, …) and a new
+   * one starts: history is never trimmed, and every file stays searchable (see rotateHistoryIfFull).
    */
   private const val HISTORY = "dorothy-history.jsonl"
   private const val MAX_HISTORY_BYTES = 40L * 1024 * 1024
+  private val ROTATED = Regex("^dorothy-history-(\\d+)\\.jsonl$")
   /** How much of the history file's end to scan for keys when moving pruned entries (dedupe a retried prune). */
   private const val HISTORY_TAIL_SCAN = 4L * 1024 * 1024
   private const val KEEP_MS = 14L * 24 * 60 * 60 * 1000
@@ -180,6 +184,39 @@ object InboxStore {
       out.append(o.toString()).append('\n')
     }
     if (out.isNotEmpty()) h.appendText(out.toString())
+    rotateHistoryIfFull(context)
+  }
+
+  /** Rotated (full) history files with their numbers, oldest first. They never change after rotation. */
+  private fun rotatedHistory(context: Context): List<Pair<Int, File>> =
+    (context.filesDir.listFiles() ?: emptyArray())
+      .mapNotNull { f -> ROTATED.matchEntire(f.name)?.groupValues?.get(1)?.toIntOrNull()?.let { it to f } }
+      .sortedBy { it.first }
+
+  /** Every history file, oldest first: the rotated ones, then the live one (which may not exist yet). */
+  private fun historyFiles(context: Context): List<File> =
+    rotatedHistory(context).map { it.second } + File(context.filesDir, HISTORY)
+
+  /**
+   * When the live history file passes MAX_HISTORY_BYTES, renames it to the next dorothy-history-<n>.jsonl
+   * so the next write starts a new file. Nothing is deleted (it used to drop the oldest quarter, imported
+   * chats included, and the Drive copy was then overwritten with the shorter file).
+   */
+  private fun rotateHistoryIfFull(context: Context) {
+    val h = File(context.filesDir, HISTORY)
+    if (!h.exists() || h.length() <= MAX_HISTORY_BYTES) return
+    val next = (rotatedHistory(context).lastOrNull()?.first ?: 0) + 1
+    h.renameTo(File(context.filesDir, "dorothy-history-$next.jsonl"))
+  }
+
+  /** A 64-bit FNV-1a hash of a dedupe key: remembering every saved key as a number keeps memory small. */
+  private fun keyHash(key: String): Long {
+    var h = -0x340d631b7bdddcdbL // 0xcbf29ce484222325
+    for (ch in key) {
+      h = h xor ch.code.toLong()
+      h *= 0x100000001b3L
+    }
+    return h
   }
 
   @Synchronized
@@ -202,12 +239,15 @@ object InboxStore {
     "text" to o.getString("text"),
   )
 
-  /** Adds messages parsed from an export file. Returns how many were new. */
+  /** Adds messages parsed from an export file. Returns how many were new (dedupes against every history file). */
   @Synchronized
   fun importChats(context: Context, messages: List<Map<String, Any>>): Int {
     val f = File(context.filesDir, HISTORY)
-    val known = HashSet<String>()
-    if (f.exists()) f.forEachLine { line -> runCatching { JSONObject(line).optString("key") }.getOrNull()?.let(known::add) }
+    val known = HashSet<Long>()
+    for (h in historyFiles(context)) {
+      if (!h.exists()) continue
+      h.forEachLine { line -> runCatching { JSONObject(line).optString("key") }.getOrNull()?.let { known.add(keyHash(it)) } }
+    }
     val lines = StringBuilder()
     var added = 0
     for (m in messages) {
@@ -218,41 +258,69 @@ object InboxStore {
       val conversation = m["conversation"] as? String ?: ""
       val sender = m["sender"] as? String ?: ""
       val key = "$app|$conversation|$sender|$text|$time"
-      if (!known.add(key)) continue
+      if (!known.add(keyHash(key))) continue
       lines.append(
         JSONObject().put("key", key).put("time", time).put("app", app).put("conversation", conversation)
           .put("sender", sender).put("text", text.take(4000)).toString()
       ).append('\n')
       added++
     }
-    f.appendText(lines.toString())
-    if (f.length() > MAX_HISTORY_BYTES) {
-      val all = f.readLines()
-      f.writeText(all.takeLast(all.size * 3 / 4).joinToString("") { "$it\n" })
-    }
+    if (lines.isNotEmpty()) f.appendText(lines.toString())
+    rotateHistoryIfFull(context)
     return added
   }
 
-  /** Searches saved notifications and imported chats for a word; newest matches last. */
+  private class Match(val time: Long, val file: Int, val line: Int, val o: JSONObject)
+
+  /** Older first: by message time, then file (oldest history first, the recent file last), then line. */
+  private val OLDER_FIRST = compareBy<Match>({ it.time }, { it.file }, { it.line })
+
+  /**
+   * Searches saved notifications and imported chats (every history file) for a word. Files are streamed
+   * line by line, newest file first, and only the newest `limit` matches are kept while reading, so a
+   * common word in a big history doesn't fill memory. Returns them oldest first (newest matches last).
+   */
   @Synchronized
   fun search(context: Context, keyword: String, sinceMs: Long, limit: Int): List<Map<String, Any>> {
+    if (limit <= 0) return emptyList()
     val needle = keyword.lowercase()
-    val found = mutableListOf<JSONObject>()
-    for (name in listOf(HISTORY, FILE)) {
-      val f = File(context.filesDir, name)
+    val files = historyFiles(context) + file(context) // oldest first
+    val kept = PriorityQueue(limit + 1, OLDER_FIRST) // head = the oldest match kept
+    for (rank in files.indices.reversed()) {
+      val f = files[rank]
       if (!f.exists()) continue
+      var lineNo = 0
       f.forEachLine { line ->
+        lineNo++
         if (!line.lowercase().contains(needle)) return@forEachLine
-        runCatching { JSONObject(line) }.getOrNull()?.takeIf { it.getLong("time") >= sinceMs }?.let(found::add)
+        val o = runCatching { JSONObject(line) }.getOrNull() ?: return@forEachLine
+        val time = runCatching { o.getLong("time") }.getOrNull() ?: return@forEachLine
+        if (time < sinceMs) return@forEachLine
+        val m = Match(time, rank, lineNo, o)
+        if (kept.size >= limit && OLDER_FIRST.compare(m, kept.peek()) <= 0) return@forEachLine
+        kept.add(m)
+        if (kept.size > limit) kept.poll()
       }
     }
-    return found.sortedBy { it.getLong("time") }.takeLast(limit).map { toMap(it) }
+    return kept.sortedWith(OLDER_FIRST).mapNotNull { runCatching { toMap(it.o) }.getOrNull() }
   }
 
+  /** Line counts of rotated history files (they never change), keyed by name and size. */
+  private val rotatedCounts = HashMap<String, Pair<Long, Int>>()
+
+  private fun countLines(f: File): Int =
+    if (f.exists()) f.useLines { lines -> lines.count { it.isNotBlank() } } else 0
+
+  /** Saved history lines in every history file, counted by streaming (never loads a file whole). */
   @Synchronized
   fun historyCount(context: Context): Int {
-    val f = File(context.filesDir, HISTORY)
-    return if (f.exists()) f.readLines().count { it.isNotBlank() } else 0
+    var total = 0
+    for ((_, f) in rotatedHistory(context)) {
+      val size = f.length()
+      val cached = rotatedCounts[f.name]
+      total += if (cached != null && cached.first == size) cached.second else countLines(f).also { rotatedCounts[f.name] = size to it }
+    }
+    return total + countLines(File(context.filesDir, HISTORY))
   }
 
   @Synchronized
@@ -264,7 +332,8 @@ object InboxStore {
   @Synchronized
   fun clear(context: Context) {
     file(context).delete()
-    File(context.filesDir, HISTORY).delete()
+    for (f in historyFiles(context)) f.delete()
+    rotatedCounts.clear()
     seen.clear()
   }
 }

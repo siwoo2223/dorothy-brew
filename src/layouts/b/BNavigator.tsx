@@ -71,7 +71,6 @@ export function BNavigator() {
           }}
         />
         <Tabs.Screen name="company" options={{ title: '회사' }} />
-        <Tabs.Screen name="work" options={{ title: '할 일·기억' }} />
         <Tabs.Screen name="settings" options={{ title: '설정' }} />
         <Tabs.Screen name="journal" options={{ title: '여행 일지' }} />
         <Tabs.Screen name="tasks" options={{ title: '할 일' }} />
