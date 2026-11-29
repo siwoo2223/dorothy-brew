@@ -281,21 +281,24 @@ export default function Today() {
         <>
           <Text style={[styles.section, { color: t.text }]}>회사 현황</Text>
           <Pressable
-            onPress={() => router.navigate({ pathname: '/chat', params: { company: '1' } })}
+            onPress={() => router.navigate('/company')}
             style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
           >
             <View style={styles.bizRow}>
               <Text style={{ color: t.subtext, fontSize: 14, flex: 1 }}>{biz.line}</Text>
               {biz.badge && (
                 <View style={[styles.badge, { backgroundColor: t.accentSoft }]}>
-                  <Text style={{ color: t.accent, fontSize: 13 }}>
-                    이번 달 <Text style={{ fontWeight: '800' }}>{biz.badge}</Text>
-                  </Text>
+                  <Text style={{ color: t.accent, fontSize: 13, fontWeight: '800' }}>{biz.badge}</Text>
                 </View>
               )}
             </View>
             {biz.next && (
-              <Text style={[styles.bizNext, { color: t.subtext, borderTopColor: t.border }]}>다음 출항 · {biz.next}</Text>
+              <Pressable
+                disabled={!biz.nextCode}
+                onPress={() => biz.nextCode && router.navigate({ pathname: '/shipments', params: { code: biz.nextCode, status: '', filter: '', title: `${biz.nextCode} 화물` } })}
+              >
+                <Text style={[styles.bizNext, { color: t.subtext, borderTopColor: t.border }]}>다음 출항 · {biz.next}{biz.nextCode ? '  ›' : ''}</Text>
+              </Pressable>
             )}
           </Pressable>
         </>

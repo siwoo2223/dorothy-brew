@@ -424,7 +424,17 @@ function useStoreValue() {
         const dup = ref.current.sailings.find(
           (s) => s.carrier === input.carrier && (s.voyageNo ?? '') === (input.voyageNo ?? '') && (s.etd ?? '') === (input.etd ?? ''),
         );
-        if (dup) return dup;
+        if (dup) {
+          // 자동 수집된 같은 배를 사장님이 직접 저장했다 = 이 배를 챙긴다 → 부킹함으로 표시하고 알림을 건다.
+          if (dup.source === 'auto' && !dup.booked) {
+            (async () => {
+              for (const nid of dup.reminderIds ?? []) await cancelReminder(nid);
+              const ids = await scheduleSailingReminders(dup);
+              update('sailings', ref.current.sailings.map((x) => (x.id === dup.id ? { ...x, booked: true, reminderIds: ids } : x)));
+            })().catch(() => {});
+          }
+          return dup;
+        }
         const sailing: Sailing = { id: newId(), createdAt: new Date().toISOString(), source: 'manual', ...input };
         update('sailings', [...ref.current.sailings, sailing]);
         // 서류마감·반입마감·출항일 '하루 전 오전 9시'에 자동 알림 예약(지난 날짜는 건너뜀). 백그라운드로.
@@ -438,6 +448,8 @@ function useStoreValue() {
        * 선사 사이트에서 자동 수집한 선편들을 Sailing에 공급한다(매일). carrier+voyageNo(없으면 선박명/ETD)로
        * 중복을 막아, 같은 선편이 날마다 쌓이거나 알림이 중복되지 않게 한다. ETD·마감이 바뀌면 갱신(알림 재예약),
        * 날짜가 그대로면 선박명·소요일 등만 조용히 갱신. 사진으로 직접 등록한(source='manual') 건은 덮지 않는다.
+       * 자동 수집분은 사장님이 '부킹함'(booked)으로 표시한 배만 알림을 건다 — 수집된 모든 배에 '하루 전' 알림이
+       * 울리던 문제. 예전 버전이 걸어 둔 알림은 이번 동기화 때 지운다.
        */
       async upsertAutoSailings(incoming: Omit<Sailing, 'id' | 'createdAt'>[]): Promise<{ added: number; updated: number; unchanged: number }> {
         const keyOf = (s: { carrier?: string; voyageNo?: string; vessel?: string; etd?: string }) =>
@@ -451,7 +463,6 @@ function useStoreValue() {
           const k = keyOf(inc);
           const idx = byKey.get(k);
           if (idx == null) {
-            inc.reminderIds = await scheduleSailingReminders(inc);
             cur.push(inc);
             byKey.set(k, cur.length - 1);
             added++;
@@ -462,17 +473,30 @@ function useStoreValue() {
             if (datesChanged) {
               for (const nid of ex.reminderIds ?? []) await cancelReminder(nid);
               const merged: Sailing = { ...ex, ...raw, id: ex.id, createdAt: ex.createdAt, source: 'auto' };
-              merged.reminderIds = await scheduleSailingReminders(merged);
+              merged.reminderIds = ex.booked ? await scheduleSailingReminders(merged) : undefined;
               cur[idx] = merged;
               updated++;
             } else {
-              cur[idx] = { ...ex, ...raw, id: ex.id, createdAt: ex.createdAt, source: 'auto', reminderIds: ex.reminderIds };
+              let reminderIds = ex.reminderIds;
+              if (!ex.booked && reminderIds?.length) {
+                for (const nid of reminderIds) await cancelReminder(nid);
+                reminderIds = undefined;
+              }
+              cur[idx] = { ...ex, ...raw, id: ex.id, createdAt: ex.createdAt, source: 'auto', reminderIds };
               unchanged++;
             }
           }
         }
         update('sailings', cur);
         return { added, updated, unchanged };
+      },
+      /** 자동 수집된 배를 '부킹함'으로 표시/해제한다. 표시하면 마감·출항 하루 전 알림을 걸고, 해제하면 지운다. */
+      async setSailingBooked(id: string, booked: boolean) {
+        const s = ref.current.sailings.find((x) => x.id === id);
+        if (!s) return;
+        for (const nid of s.reminderIds ?? []) await cancelReminder(nid);
+        const ids = booked ? await scheduleSailingReminders(s) : [];
+        update('sailings', ref.current.sailings.map((x) => (x.id === id ? { ...x, booked, reminderIds: ids.length ? ids : undefined } : x)));
       },
       async deleteSailing(id: string) {
         const s = ref.current.sailings.find((x) => x.id === id);

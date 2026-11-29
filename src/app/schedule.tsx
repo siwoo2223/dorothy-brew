@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View
 
 import { Body, Card } from '../components/ui';
 import { companyConfigured, triggerCarrierFetch } from '../lib/company';
-import { syncCarrierSchedule } from '../lib/sailingSync';
+import { syncCarrierSchedule, truncatedNote } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import type { Sailing } from '../lib/types';
 import { useTheme } from '../lib/theme';
@@ -48,7 +48,7 @@ export default function Schedule() {
             ? (fetched?.ok
                 ? 'eKMTC 수집은 됐어요. 잠시 후 다시 새로고침하면 스케줄이 떠요.'
                 : '서버에 아직 수집된 선편이 없어요. (잠시 후 다시 시도)')
-            : `${head}새로 ${r.added}건 · 변경 ${r.updated}건 반영했어요 (총 ${r.total}건).`,
+            : `${head}새로 ${r.added}건 · 변경 ${r.updated}건 반영했어요 (오늘 이후 출항 ${r.total}건).${truncatedNote(r)}`,
         );
       }
     } catch (e) {
@@ -86,6 +86,7 @@ export default function Schedule() {
       { text: '취소' },
       { text: '삭제', style: 'destructive', onPress: () => actions.deleteSailing(s.id) },
     ]);
+  const toggleBooked = (s: Sailing) => actions.setSailingBooked(s.id, !s.booked).catch(() => {});
 
   const Header = (
     <View style={styles.headerRow}>
@@ -121,15 +122,15 @@ export default function Schedule() {
     <ScrollView contentContainerStyle={styles.container}>
       {Header}
       {mode === 'list' ? (
-        sortedList.map((s) => <SailingCard key={s.id} s={s} t={t} onDelete={() => remove(s)} />)
+        sortedList.map((s) => <SailingCard key={s.id} s={s} t={t} onDelete={() => remove(s)} onToggleBooked={() => toggleBooked(s)} />)
       ) : (
-        <CalendarView cursor={cursor} setCursor={setCursor} byDate={byDate} selected={selected} setSelected={setSelected} t={t} onDelete={remove} />
+        <CalendarView cursor={cursor} setCursor={setCursor} byDate={byDate} selected={selected} setSelected={setSelected} t={t} onDelete={remove} onToggleBooked={toggleBooked} />
       )}
     </ScrollView>
   );
 }
 
-function SailingCard({ s, t, onDelete }: { s: Sailing; t: ReturnType<typeof useTheme>; onDelete: () => void }) {
+function SailingCard({ s, t, onDelete, onToggleBooked }: { s: Sailing; t: ReturnType<typeof useTheme>; onDelete: () => void; onToggleBooked: () => void }) {
   const tag = (label: string, v?: string, danger?: boolean) =>
     v ? (
       <Text style={{ color: danger ? t.danger : t.subtext, fontSize: 12 }}>
@@ -158,6 +159,18 @@ function SailingCard({ s, t, onDelete }: { s: Sailing; t: ReturnType<typeof useT
         {tag('도착', s.eta)}
       </View>
       {!!s.note && <Text style={{ color: t.subtext, fontSize: 12 }}>{s.note}</Text>}
+      {s.source === 'auto' && (
+        // 자동 수집된 배는 알림이 없다. 부킹한 배만 사장님이 눌러서 마감·출항 하루 전 알림을 켠다.
+        <Pressable
+          onPress={onToggleBooked}
+          hitSlop={6}
+          style={({ pressed }) => [styles.bookBtn, { borderColor: s.booked ? t.accent : t.border, backgroundColor: s.booked ? t.accentSoft : 'transparent', opacity: pressed ? 0.8 : 1 }]}
+        >
+          <Text style={{ color: s.booked ? t.accent : t.subtext, fontSize: 12, fontWeight: '700' }}>
+            {s.booked ? '🔔 부킹함 · 마감·출항 알림 켜짐 (누르면 끔)' : '🔕 부킹했으면 눌러서 알림 받기'}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -171,11 +184,11 @@ function Badge({ text, bg, fg = '#fff' }: { text: string; bg: string; fg?: strin
 }
 
 function CalendarView({
-  cursor, setCursor, byDate, selected, setSelected, t, onDelete,
+  cursor, setCursor, byDate, selected, setSelected, t, onDelete, onToggleBooked,
 }: {
   cursor: Date; setCursor: (d: Date) => void; byDate: Map<string, Sailing[]>;
   selected: string | null; setSelected: (s: string | null) => void;
-  t: ReturnType<typeof useTheme>; onDelete: (s: Sailing) => void;
+  t: ReturnType<typeof useTheme>; onDelete: (s: Sailing) => void; onToggleBooked: (s: Sailing) => void;
 }) {
   const year = cursor.getFullYear();
   const month = cursor.getMonth();
@@ -220,7 +233,7 @@ function CalendarView({
         dayItems.length ? (
           <>
             <Text style={[styles.section, { color: t.text }]}>{mdLabel(selected)} 출항 {dayItems.length}척</Text>
-            {dayItems.map((s) => <SailingCard key={s.id} s={s} t={t} onDelete={() => onDelete(s)} />)}
+            {dayItems.map((s) => <SailingCard key={s.id} s={s} t={t} onDelete={() => onDelete(s)} onToggleBooked={() => onToggleBooked(s)} />)}
           </>
         ) : (
           <Body muted>{mdLabel(selected)}에는 저장된 스케줄이 없어요.</Body>
@@ -247,4 +260,5 @@ const styles = StyleSheet.create({
   cell: { width: `${100 / 7}%`, aspectRatio: 1, alignItems: 'center', justifyContent: 'center', gap: 2 },
   cellDot: { minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   section: { fontSize: 15, fontWeight: '800', marginTop: 8 },
+  bookBtn: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 5, marginTop: 4 },
 });
