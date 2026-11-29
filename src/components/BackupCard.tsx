@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { Body, Button, Card, Title } from './ui';
@@ -40,9 +41,12 @@ export function BackupCard() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  // 설정 화면에 돌아올 때마다 새로(다른 카드에서 구글을 다시 연결했을 수 있으니).
+  useFocusEffect(
+    useCallback(() => {
+      refresh();
+    }, [refresh]),
+  );
 
   if (!ready) {
     return (

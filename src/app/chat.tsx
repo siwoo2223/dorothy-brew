@@ -94,7 +94,7 @@ function greetLine(name: string): string {
 
 export default function Chat() {
   const t = useTheme();
-  const { state, actions, getState } = useStore();
+  const { state, actions, getState, loaded } = useStore();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
@@ -353,35 +353,35 @@ export default function Chat() {
   // Opened with ?plan=1 (the "내일 할 일" button or the nightly reminder): ask for tomorrow's plan
   // with the day's messages and calls attached to this one turn.
   useEffect(() => {
-    if (!params.plan) return;
+    if (!params.plan || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ plan: undefined });
     (async () => {
       const data = await planData(getState().model === 'local' ? 2500 : 12000).catch(() => null);
       sendRef.current(PLAN_REQUEST, false, data ?? undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.plan]);
+  }, [params.plan, loaded]);
 
   // Opened with ?company=1 (the home screen's 회사 현황 card): ask for the company summary.
   useEffect(() => {
-    if (!params.company) return;
+    if (!params.company || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ company: undefined });
     sendRef.current(COMPANY_REQUEST);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.company]);
+  }, [params.company, loaded]);
 
   // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
   useEffect(() => {
-    if (!params.ask) return;
+    if (!params.ask || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     const text = params.ask;
     router.setParams({ ask: undefined });
     sendRef.current(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.ask]);
+  }, [params.ask, loaded]);
 
   // Opened with ?call=1 after a call recording was transcribed: summarize it and pull out tasks.
   useEffect(() => {
-    if (!params.call) return;
+    if (!params.call || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ call: undefined });
     (async () => {
       const transcript = await AsyncStorage.getItem('dorothy.pendingCall').catch(() => null);
@@ -391,12 +391,12 @@ export default function Chat() {
       sendRef.current('방금 통화 녹음 내용이에요. 핵심 내용을 짧게 요약하고, 내가 해야 할 일·약속·회신할 사람을 정리해 줘. 확실한 할 일은 등록해 줘.', false, extra);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.call]);
+  }, [params.call, loaded]);
 
   // Opened with ?weekly=1 (the weekly-report notification or the settings button): generate the
   // weekly business review and post it into the chat.
   useEffect(() => {
-    if (!params.weekly) return;
+    if (!params.weekly || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ weekly: undefined });
     (async () => {
       if (busy) return;
@@ -412,7 +412,7 @@ export default function Chat() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.weekly]);
+  }, [params.weekly, loaded]);
 
   const afterReply = () => {
     if (phase.current === 'off') return;

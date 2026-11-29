@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Body, Button, Card, Input, Title } from './ui';
-import { connectedEmails } from '../lib/google';
+import { driveAccountEmail } from '../lib/google';
 import * as gemini from '../lib/gemini';
 import * as recordings from '../lib/recordings';
 import { useTheme } from '../lib/theme';
@@ -34,15 +34,16 @@ export function RecordingBackupCard() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [emails, cfg, label, last, hint] = await Promise.all([
-        connectedEmails(),
+      const [driveEmail, cfg, label, last, hint] = await Promise.all([
+        // 녹음이 올라가는 계정(드라이브 권한이 있는 계정 — 첫 계정이 아닐 수 있음).
+        driveAccountEmail().catch(() => ''),
         recordings.getConfig(),
         recordings.folderLabel(),
         recordings.getLastRun(),
         gemini.geminiKeyHint(),
       ]);
       if (!alive) return;
-      setEmail(emails[0] ?? null);
+      setEmail(driveEmail || null);
       setDeleteAfter(cfg.deleteAfter);
       setEnabled(cfg.enabled);
       setFolder(label);

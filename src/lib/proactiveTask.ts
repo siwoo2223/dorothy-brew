@@ -87,7 +87,11 @@ async function backgroundUpdateCheck(): Promise<void> {
   const day = manilaDayKey();
   if ((await AsyncStorage.getItem('dorothy.bg.updateDay')) === day) return;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const company: typeof import('./company') = require('./company');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const update: typeof import('./update') = require('./update');
+  // 화면 없이 깨어났을 땐 회사 서버 설정이 아직 안 올라와 있다(비공개 레포는 회사 서버로 확인).
+  await company.loadCompanyConfig().catch(() => false);
   const u = await update.checkForUpdate();
   await AsyncStorage.setItem('dorothy.bg.updateDay', day);
   if (!u.available || !u.latest) return;

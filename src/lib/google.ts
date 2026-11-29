@@ -287,7 +287,7 @@ export function describeGoogleError(status: number, body: string, email: string,
   if (has('accessnotconfigured', 'service_disabled')) return err(`구글 ${service} 기능이 앱 설정에서 꺼져 있어요(개발자 쪽 설정 문제). 건의·버그 신고로 알려 주세요.`);
   if (has('invalid_grant')) return err(`${who} 연결이 만료됐어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
   if (status === 401) return err(`${who} 로그인이 풀렸어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
-  if (status === 403) return err(`${who}로는 이 ${service} 항목을 볼 권한이 없어요. 그 파일 주인 계정이 연결돼 있는지 확인해 주세요.`);
+  if (status === 403) return err(`${email ? `${email} 계정으로는` : '이 구글 계정으로는'} 이 ${service} 항목을 볼 권한이 없어요. 그 파일 주인 계정이 연결돼 있는지 확인해 주세요.`);
   if (status === 404) return err(`${service}에서 찾는 항목이 없어요(지워졌거나 다른 계정 것일 수 있어요).`);
   if (status >= 500) return err(`구글 ${service} 서버가 잠깐 불안정해요(${status}). 잠시 후 다시 해 주세요.`);
   return err(`구글 ${service} 오류 ${status}${message ? `: ${message.slice(0, 160)}` : ''}`);

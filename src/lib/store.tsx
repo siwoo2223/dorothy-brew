@@ -493,7 +493,7 @@ function useStoreValue() {
         if (!readOk.current) for (const k of Object.keys(initialState) as StateKey[]) if (k !== 'apiKey' && k !== 'companyToken') held.current.add(k);
       })
       .finally(() => {
-        if (loadedRef.current) return;
+        // 무슨 일이 있어도 '다 읽음'으로 넘어간다(예전엔 실패하면 화면이 영원히 빙글빙글). 두 번 불려도 무해.
         loadedRef.current = true;
         setState(ref.current);
         setLoaded(true);
