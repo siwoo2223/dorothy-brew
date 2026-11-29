@@ -210,18 +210,32 @@ export default function Chat() {
   const hiddenCount = !showAllHistory && state.chat.length > COLLAPSE_AFTER ? state.chat.length - VISIBLE_RECENT : 0;
   const visibleChat = hiddenCount > 0 ? state.chat.slice(-VISIBLE_RECENT) : state.chat;
   const list = useRef<FlatList>(null);
+  // 앱이 스스로 맨 아래로 내리는 중(애니메이션)인 시각까지. 그동안 오는 스크롤 이벤트로 '맨 아래 아님'을 정하지 않는다.
+  const autoScrollUntil = useRef(0);
+  /**
+   * 맨 아래로: FlatList.scrollToEnd는 아직 크기를 못 잰 마지막 말의 위치를 '평균 높이×순서'로 어림해
+   * 끝보다 위(또는 빈칸)에 멈출 수 있다. 실제 스크롤 뷰의 scrollToEnd는 그려진 내용의 진짜 끝으로 간다.
+   */
+  const toEnd = useCallback((animated: boolean) => {
+    if (animated) autoScrollUntil.current = Date.now() + 800;
+    const sv = list.current?.getScrollResponder?.() as { scrollToEnd?: (o: { animated: boolean }) => void } | null | undefined;
+    if (sv?.scrollToEnd) sv.scrollToEnd({ animated });
+    else list.current?.scrollToEnd({ animated });
+  }, []);
   // Whether the message list is scrolled to the bottom; gates auto-scroll (see FlatList below).
   const atBottom = useRef(true);
   // Cancels the in-flight reply when the ⏹ stop button is pressed.
   const abortRef = useRef<AbortController | null>(null);
   // 처음 열 때와 대화가 늘 때, 그림이 다 자리 잡은 뒤 한 번 더 맨 아래로(중간·빈칸에 멈추는 일 방지).
+  // (접힌 목록은 늘 20개라 길이 대신 마지막 말 id로 본다.)
+  const lastTurnId = state.chat[state.chat.length - 1]?.id;
   useEffect(() => {
     if (!loaded) return;
     const tm = setTimeout(() => {
-      if (atBottom.current) list.current?.scrollToEnd({ animated: false });
+      if (atBottom.current) toEnd(false);
     }, 350);
     return () => clearTimeout(tm);
-  }, [loaded, visibleChat.length]);
+  }, [loaded, lastTurnId, toEnd]);
   const router = useRouter();
   const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string }>();
   // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
@@ -987,7 +1001,7 @@ export default function Chat() {
       const nearEnd = idx >= chat.length - 2;
       if (nearEnd) {
         atBottom.current = true;
-        setTimeout(() => list.current?.scrollToEnd({ animated: true }), 250);
+        setTimeout(() => toEnd(true), 250);
       } else {
         setTimeout(() => go(2), 250);
       }
@@ -1201,7 +1215,12 @@ export default function Chat() {
         // messages isn't yanked back down by streaming text or a keyboard-driven relayout.
         onScroll={(e) => {
           const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-          atBottom.current = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80;
+          const near = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80;
+          // 사장님이 손으로 올렸을 때만 '맨 아래 아님'으로 본다. 앱이 스스로 내리는 중(scrollToEnd 애니메이션)에
+          // 목록이 길어지면(처음 그리기·도로시가 올린 말) 중간 위치가 '맨 아래 아님'으로 잡혀 따라 내려가지 않았다(빌드 301).
+          const user = scrollGate.current.dragging || Date.now() < scrollGate.current.until;
+          if (near) atBottom.current = true;
+          else if (user || Date.now() > autoScrollUntil.current) atBottom.current = false;
         }}
         scrollEventThrottle={100}
         // 끄는 중·관성 스크롤 중엔 말풍선 길게 누르기를 막는다(관성 끝 알림이 안 와도 1.5초 뒤엔 풀림).
@@ -1209,13 +1228,13 @@ export default function Chat() {
         onScrollEndDrag={() => { scrollGate.current = { dragging: false, until: Date.now() + 150 }; }}
         onMomentumScrollBegin={() => { scrollGate.current.until = Date.now() + 1500; }}
         onMomentumScrollEnd={() => { scrollGate.current.until = 0; }}
-        onContentSizeChange={() => atBottom.current && list.current?.scrollToEnd({ animated: true })}
+        onContentSizeChange={() => atBottom.current && toEnd(true)}
         // 출처 링크로 아직 그려지지 않은 먼 말로 갈 때: 대략 그 자리로 간 뒤 다시 맞춘다.
         // 어림 위치로 먼저 뛰면(평균 높이×순서) 아직 안 그려진 빈칸에 멈출 수 있어 쓰지 않는다. 잠깐 뒤 다시 시도만.
         onScrollToIndexFailed={(info) => {
           if (jumpRetries.current++ > 3) {
             atBottom.current = true;
-            list.current?.scrollToEnd({ animated: false });
+            toEnd(false);
             return;
           }
           setTimeout(() => {
@@ -1227,7 +1246,7 @@ export default function Chat() {
           }, 200);
         }}
         extraData={flashId}
-        onLayout={() => atBottom.current && list.current?.scrollToEnd({ animated: false })}
+        onLayout={() => atBottom.current && toEnd(false)}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
           <View style={styles.empty}>
