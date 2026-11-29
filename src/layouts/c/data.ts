@@ -10,6 +10,7 @@ import { CallRecord, getStoredCalls, isMissed, syncCalls } from '../../lib/calls
 import type { ChatScope } from '../../lib/chatScope';
 import * as company from '../../lib/company';
 import * as google from '../../lib/google';
+import { awaitingIsNow, isAwaiting } from '../../lib/feedData';
 import { companyFinance, companyReceivables, type Finance, type ReceivablesResult } from '../../lib/homeSummary';
 import type { AppState } from '../../lib/store';
 import type { Sailing } from '../../lib/types';
@@ -291,8 +292,9 @@ export function badgeCounts(state: AppState, d: CData): Badges {
   return {
     cargo: docCutoffSoon(state.sailings).length + stuck,
     money: overdueCustomers(d.money.data) ?? 0,
+    // 받을 것은 기한이 다가왔거나 지난 것만 센다(아직 여유 있는 건 빨간 숫자 아님).
     contact:
-      (state.followups ?? []).filter((f) => !f.done).length +
+      (state.followups ?? []).filter((f) => f && !f.done && (!isAwaiting(f) || awaitingIsNow(f))).length +
       (state.todoCandidates ?? []).length +
       unhandledMissed(d.calls.data, state.followups).length,
     agenda: overdue.length + today.length + todaysEvents(d.agenda.data).length,

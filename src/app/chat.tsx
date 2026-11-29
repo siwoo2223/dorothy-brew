@@ -71,8 +71,10 @@ import { subscribeDraftHandoff, takePendingDraft, type DraftHandoff } from '../l
 import { getChatScope } from '../lib/chatScope';
 import { logError } from '../lib/errorLog';
 import { readAttachment, type Attached } from '../lib/fileRead';
-import type { ChatTurn } from '../lib/types';
+import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
+import { awaitingFromSend, sameName } from '../lib/waiting';
+import { recordDorothySend } from '../lib/waitingTask';
 import { useTheme } from '../lib/theme';
 import { extractWakeCommand, isSpeaking, setVoiceHints, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceHints, voiceInputAvailable } from '../lib/voice';
 import { acceptRefinement } from '../lib/voiceGuard';
@@ -104,6 +106,9 @@ function isHeic(b64: string): boolean {
     return false;
   }
 }
+
+/** 도로시가 먼저 써 둔 초안 카드는 이 시간 동안만 띄운다(그 뒤엔 때가 지난 답장). */
+const DRAFT_TTL_MS = 48 * 60 * 60 * 1000;
 
 /** Claude가 받는 사진의 가로·세로 한도(넘으면 요청이 거절된다). */
 const MAX_IMAGE_SIDE = 8000;
@@ -852,12 +857,65 @@ export default function Chat() {
     }
   };
 
+  /**
+   * 확인 카드로 보낸 뒤: 도로시가 보낸 것으로 적고(그 방은 답한 것으로 본다), 보낸 글이 '보내 달라'는 요청이면
+   * 받을 것으로 넣는다. 넣었으면 확인 줄에 붙일 한 마디를 돌려준다.
+   */
+  const afterSent = (a: PendingAction): string => {
+    recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
+    const aw = awaitingFromSend(a, getState().sailings, Date.now());
+    // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
+    if (!aw || getState().followups.some((x) => !x.done && x.direction === 'awaiting' && sameName(x.who, aw.who) && x.what === aw.what)) return '';
+    const f = actions.addFollowup(aw);
+    return `\n📥 받을 것에 넣었어요: ${f.who} — ${f.what}${f.dueNote ? ` (${f.dueNote})` : ''}`;
+  };
   /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
   const confirmSend = async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}` });
+    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+  };
+  /** 도로시가 먼저 써 둔 초안(백그라운드 확인) → 확인 카드에 넣을 보낼 것. */
+  const draftAction = (d: ChatDraft): PendingAction =>
+    d.kind === 'gmail'
+      ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId }
+      : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
+  /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
+  const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
+    const res = await executePendingAction(a);
+    if (!res.ok) throw new Error(res.message);
+    actions.setChatDraftStatus(turnId, d.id, 'sent');
+    const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
+    const own = open.find((f) => f.id === d.followupId);
+    if (own) actions.completeFollowup(own.id);
+    else if (d.followupId && d.who) for (const f of open.filter((x) => x.id.startsWith('wr-') && sameName(x.who, d.who!))) actions.completeFollowup(f.id);
+    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+  };
+  const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
+    tap();
+    actions.setChatDraftStatus(turnId, d.id, 'cancelled');
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : d.who || a.room})` });
+  };
+  /** 바로 답장이 안 돼 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
+  const sharedPrepared = (turnId: string, d: ChatDraft) => () => {
+    actions.setChatDraftStatus(turnId, d.id, 'sent');
+    actions.appendChat({ role: 'assistant', text: '📤 공유 화면을 열었어요 — 방을 고르고 전송을 눌러 주세요.' });
+  };
+  /** 이 도로시 말에 붙은, 아직 보내거나 취소하지 않은 초안 카드들(48시간 안의 것만). */
+  const draftCards = (item: ChatTurn) => {
+    const list = Array.isArray(item.drafts) ? item.drafts.filter((d) => d && !d.status) : [];
+    if (!list.length || !(Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS)) return null;
+    return list.map((d) => (
+      <SendConfirmCard
+        key={d.id}
+        action={draftAction(d)}
+        onSend={sendPrepared(item.id, d)}
+        onCancel={cancelPrepared(item.id, d)}
+        shareVia={d.kind === 'kakao' && (!d.app || d.app === '카카오톡') ? 'kakao' : 'system'}
+        onShared={sharedPrepared(item.id, d)}
+      />
+    ));
   };
   const cancelSend = (a: PendingAction) => {
     tap();
@@ -1069,7 +1127,8 @@ export default function Chat() {
               </View>
             );
           }
-          return (
+          const cards = draftCards(item);
+          const bubble = (
             <View style={{ alignSelf: 'flex-start', maxWidth: '92%' }}>
               <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
                 {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
@@ -1096,6 +1155,8 @@ export default function Chat() {
               </View>
             </View>
           );
+          // 도로시가 먼저 써 둔 답장·재촉 초안: 말풍선 아래 화면 폭으로(보내기는 사장님이 눌러야만).
+          return cards ? <View style={{ gap: 6 }}>{bubble}{cards}</View> : bubble;
         }}
         ListFooterComponent={
           <View style={{ gap: 8 }}>

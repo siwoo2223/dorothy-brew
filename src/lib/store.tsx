@@ -625,6 +625,51 @@ function useStoreValue() {
         if (ok) await clearIncomingStyle(st);
       }
     }
+    if (!held.current.has('followups')) {
+      // 도로시가 백그라운드에서 찾은 회신 대기·받을 것. 같은 상대(·같은 받을 것)가 이미 열려 있으면 더 쌓지 않는다.
+      const inc = await peekIncoming<Followup>('followups');
+      if (inc.keys.length) {
+        const cur = ref.current.followups;
+        const ids = new Set(cur.map((f) => f.id));
+        const norm = (v: unknown) => String(v ?? '').replace(/\s/g, '').toLowerCase();
+        const add: Followup[] = [];
+        for (const f of inc.items) {
+          if (!String(f.who ?? '').trim() || !String(f.what ?? '').trim() || ids.has(f.id)) continue;
+          const dir = f.direction === 'awaiting' ? 'awaiting' : 'owe';
+          const dup = [...cur, ...add].some(
+            (o) => !o.done && (o.direction ?? 'owe') === dir && norm(o.who) === norm(f.who) && (dir === 'owe' || norm(o.what) === norm(f.what)),
+          );
+          if (dup) continue;
+          ids.add(f.id);
+          add.push({ ...f, direction: dir, done: false, createdAt: f.createdAt || new Date().toISOString(), notificationId: undefined });
+        }
+        let ok = true;
+        if (add.length) {
+          update('followups', [...cur, ...add]);
+          ok = await saved('followups');
+        }
+        if (ok) await clearIncoming(inc.keys);
+      }
+    }
+    if (!held.current.has('chat')) {
+      // 도로시가 먼저 확인해 올린 말(회신 대기·받을 것 묶음). 대화 끝에 붙인다.
+      const inc = await peekIncoming<ChatTurn>('chat');
+      if (inc.keys.length) {
+        const cur = ref.current.chat;
+        const ids = new Set(cur.map((x) => x.id));
+        const add = inc.items
+          .filter((x) => !ids.has(x.id) && typeof x.text === 'string' && x.text.trim())
+          .map((x): ChatTurn => ({ ...x, role: 'assistant', createdAt: x.createdAt || new Date().toISOString(), drafts: Array.isArray(x.drafts) ? x.drafts : undefined }))
+          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+        let ok = true;
+        if (add.length) {
+          update('chat', [...cur, ...add]);
+          ok = await saved('chat');
+          trimChat();
+        }
+        if (ok) await clearIncoming(inc.keys);
+      }
+    }
   };
   const mergeIncoming = () => {
     const run = mergeChain.current.then(mergeIncomingNow);
@@ -991,20 +1036,42 @@ function useStoreValue() {
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
 
-      addFollowup(input: { who: string; what: string; source?: string }): Followup {
+      addFollowup(input: {
+        who: string;
+        what: string;
+        source?: string;
+        direction?: Followup['direction'];
+        dueAt?: string;
+        dueNote?: string;
+        via?: Followup['via'];
+      }): Followup {
         // Skip an obvious duplicate (same person + same thing still open).
         const dup = ref.current.followups.find((f) => !f.done && f.who === input.who && f.what === input.what);
         if (dup) return dup;
         const followup: Followup = { id: newId(), done: false, createdAt: new Date().toISOString(), ...input };
         update('followups', [...ref.current.followups, followup]);
+        // 기한이 있는 '해 줄 것'은 그 시각에 알림. 받을 것은 기한이 지나면 도로시가 재촉 초안과 함께 알린다(백그라운드).
+        const due = followup.dueAt ? Date.parse(followup.dueAt) : NaN;
+        if (followup.direction !== 'awaiting' && due > Date.now()) {
+          (async () => {
+            const nid = await scheduleReminder(`📮 ${followup.who} · ${followup.what}`, '회신할 시간이에요', new Date(due), { channel: 'todo' }).catch(() => undefined);
+            if (!nid) return;
+            const now = ref.current.followups.find((f) => f.id === followup.id);
+            if (!now || now.done) await cancelReminder(nid);
+            else update('followups', ref.current.followups.map((f) => (f.id === followup.id ? { ...f, notificationId: nid } : f)));
+          })().catch(() => {});
+        }
         return followup;
       },
       completeFollowup(id: string): boolean {
-        const exists = ref.current.followups.some((f) => f.id === id);
-        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true } : f)));
-        return exists;
+        const f0 = ref.current.followups.find((f) => f.id === id);
+        if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
+        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true, notificationId: undefined } : f)));
+        return !!f0;
       },
       deleteFollowup(id: string) {
+        const f0 = ref.current.followups.find((f) => f.id === id);
+        if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
         update('followups', ref.current.followups.filter((f) => f.id !== id));
       },
 
@@ -1188,6 +1255,13 @@ function useStoreValue() {
       /** ⏹ 멈춤으로 보낸 말을 되돌릴 때: 그 턴 하나만 대화에서 뺀다(아무 작업도 안 된 경우에만 호출). */
       removeChatTurn: (id: string) => {
         update('chat', ref.current.chat.filter((t) => t.id !== id));
+      },
+      /** 도로시가 먼저 써 둔 초안 카드를 보냈거나 취소했다고 적는다(다시 뜨지 않게). */
+      setChatDraftStatus: (turnId: string, draftId: string, status: 'sent' | 'cancelled') => {
+        update(
+          'chat',
+          ref.current.chat.map((t) => (t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)) } : t)),
+        );
       },
     };
     return a;

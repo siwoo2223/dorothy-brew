@@ -4,6 +4,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { canOpenPhoneApps, openDialer, openSmsDraft, resolvePhone, type PhoneMatch } from '../lib/contacts';
+import { awaitingDueLabel, followupDraftPrompt, isAwaiting } from '../lib/feedData';
 import { useStore } from '../lib/store';
 import type { Followup, Routine, Task, TodoCandidate } from '../lib/types';
 import { useTheme } from '../lib/theme';
@@ -93,14 +94,15 @@ export default function Tasks() {
       {openFollowups.length > 0 && (
         <>
           <Title>✉️ 회신·부탁 ({openFollowups.length})</Title>
-          <Body muted>답장할 사람이에요. “답장 문구” 버튼을 누르면 도로시가 바로 쓸 문장을 만들어 줘요.</Body>
+          <Body muted>답장할 사람과 받을 것(상대가 보내 주기로 한 것)이에요. “답장 문구”·“재촉 문구”를 누르면 도로시가 바로 쓸 문장을 만들어 줘요.</Body>
           {openFollowups.map((f) => (
             <FollowupRow
               key={f.id}
               followup={f}
               onToggle={() => actions.completeFollowup(f.id)}
               onDelete={() => actions.deleteFollowup(f.id)}
-              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.` } })}
+              late={isAwaiting(f) && awaitingDueLabel(f).late}
+              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
             />
           ))}
         </>
@@ -232,8 +234,23 @@ function pickPhone(phones: PhoneMatch[], act: (number: string) => Promise<boolea
   );
 }
 
-export function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followup: Followup; onToggle: () => void; onDelete: () => void; onDraft: () => void }) {
+export function FollowupRow({
+  followup,
+  onToggle,
+  onDelete,
+  onDraft,
+  late = false,
+}: {
+  followup: Followup;
+  onToggle: () => void;
+  onDelete: () => void;
+  onDraft: () => void;
+  /** 받을 것의 기한이 지났으면 기한 줄을 빨갛게. */
+  late?: boolean;
+}) {
   const t = useTheme();
+  const awaiting = isAwaiting(followup);
+  const due = awaiting ? awaitingDueLabel(followup).text : '';
   // 이 사람 번호를 알면(번호가 적혀 있거나 연락처에 있으면) 📞·💬 버튼을 보여 준다. 누르면 앱만 열리고, 걸기·보내기는 사장님이 누른다.
   const [phones, setPhones] = useState<PhoneMatch[]>([]);
   useEffect(() => {
@@ -253,7 +270,17 @@ export function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followu
       <Pressable onPress={onToggle} hitSlop={8} style={[styles.check, { borderColor: t.accent, backgroundColor: 'transparent' }]} />
       <View style={{ flex: 1 }}>
         <Text style={{ color: t.text, fontSize: 15 }}>{followup.who}</Text>
-        <Text style={{ color: t.subtext, fontSize: 12 }}>{followup.what}{followup.source ? ` · ${followup.source}` : ''}</Text>
+        <Text style={{ color: t.subtext, fontSize: 12 }}>
+          {awaiting ? '받을 것 · ' : ''}
+          {followup.what}
+          {followup.source ? ` · ${followup.source}` : ''}
+        </Text>
+        {!!due && (
+          <Text style={{ color: late ? t.danger : t.subtext, fontSize: 12 }} numberOfLines={2}>
+            {due}
+            {followup.dueNote ? ` · ${followup.dueNote}` : ''}
+          </Text>
+        )}
       </View>
       {phones.length > 0 && (
         <>
@@ -266,7 +293,7 @@ export function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followu
         </>
       )}
       <Pressable onPress={onDraft} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent }]}>
-        <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>답장 문구</Text>
+        <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>{awaiting ? '재촉 문구' : '답장 문구'}</Text>
       </Pressable>
       <Pressable onPress={onDelete} hitSlop={8}>
         <Text style={{ color: t.subtext, fontSize: 18 }}>×</Text>

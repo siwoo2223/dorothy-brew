@@ -11,7 +11,7 @@ import * as google from './google';
 import { overnightCounts } from './homeSummary';
 import { inboxStatus } from './inbox';
 import { manilaDayKey, MANILA_TZ } from './manilaTime';
-import type { Sailing } from './types';
+import type { Followup, Sailing } from './types';
 import { rememberCalendarEvents } from '../widgets/refresh';
 import { CALENDAR_CACHE_KEY, type CalendarCache } from '../widgets/lines';
 
@@ -249,4 +249,36 @@ export function waitedLabel(iso: string | undefined, now = Date.now()): string {
   if (h < 1) return '방금';
   if (h < 24) return `${h}시간째`;
   return `${Math.floor(h / 24)}일째`;
+}
+
+// ── 회신 대기: 해 줄 것 / 받을 것 ──
+/** 상대가 사장님께 줄 것(패킹리스트·인보이스·CBM·입금 등)인지. 예전 항목(방향 없음)은 '해 줄 것'. */
+export const isAwaiting = (f: Followup | undefined) => f?.direction === 'awaiting';
+
+/** 받을 것의 기한 한 줄과 급한 정도: '기한 지남 · 12/02 10:00' / '오늘 15:00까지' / '12/03 수 10:00까지'. */
+export function awaitingDueLabel(f: Followup, now = Date.now()): { text: string; late: boolean; soon: boolean } {
+  const t = f.dueAt ? Date.parse(f.dueAt) : NaN;
+  if (!Number.isFinite(t)) return { text: '', late: false, soon: false };
+  const ymd = manilaDayKey(new Date(t));
+  const time = hm(t);
+  const late = t <= now;
+  const day = ymd === manilaDayKey(new Date(now)) ? '오늘' : mdWeek(ymd);
+  return { text: late ? `기한 지남 · ${mdWeek(ymd)} ${time}` : `${day} ${time}까지`, late, soon: !late && t - now < 24 * 3600_000 };
+}
+
+/** 받을 것을 '지금 할 일'에 올릴지: 기한이 지났거나 이틀 안이면(기한 없으면 하루 지난 것). */
+export function awaitingIsNow(f: Followup, now = Date.now()): boolean {
+  const t = f.dueAt ? Date.parse(f.dueAt) : NaN;
+  if (Number.isFinite(t)) return t - now < 2 * DAY;
+  const c = Date.parse(f.createdAt);
+  return Number.isFinite(c) && now - c > DAY;
+}
+
+/** 회신 대기 줄의 '초안' 버튼이 입력칸에 넣을 글(보내지 않음). 받을 것이면 정중한 재촉 문구. */
+export function followupDraftPrompt(f: Followup): string {
+  if (isAwaiting(f)) {
+    const thing = f.what.replace(/\s*받기$/, '');
+    return `${f.who}님께 "${thing}" 보내 달라고 정중하게 한 번 재촉하는 문구를 내 말투로 하나 써줘. 바로 복사해서 보낼 수 있게.`;
+  }
+  return `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.`;
 }

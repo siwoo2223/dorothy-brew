@@ -5,16 +5,23 @@
 // React 없이 돌아가야 한다(백그라운드 작업에서 부름) — AsyncStorage만 쓴다.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export type IncomingKind = 'memories' | 'todoCandidates';
+import type { ChatTurn } from './types';
+
+/** chat = 도로시가 먼저 확인해 올린 대화(한 번에 하나로 묶은 말), followups = 회신 대기·받을 것. */
+export type IncomingKind = 'memories' | 'todoCandidates' | 'chat' | 'followups';
 
 const PREFIX: Record<IncomingKind, string> = {
   memories: 'dorothy.memories.incoming.',
   todoCandidates: 'dorothy.todoCandidates.incoming.',
+  chat: 'dorothy.chat.incoming.',
+  followups: 'dorothy.followups.incoming.',
 };
 /** 한 칸에 배열로 넣는 옛/다른 작성자용 칸도 함께 읽는다(있으면). */
 const LEGACY: Record<IncomingKind, string> = {
   memories: 'dorothy.memories.incoming',
   todoCandidates: 'dorothy.todoCandidates.incoming',
+  chat: 'dorothy.chat.incoming',
+  followups: 'dorothy.followups.incoming',
 };
 const STYLE_KEY = 'dorothy.styleProfile.incoming';
 
@@ -46,6 +53,14 @@ export async function pushIncoming(kind: IncomingKind, items: { id: string }[]):
   if (!good.length) return;
   await AsyncStorage.multiSet(good.map((x) => [PREFIX[kind] + x.id, JSON.stringify(x)] as [string, string]));
   notify();
+}
+
+/**
+ * 도로시가 백그라운드에서 확인한 것을 대화에 올릴 말(assistant 턴 하나)로 넣는다. 앱이 열리면 대화 끝에 붙인다.
+ * 'dorothy.chat'을 직접 고치지 않는다(열려 있는 앱이 덮어쓰므로).
+ */
+export async function pushIncomingChat(turn: ChatTurn & { role: 'assistant' }): Promise<void> {
+  await pushIncoming('chat', [turn]);
 }
 
 /** 새로 배운 말투 설명서를 넣는다(가장 최근 것 하나만 남는다). */

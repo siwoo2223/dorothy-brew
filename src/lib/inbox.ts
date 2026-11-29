@@ -252,9 +252,9 @@ export async function collectMessages(opts: {
 /**
  * Messages grouped by app and chat, oldest first, as compact lines for the model. Each group header
  * notes the message count and tags a chat as "단체방(추정)" when more than one person sent in it
- * (a reliable-enough group signal), else "개인/미상".
+ * (a reliable-enough group signal), else "개인/미상", plus an optional per-room note (reply signals).
  */
-export function formatMessages(messages: InboxMessage[], maxChars = Infinity): string {
+export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>): string {
   const groups = new Map<string, InboxMessage[]>();
   for (const m of messages) {
     const key = `${m.app} · ${m.conversation || m.sender}`;
@@ -264,7 +264,9 @@ export function formatMessages(messages: InboxMessage[], maxChars = Infinity): s
   for (const [key, list] of groups) {
     const senders = new Set(list.map((m) => m.sender).filter(Boolean));
     const kind = senders.size > 1 ? '단체방(추정)' : '개인/미상';
-    out += `\n[${key}] (${list.length}건, ${kind})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${m.text.slice(0, 400)}`).join('\n') + '\n';
+    // notes: 방마다 휴대폰이 본 답장 흔적(waitingTask.roomReplyNotes) — 있을 때만.
+    const note = notes?.[key] ? `, ${notes[key]}` : '';
+    out += `\n[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${m.text.slice(0, 400)}`).join('\n') + '\n';
   }
   // Keep the newest part when it has to be cut.
   return out.length > maxChars ? '…(앞부분 생략)\n' + out.slice(-maxChars) : out.trim();
