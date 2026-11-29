@@ -281,7 +281,7 @@ export default function Today() {
         <>
           <Text style={[styles.section, { color: t.text }]}>회사 현황</Text>
           <Pressable
-            onPress={() => router.navigate({ pathname: '/chat', params: { company: '1' } })}
+            onPress={() => router.navigate('/company')}
             style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
           >
             <View style={styles.bizRow}>

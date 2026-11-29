@@ -16,6 +16,7 @@ import * as sheets from './sheets';
 import { localComplete, LocalMessage } from './localBrain';
 import { serverComplete } from './serverBrain';
 import { recentReleaseNotes } from './update';
+import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
 import { Share } from 'react-native';
 
 import { createAndShareFile, saveBase64Image, type FileFormat } from './documents';
@@ -694,7 +695,8 @@ const REPLY_SEND_TOOL: Anthropic.Beta.BetaToolUnion = {
 const COMPANY_TOOL: Anthropic.Beta.BetaToolUnion = {
   name: 'company_report',
   description:
-    '회사(KF LOGISTICS) 운영 현황 요약을 회사 서버에서 읽어온다(읽기 전용, 조회만). 화물 상태별 건수(입고/출항/통관/배송 등), 진행 중 건수, 오늘·최근 7일 신규, 항차, 고객 수, 이번 달 청구서·회계(수입/지출/순액) 합계, 게시판·서류요청·입금증빙 건수 등이 들어 있다. 회사·사업·물류·화물·배송·매출·수지·고객 현황을 물어보면 이 도구로 최신 수치를 확인한다.',
+    '회사(KF LOGISTICS) 운영 현황 요약을 회사 서버에서 읽어온다(읽기 전용, 조회만). 전체 화물·항차·고객 수, 화물 상태별 건수(입고/출항/통관/배송 등), 오늘·최근 7일 상태가 바뀐 건수, 모드별 최신 항차가 들어 있다. 회사·물류·화물·배송·고객 현황을 물어보면 이 도구로 최신 수치를 확인한다. ' +
+    '돈(매출·지출·손익·자금·잔액·미수금)은 이 자료에 없다 — 돈 질문은 company_finance, 받을 돈은 company_receivables로 답한다.',
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -702,7 +704,7 @@ const COMPANY_TOOL: Anthropic.Beta.BetaToolUnion = {
 const COMPANY_ATTENTION_TOOL: Anthropic.Beta.BetaToolUnion = {
   name: 'company_attention',
   description:
-    '회사(KF LOGISTICS)에서 사장이 오늘/이번 주 챙겨야 할 것을 모아 온다(읽기 전용). 이번 주 출항·입항 예정 항차, 7일 넘게 같은 단계에 묶인 화물(상태별 집계+가장 오래된 건), 입금 기록 없는 배송건 수. "오늘 뭐부터 해야 해?", "이번 주 출항/입항 뭐 있어?", "오래 멈춘 화물 있어?" 같은 질문에 쓴다.',
+    '회사(KF LOGISTICS)에서 사장이 오늘/이번 주 챙겨야 할 것을 모아 온다(읽기 전용). 이번 주 출항·입항 예정 항차, 7일 넘게 같은 단계에 묶인 화물(상태별 집계+가장 오래된 건), 입금 기록 없는 배송완료 건수(건수일 뿐 금액·미수금이 아님 — 미수금 금액은 company_receivables). "오늘 뭐부터 해야 해?", "이번 주 출항/입항 뭐 있어?", "오래 멈춘 화물 있어?" 같은 질문에 쓴다.',
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -794,7 +796,7 @@ const COMPANY_PATTERN_TOOL: Anthropic.Beta.BetaToolUnion = {
 const COMPANY_TABLES_TOOL: Anthropic.Beta.BetaToolUnion = {
   name: 'company_tables',
   description:
-    '회사 사이트 데이터베이스에서 도로시가 읽을 수 있는 "테이블 목록"(과 대략 행 수)을 가져온다(읽기 전용). 질문별 전용 도구(company_report/lookup/quote/shipments)로 답이 안 나오는, 사이트의 다른 데이터를 봐야 할 때 먼저 이걸로 어떤 표가 있는지 확인한다. 비밀번호·토큰 같은 민감 테이블은 목록에 없다.',
+    '회사 사이트 데이터베이스에서 도로시가 읽을 수 있는 "표 목록과 각 표의 열(이름·타입)"을 한 번에 가져온다(읽기 전용). 질문별 전용 도구(company_report/lookup/quote/shipments/finance/receivables)로 답이 안 나오는, 사이트의 다른 데이터를 봐야 할 때 먼저 이걸로 어떤 표·열이 있는지 확인한 뒤 company_rows(행 읽기)나 company_aggregate(합계·건수)로 간다. 비밀번호·토큰·여권 같은 민감 표는 목록에 없고, redacted로 표시된 열은 값이 ***로 오며 조건·검색·합계에 못 쓴다.',
   input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
 };
 
@@ -813,7 +815,7 @@ const COMPANY_COLUMNS_TOOL: Anthropic.Beta.BetaToolUnion = {
 const COMPANY_ROWS_TOOL: Anthropic.Beta.BetaToolUnion = {
   name: 'company_rows',
   description:
-    '회사 DB 한 테이블의 실제 "행(기록)"을 읽어 온다(읽기 전용, 한 번에 최대 200건). company_tables/company_columns로 어느 표·어느 열인지 확인한 뒤 쓴다. q로 글자형 열 전체에서 검색, where_col+where_val로 특정 열=값 정확히 일치, order+dir로 정렬, limit/offset으로 페이지. 전용 도구(company_report/shipments/quote 등)로 되는 질문은 그걸 먼저 쓰고, 이건 그 외의 데이터(지출·급여·창고·무역·고객 상세 등)를 볼 때 쓴다. 숫자·값은 받은 그대로 전하고 지어내지 않는다.',
+    '회사 DB 한 테이블의 실제 "행(기록)"을 읽어 온다(읽기 전용, 한 번에 최대 200건). company_tables로 어느 표·어느 열인지 확인한 뒤 쓴다. q로 글자형 열 전체에서 검색, where_col+where_val로 특정 열=값 정확히 일치, since_col+since_val(+until_val)로 그 열이 값 이상(이하)인 행만(예: 날짜 범위), order+dir로 정렬, limit/offset으로 페이지(has_more로 더 있는지 안다). 전용 도구(company_report/shipments/quote/finance 등)로 되는 질문은 그걸 먼저 쓰고, 이건 그 외의 데이터(급여·창고·무역·고객 상세 등)를 볼 때 쓴다. 합계·건수는 행을 받아 직접 더하지 말고 company_aggregate를 쓴다. 숫자·값은 받은 그대로 전하고 지어내지 않는다.',
   input_schema: {
     type: 'object',
     properties: {
@@ -825,8 +827,11 @@ const COMPANY_ROWS_TOOL: Anthropic.Beta.BetaToolUnion = {
       dir: { type: ['string', 'null'], enum: ['asc', 'desc', null], description: '정렬 방향(기본 asc)' },
       limit: { type: ['integer', 'null'], description: '최대 건수(기본 50, 최대 200)' },
       offset: { type: ['integer', 'null'], description: '건너뛸 건수(페이지용, 기본 0)' },
+      since_col: { type: ['string', 'null'], description: '범위로 거를 열(보통 날짜 열). 없으면 null' },
+      since_val: { type: ['string', 'null'], description: 'since_col 이 이 값 이상인 행만(예 2026-11-01). 없으면 null' },
+      until_val: { type: ['string', 'null'], description: 'since_col 이 이 값 이하인 행만(예 2026-11-30). 없으면 null' },
     },
-    required: ['table', 'q', 'where_col', 'where_val', 'order', 'dir', 'limit', 'offset'],
+    required: ['table', 'q', 'where_col', 'where_val', 'order', 'dir', 'limit', 'offset', 'since_col', 'since_val', 'until_val'],
     additionalProperties: false,
   },
 };
@@ -840,6 +845,67 @@ const COMPANY_PHOTOS_TOOL: Anthropic.Beta.BetaToolUnion = {
     type: 'object',
     properties: { no: { type: 'string', description: '조회번호(tracking_no)' } },
     required: ['no'],
+    additionalProperties: false,
+  },
+};
+
+/** Money: funds, revenue, expense, profit, per currency — the same numbers as the admin accounting page. */
+const COMPANY_FINANCE_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'company_finance',
+  description:
+    '회사(KF LOGISTICS)의 돈 현황을 회계 화면과 똑같은 숫자로 가져온다(읽기 전용). 지금 자금(통화별 합계·계좌별 잔액), 한 달의 매출·지출·손익(재무제표와 같은 발생주의), 통장 입금·출금(현금 기준), 지출 분류별, 최근 6개월 월별 손익. ' +
+    '매출·지출·손익·자금·잔액·입금·출금("이번 달 얼마 벌었어", "돈 얼마 있어") 같은 돈 질문은 company_report가 아니라 반드시 이 도구로 답한다. ' +
+    '금액은 페소(₱)와 원화(₩)로 따로 오며, 두 통화를 더하거나 한 숫자로 합치지 않는다(환산을 말할 때는 환율과 "환산"임을 밝힌다). ym으로 다른 달(YYYY-MM)을 본다.',
+  input_schema: {
+    type: 'object',
+    properties: { ym: { type: ['string', 'null'], description: '볼 달 YYYY-MM(예 2026-10). 이번 달이면 null' } },
+    required: ['ym'],
+    additionalProperties: false,
+  },
+};
+
+/** Receivables: exact money owed per customer, per currency, with aging. */
+const COMPANY_RECEIVABLES_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'company_receivables',
+  description:
+    '회사가 받을 돈(미수금)을 고객별·통화별로 정확히 가져온다(읽기 전용, 서버가 실제 영수증 계산기로 계산, 재무상태표 미수금과 같은 기준). 경과일 구간(0~30·31~60·61~90·90일+, 창고 도착일부터)과 아직 창고 도착 전인 금액도 나온다. ' +
+    '"미수금 얼마야", "누가 돈 안 냈어", "오래된 미수 있어?", "도네누 미수 얼마" 같은 질문에 쓴다. customer에 고객 이름(일부)이나 고객번호를 넣으면 그 고객의 미수 화물별 내역(조회번호·항차·청구·입금·남은 돈)까지 준다. ' +
+    '금액은 ₱와 ₩를 따로 말하고 더하지 않는다. 단가 미설정 화물은 금액이 없어 합계에서 빠졌다고 알려 준다.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      customer: { type: ['string', 'null'], description: '고객 이름 일부 또는 고객번호. 전체 목록이면 null' },
+      limit: { type: ['integer', 'null'], description: '전체 목록에서 보여 줄 고객 수(큰 순, 기본 20, 최대 300)' },
+    },
+    required: ['customer', 'limit'],
+    additionalProperties: false,
+  },
+};
+
+/** Exact sums / counts computed by the server over one table. */
+const COMPANY_AGGREGATE_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'company_aggregate',
+  description:
+    '회사 DB 한 표에서 정확한 건수·합계·평균·최소·최대를 서버가 바로 계산해 준다(읽기 전용). "몇 건이야", "합계 얼마", "월별/고객별/상태별 합" 같은 집계는 company_rows로 여러 쪽 받아 직접 더하지 말고 이걸 쓴다. ' +
+    'fn=count|sum|avg|min|max, col=대상 열(count면 null 가능), group_by="열" 또는 "열1,열2"(날짜 열은 "txn_date:month"처럼 :month/:day/:year로 묶음), date_col+from+to(YYYY-MM-DD, to 포함)로 기간, filters로 열=값 정확히 일치(최대 5개). ' +
+    '금액 합계는 서버가 통화별로 자동으로 나눠 준다(₱·₩를 더하지 않음). 매출·지출·손익·자금·미수금처럼 회계 규칙이 있는 숫자는 company_finance/company_receivables가 기준이고, 이건 표에 적힌 값의 단순 집계다. 표·열 이름은 company_tables로 먼저 확인한다.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      table: { type: 'string', description: '집계할 표 이름' },
+      fn: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max'] },
+      col: { type: ['string', 'null'], description: '합계·평균 등을 낼 열. count면 null' },
+      group_by: { type: ['string', 'null'], description: '묶을 열(최대 2개, 쉼표). 예 "status", "customer_id", "txn_date:month". 없으면 null' },
+      date_col: { type: ['string', 'null'], description: '기간으로 거를 날짜 열. 없으면 null' },
+      from: { type: ['string', 'null'], description: '기간 시작 YYYY-MM-DD. 없으면 null' },
+      to: { type: ['string', 'null'], description: '기간 끝 YYYY-MM-DD(이날 포함). 없으면 null' },
+      filters: {
+        type: ['object', 'null'],
+        additionalProperties: { type: 'string' },
+        description: '정확히 일치시킬 {"열":"값"}(최대 5개). 예 {"txn_type":"expense"}. 없으면 null',
+      },
+    },
+    required: ['table', 'fn', 'col', 'group_by', 'date_col', 'from', 'to', 'filters'],
     additionalProperties: false,
   },
 };
@@ -1179,6 +1245,42 @@ function markdownTable(headers: string[], rows: string[][]): string {
 const AWAITING_CONFIRM =
   'awaiting_user_confirmation — 아직 보내지 않았어요. 사장님 화면에 [보내기 · 고치기 · 취소] 확인 카드를 띄웠고, 사장님이 [보내기]를 눌러야만 전송됩니다. ' +
   '답변에서는 보냈다고 하지 말고 "아래 카드에서 보내기를 눌러 주세요"처럼 한 줄로만 안내하세요. 같은 내용으로 이 도구를 다시 부르지 마세요.';
+
+/** Parses a JSON object string, or null. */
+function safeJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** company_receivables: the whole list, or one customer (by name part or number) with their unpaid shipments. */
+async function receivablesToolAnswer(customer: string | undefined, limit: number): Promise<string> {
+  const oldServer = '회사 서버가 아직 고객별 미수금 기능을 몰라요(서버 업데이트가 필요해요). 지금은 정확한 미수금 금액을 알 수 없다고 말하고, 추측하지 마세요. company_quote(조회번호)로 한 건씩은 계산할 수 있어요.';
+  const failed = '회사 서버에서 미수금을 읽지 못했어요(연결이나 서버 상태 확인 필요). 금액을 추측하지 말고 그대로 알려 주세요.';
+  const all = await companyReceivables();
+  if (all.kind === 'old_server') return oldServer;
+  if (all.kind !== 'ok') return failed;
+  const q = (customer ?? '').trim();
+  if (!q) return receivablesBrief(all.data, Math.min(300, Math.max(1, limit)));
+  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, '');
+  const byId = /^\d+$/.test(q) ? all.data.customers.filter((c) => c.customerId === Number(q)) : [];
+  const exact = all.data.customers.filter((c) => norm(c.name) === norm(q) || norm(c.nameEn) === norm(q));
+  const partial = all.data.customers.filter((c) => norm(c.name).includes(norm(q)) || (!!c.nameEn && norm(c.nameEn).includes(norm(q))));
+  const matches = byId.length ? byId : exact.length ? exact : partial;
+  if (matches.length === 0) {
+    return `"${q}" 이름의 고객은 미수금 목록에 없어요(받을 돈이 없거나 이름이 달라요). 고객 이름은 company_lookup(type=customer)으로 확인할 수 있어요.`;
+  }
+  if (matches.length > 1) {
+    return `"${q}"에 맞는 고객이 ${matches.length}곳이에요. 어느 곳인지 고객번호로 다시 조회하세요.\n` +
+      receivablesBrief({ ...all.data, customers: matches.slice(0, 20), customer: null, items: [] }, 20);
+  }
+  const one: ReceivablesResult = await companyReceivables({ customerId: matches[0].customerId });
+  if (one.kind !== 'ok') return failed;
+  return receivablesBrief({ ...one.data, customers: one.data.customers.slice(0, 1) }, 1);
+}
 
 async function runTool(name: string, input: Record<string, unknown>, actions: StoreActions, ctx: ToolCtx): Promise<string> {
   if (ctx.readOnly && SIDE_EFFECT_TOOLS.has(name)) return '지금은 읽기 전용으로 동작 중이라 저장·전송 같은 작업은 할 수 없어요.';
@@ -1579,7 +1681,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     case 'company_pattern':
       return await company.fetchCompanyPattern(Number(input.days) || 90);
     case 'company_tables':
-      return await company.fetchCompanyTables();
+      return await company.fetchCompanySchema();
     case 'company_columns':
       return await company.fetchCompanyColumns(String(input.table));
     case 'company_photos':
@@ -1594,7 +1696,38 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
         dir: input.dir === 'desc' ? 'desc' : input.dir === 'asc' ? 'asc' : undefined,
         limit: Number(input.limit) || undefined,
         offset: Number(input.offset) || undefined,
+        sinceCol: str(input.since_col),
+        sinceVal: str(input.since_val),
+        untilVal: str(input.until_val),
       });
+    case 'company_finance': {
+      const ym = str(input.ym);
+      const f = await companyFinance(ym && /^\d{4}-\d{2}$/.test(ym) ? ym : undefined);
+      if (!f) return '회사 서버에서 자금·손익을 읽지 못했어요(연결이나 서버 상태 확인 필요). 숫자를 추측하지 말고 그대로 알려 주세요.';
+      return financeBrief(f, { accounts: true });
+    }
+    case 'company_receivables':
+      return receivablesToolAnswer(str(input.customer), Number(input.limit) || 20);
+    case 'company_aggregate': {
+      const fnName = String(input.fn ?? 'count');
+      const filters: Record<string, string> = {};
+      const raw = typeof input.filters === 'string' ? safeJsonObject(input.filters) : input.filters;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          if (typeof v === 'string' || typeof v === 'number') filters[k] = String(v);
+        }
+      }
+      return await company.fetchCompanyAggregate({
+        table: String(input.table),
+        fn: (['count', 'sum', 'avg', 'min', 'max'].includes(fnName) ? fnName : 'count') as 'count' | 'sum' | 'avg' | 'min' | 'max',
+        col: str(input.col),
+        groupBy: str(input.group_by),
+        dateCol: str(input.date_col),
+        from: str(input.from),
+        to: str(input.to),
+        filters,
+      });
+    }
     case 'gmail_create_draft': {
       const d = await google.createDraft({
         to: String(input.to),
@@ -1849,6 +1982,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     ...(phone.sms ? [SMS_TOOL] : []),
     ...(contactsOn ? [CONTACTS_TOOL] : []),
     ...(company.companyConfigured() ? [COMPANY_TOOL, COMPANY_ATTENTION_TOOL, COMPANY_SCHEDULE_TOOL, SYNC_SAILINGS_TOOL, COMPANY_LOOKUP_TOOL, COMPANY_QUOTE_TOOL, COMPANY_SHIPMENTS_TOOL, COMPANY_PATTERN_TOOL, COMPANY_TABLES_TOOL, COMPANY_COLUMNS_TOOL, COMPANY_ROWS_TOOL, COMPANY_PHOTOS_TOOL, GENERATE_IMAGE_TOOL] : []),
+    ...(company.companyConfigured() ? [COMPANY_FINANCE_TOOL, COMPANY_RECEIVABLES_TOOL, COMPANY_AGGREGATE_TOOL] : []),
     CALL_SUMMARY_TOOL,
   ];
   // Fixed for the whole turn: a tool list that changed between rounds would throw away the prompt cache.
@@ -2335,13 +2469,15 @@ export async function briefing(state: AppState): Promise<string> {
   let companyData = '';
   if (company.companyConfigured()) {
     // Fetched up front so the briefing shows today's business numbers without a tool round trip.
-    const [report, attention] = await Promise.all([
+    const [report, attention, money] = await Promise.all([
       company.fetchCompanyReport('report').catch(() => ''),
       company.fetchCompanyAttention().catch(() => ''),
+      companyMoneyBlock(6),
     ]);
     if (report) companyData += `\n\n<company_status>\n${report}\n</company_status>`;
     if (attention) companyData += `\n\n<company_attention>\n${attention}\n</company_attention>`;
-    if (companyData) companyData += '\n(회사 운영 현황·오늘 챙길 일. 참고용 데이터.)';
+    if (money) companyData += `\n\n<company_money>\n${money}\n</company_money>`;
+    if (companyData) companyData += '\n(회사 운영 현황·오늘 챙길 일·돈. 참고용 데이터.)';
   }
   // What arrived on the phone overnight — messenger notifications, SMS, missed calls (last 24h).
   // This is how the morning briefing "checks the phone while you slept".
@@ -2360,7 +2496,7 @@ export async function briefing(state: AppState): Promise<string> {
       role: 'user',
       content:
         '오늘의 브리핑을 해 줘. 맨 위에 "🔑 오늘 먼저 할 일"로, 지금 가장 급한 순서대로 최대 3가지를 각각 한 줄(무엇 + 왜 급한지)로 꼽아 줘 — 돈·신뢰·마감이 걸린 것 우선. 후보는: 회사에서 오늘 챙길 일(미수금, 이번 주 출항·입항, 7일 넘게 묶인 화물), 기한이 지났거나 오늘까지인 할 일, 회신 대기(답장할 사람), 밤사이 답장이 필요한 메시지·문자야. 실제 이름·숫자로 구체적으로(예: "도네누 미수 확인", "조선치킨에 견적 회신"), 지어내지 말고 아래 데이터·기억·할 일·회신 대기에 실제로 있는 것만 쓰고, 정말 급한 게 없으면 솔직히 "오늘 급한 건 없어요"라고 해. 그다음 오늘 일정과 꼭 할 일, 기한이 지난 일, 이번 주에 다가오는 일, 답장이 필요해 보이는 메일, 기억 목록에서 오늘 챙기면 좋을 것(기념일, 건강, 목표 등)을 정리해 줘. ' +
-        '회사 현황(company_status)·오늘 챙길 일(company_attention)이 있으면 맨 위에 "회사" 소제목으로, 사장이 오늘 챙길 핵심만 몇 줄 넣어 줘. 특히 이번 주 출항·입항 예정 항차, 7일 넘게 묶인 화물, 오늘 신규·미처리, 이번 달 수지를 우선. 단순 전체 총계 나열은 하지 말고 오늘 의미 있는 것만. ' +
+        '회사 현황(company_status)·오늘 챙길 일(company_attention)이 있으면 맨 위에 "회사" 소제목으로, 사장이 오늘 챙길 핵심만 몇 줄 넣어 줘. 특히 이번 주 출항·입항 예정 항차, 7일 넘게 묶인 화물, 오늘 신규·미처리, 이번 달 손익, 90일 넘은 미수금을 우선. 돈은 company_money에 있는 숫자만 쓰고 ₱와 ₩는 따로 말하며 절대 더하지 마. company_money가 없으면 돈 이야기는 하지 마. 단순 전체 총계 나열은 하지 말고 오늘 의미 있는 것만. ' +
         '밤사이 폰에 온 것(overnight_phone_last_24h)이 있으면 "밤사이 온 것" 소제목으로, 답장이 필요한 메시지·문자, 놓친 부재중 전화, 중요한 안내(택배·예약·결제 등)만 골라 몇 줄로. 광고·스팸·단순 알림은 빼 줘. ' +
         '지금 있는 곳(current_location)이 있으면 그 지역, 없으면 기억 속 주소로 오늘 날씨도 찾아 줘. 짧은 소제목과 글머리표로, 휴대폰 한 화면에 들어오게.' +
         googleData +
@@ -2396,18 +2532,44 @@ export async function briefing(state: AppState): Promise<string> {
 
 const WEEKLY_SNAPSHOT_KEY = 'dorothy.weeklySnapshot';
 
-/** Pulls a few headline numbers out of the company report JSON for week-over-week comparison. */
-function companySnapshot(reportJson: string): { total: number; inProgress: number; customers: number } | null {
+/**
+ * Pulls a few headline numbers out of the company report JSON for week-over-week comparison:
+ * totals.shipments / totals.customers, and in-progress = every status except 배송완료.
+ * v2: earlier builds read fields the report never had and stored zeros, so a v1 snapshot is ignored.
+ */
+function companySnapshot(reportJson: string): { v: 2; total: number; inProgress: number; customers: number } | null {
   try {
     const d = JSON.parse(reportJson);
-    return {
-      total: Number(d?.shipments?.total ?? 0),
-      inProgress: Number(d?.shipments?.in_progress ?? 0),
-      customers: Number(d?.customers?.total ?? 0),
-    };
+    const total = Number(d?.totals?.shipments);
+    const customers = Number(d?.totals?.customers);
+    if (!Number.isFinite(total) || !Number.isFinite(customers)) return null;
+    const statuses: unknown[] = Array.isArray(d?.by_status) ? d.by_status : [];
+    const inProgress = statuses.reduce<number>((sum, r) => {
+      const row = r as { status?: unknown; cnt?: unknown };
+      return row.status === '배송완료' ? sum : sum + (Number(row.cnt) || 0);
+    }, 0);
+    return { v: 2, total, inProgress, customers };
   } catch {
     return null;
   }
+}
+
+/**
+ * The money part of the briefing / weekly report: this month's funds and P&L plus receivables, each
+ * per currency, from dorothy_finance.php. '' when nothing could be read (the report then says nothing
+ * about money rather than guessing). The receivables calculation can be slow, so it is capped.
+ */
+async function companyMoneyBlock(maxCustomers: number): Promise<string> {
+  const timeout = <T,>(p: Promise<T>, ms: number, fallback: T) =>
+    Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+  const [fin, rcv] = await Promise.all([
+    companyFinance().catch(() => null),
+    timeout<ReceivablesResult>(companyReceivables().catch(() => ({ kind: 'error' })), 25_000, { kind: 'error' }),
+  ]);
+  const parts: string[] = [];
+  if (fin) parts.push(financeBrief(fin));
+  if (rcv.kind === 'ok') parts.push(receivablesBrief(rcv.data, maxCustomers));
+  return parts.join('\n');
 }
 
 /**
@@ -2432,16 +2594,17 @@ export async function weeklyReport(state: AppState): Promise<string> {
   let companyData = '';
   let deltaNote = '';
   if (company.companyConfigured()) {
-    const [report, attention] = await Promise.all([
+    const [report, attention, money] = await Promise.all([
       company.fetchCompanyReport('report').catch(() => ''),
       company.fetchCompanyAttention().catch(() => ''),
+      companyMoneyBlock(10),
     ]);
     if (report) {
       const cur = companySnapshot(report);
       try {
         const prevRaw = await AsyncStorage.getItem(WEEKLY_SNAPSHOT_KEY);
         const prev = prevRaw ? JSON.parse(prevRaw) : null;
-        if (prev && cur) {
+        if (prev && prev.v === 2 && cur) {
           const sign = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
           deltaNote =
             `\n<since_last_report date="${prev.date}">\n` +
@@ -2455,6 +2618,7 @@ export async function weeklyReport(state: AppState): Promise<string> {
       companyData = `\n\n<company_status>\n${report}\n</company_status>`;
     }
     if (attention) companyData += `\n\n<company_attention>\n${attention}\n</company_attention>`;
+    if (money) companyData += `\n\n<company_money>\n${money}\n</company_money>`;
     companyData += deltaNote;
   }
 
@@ -2463,8 +2627,8 @@ export async function weeklyReport(state: AppState): Promise<string> {
       role: 'user',
       content:
         '주간 사업 리포트를 써 줘. 아래 회사 현황·오늘 챙길 일·지난 리포트 대비 변화를 바탕으로, 사장이 한 주를 돌아보고 다음 주를 준비하도록 정리해 줘. ' +
-        '순서: ①지난주 대비 변화(화물·고객 증감, 이번 달 vs 지난달 청구/수지 추세) ②지금 눈에 띄는 것(이번 주 출항·입항, 오래 묶인 화물) ③다음 주 챙길 것. ' +
-        '숫자는 받은 그대로, 단위가 불분명하면 단정하지 말고 "서버 값 기준". 짧은 소제목과 글머리표로, 휴대폰 화면에 맞게. 회사 데이터가 없으면 할 일·일정 기준으로 한 주를 정리해 줘.' +
+        '순서: ①지난주 대비 변화(화물·고객 증감, 이번 달 vs 지난달 손익 추세) ②돈(이번 달 매출·지출·손익, 미수금 합계와 90일 넘은 고객) ③지금 눈에 띄는 것(이번 주 출항·입항, 오래 묶인 화물) ④다음 주 챙길 것. ' +
+        '돈은 company_money에 있는 숫자만 쓰고 ₱와 ₩는 따로 말하며 절대 더하지 마. company_money가 없으면 돈은 "지금 확인 안 됨"이라고만 해. 숫자는 받은 그대로, 단위가 불분명하면 단정하지 말고 "서버 값 기준". 짧은 소제목과 글머리표로, 휴대폰 화면에 맞게. 회사 데이터가 없으면 할 일·일정 기준으로 한 주를 정리해 줘.' +
         companyData,
     },
   ];

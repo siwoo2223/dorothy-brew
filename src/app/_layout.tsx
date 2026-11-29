@@ -113,6 +113,7 @@ export default function RootLayout() {
             <Tabs.Screen name="expenses" options={{ href: null, title: '내 지출 기록' }} />
             <Tabs.Screen name="documents" options={{ href: null, title: '내 견적·인보이스' }} />
             <Tabs.Screen name="feedback" options={{ href: null, title: '건의 · 버그 신고' }} />
+            <Tabs.Screen name="receivables" options={{ href: null, title: '미수금' }} />
           </Tabs>
         </StoreProvider>
       </KeyboardProvider>

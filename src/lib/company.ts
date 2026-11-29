@@ -176,7 +176,30 @@ export async function generateImage(prompt: string): Promise<{ base64: string; m
 
 /** Fetches the JSON summary (or the schema dump) as text, to hand straight to Claude. */
 export async function fetchCompanyReport(mode: 'report' | 'schema' = 'report'): Promise<string> {
-  return get({ mode });
+  const text = await get({ mode });
+  return mode === 'report' ? stripMixedMoney(text) : text;
+}
+
+/**
+ * The report payload carries two money blocks that must never be quoted: accounting_this_month adds
+ * ₱ and ₩ accounts together, and invoices is the US$ customs commercial-invoice value (not sales).
+ * Every caller (chat tool, briefing, weekly report, background check) gets the report through here, so
+ * those blocks are dropped once, for old and new servers alike. Money always comes from
+ * dorothy_finance.php instead (fetchCompanyFinance), split by currency.
+ */
+export function stripMixedMoney(text: string): string {
+  try {
+    const d = JSON.parse(text) as unknown;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return text;
+    const o = { ...(d as Record<string, unknown>) };
+    delete o.accounting_this_month;
+    delete o.accounting_this_month_by_currency;
+    delete o.invoices;
+    o.money_note = '돈(매출·지출·손익·자금·미수금)은 이 자료에 없음. company_finance / company_receivables 로 통화별(₱·₩)로 확인.';
+    return JSON.stringify(o);
+  } catch {
+    return text;
+  }
 }
 
 /** "Needs attention today": this week's departing/arriving voyages, long-stuck shipments, unpaid hint. */
@@ -270,13 +293,35 @@ function financeUrl(): string {
   return endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_finance.php');
 }
 
-/** Funds on hand + this month's revenue/deposits/expense/profit, per currency (matches the admin accounting page). */
-export async function fetchCompanyFinance(accountId?: number): Promise<string> {
+/**
+ * Funds on hand + a month's revenue/deposits/expense/profit, per currency (matches the admin accounting
+ * page). accountId → that account's recent transactions; ym (YYYY-MM) → that month instead of this one.
+ */
+export async function fetchCompanyFinance(accountId?: number, ym?: string): Promise<string> {
+  return getFinance({
+    ...(accountId ? { account: String(accountId) } : {}),
+    ...(ym && /^\d{4}-\d{2}$/.test(ym) ? { ym } : {}),
+  });
+}
+
+/**
+ * Money owed to KF (receivables), per customer and per currency with aging buckets — the same rules as
+ * the balance-sheet receivable. customerId → that customer's unpaid shipments too. An old server ignores
+ * mode=receivables and answers with the plain finance payload, which has no "receivables" key.
+ */
+export async function fetchCompanyReceivables(customerId?: number): Promise<string> {
+  return getFinance({ mode: 'receivables', ...(customerId ? { customer: String(customerId) } : {}) });
+}
+
+async function getFinance(params: Record<string, string>): Promise<string> {
   const base = financeUrl();
   if (!base || !token) {
     throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
-  const url = accountId ? `${base}${base.includes('?') ? '&' : '?'}account=${encodeURIComponent(String(accountId))}` : base;
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  const url = qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
   let res: Response;
   try {
     res = await fetch(url, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
@@ -318,6 +363,8 @@ async function getData(params: Record<string, string>): Promise<string> {
   }
   const text = await res.text();
   if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  // The server also answers 404 for a table that does not exist or is blocked (passwords, tokens, passports).
+  if (res.status === 404 && text.includes('table_not_found_or_blocked')) throw new Error('그 표는 없거나, 민감 정보라 도로시가 볼 수 없게 막혀 있어요. company_tables로 표 이름을 확인해 주세요.');
   if (res.status === 404) throw new Error('범용 읽기 API(dorothy_data.php)가 서버에 아직 없어요. 회사 서버 배포를 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
@@ -326,6 +373,53 @@ async function getData(params: Record<string, string>): Promise<string> {
 /** Lists the tables Dorothy may read on the company site (+ row counts). */
 export async function fetchCompanyTables(): Promise<string> {
   return getData({ mode: 'tables' });
+}
+
+/**
+ * Every readable table with its columns in one call (mode=schema), so Dorothy can go straight to
+ * company_rows / company_aggregate. Falls back to the plain table list on a server without it.
+ */
+export async function fetchCompanySchema(): Promise<string> {
+  try {
+    return await getData({ mode: 'schema' });
+  } catch {
+    return getData({ mode: 'tables' });
+  }
+}
+
+/**
+ * Exact sums / counts computed by the server (mode=aggregate), instead of paging rows and adding
+ * them up. Money sums are split by currency server-side. Filters are exact matches.
+ */
+export async function fetchCompanyAggregate(opts: {
+  table: string;
+  fn: 'sum' | 'count' | 'avg' | 'min' | 'max';
+  col?: string;
+  groupBy?: string;
+  dateCol?: string;
+  from?: string;
+  to?: string;
+  filters?: Record<string, string>;
+  limit?: number;
+}): Promise<string> {
+  const t = (opts.table || '').trim();
+  if (!t) throw new Error('테이블 이름이 비어 있어요.');
+  const p: Record<string, string> = { mode: 'aggregate', table: t, fn: opts.fn };
+  if (opts.col) p.col = opts.col;
+  if (opts.groupBy) p.group_by = opts.groupBy;
+  if (opts.dateCol) p.date_col = opts.dateCol;
+  if (opts.from) p.from = opts.from;
+  if (opts.to) p.to = opts.to;
+  if (opts.filters && Object.keys(opts.filters).length) p.filters = JSON.stringify(opts.filters);
+  if (opts.limit) p.limit = String(opts.limit);
+  try {
+    return await getData(p);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // An older server answers 400 unknown_mode: say so plainly instead of a raw error.
+    if (/unknown_mode/.test(msg)) throw new Error('회사 서버가 아직 합계 기능을 몰라요(서버 업데이트 필요). company_rows로 행을 읽어 주세요.');
+    throw e;
+  }
 }
 
 /**
@@ -385,6 +479,9 @@ export async function fetchCompanyRows(opts: {
   whereVal?: string;
   order?: string;
   dir?: 'asc' | 'desc';
+  sinceCol?: string;
+  sinceVal?: string;
+  untilVal?: string;
 }): Promise<string> {
   const t = (opts.table || '').trim();
   if (!t) throw new Error('테이블 이름이 비어 있어요.');
@@ -394,7 +491,18 @@ export async function fetchCompanyRows(opts: {
   if (opts.q) p.q = opts.q;
   if (opts.whereCol) { p.where_col = opts.whereCol; p.where_val = opts.whereVal ?? ''; }
   if (opts.order) { p.order = opts.order; if (opts.dir) p.dir = opts.dir; }
-  return getData(p);
+  const ranged = !!opts.sinceCol && !!(opts.sinceVal || opts.untilVal);
+  if (ranged && opts.sinceCol) {
+    p.since_col = opts.sinceCol;
+    if (opts.sinceVal) p.since_val = opts.sinceVal;
+    if (opts.untilVal) p.until_val = opts.untilVal;
+  }
+  const text = await getData(p);
+  // An older server silently ignores since_col and returns unfiltered rows; it also has no has_more.
+  if (ranged && !/"has_more"\s*:/.test(text)) {
+    throw new Error('회사 서버가 아직 범위 조건(since_col)을 몰라요(서버 업데이트 필요). order로 정렬해 읽어 주세요.');
+  }
+  return text;
 }
 
 /**
