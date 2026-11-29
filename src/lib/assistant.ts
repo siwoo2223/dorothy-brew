@@ -391,10 +391,13 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: 'share_message',
     description:
-      '사장이 "카톡으로 보내줘 / 전달해줘 / 공유해줘"라고 하면, 보낼 메시지 문구를 만들어 휴대폰 공유창을 연다(카카오톡·문자·메일 등에서 사장이 방을 골라 전송). 어느 방에든 보낼 수 있지만 전송 자체는 사장이 공유창에서 한 번 눌러 마무리한다. text에 보낼 한국어 문구를 담는다.',
+      '사장이 "카톡으로 보내줘 / 전달해줘 / 공유해줘"라고 하면, 보낼 메시지 문구를 만들어 연다. 카카오톡이면(기본) 카카오톡 공유 화면이 바로 열리고, 그 밖(문자·메일 등)이면 휴대폰 공유창이 열린다. 어느 방에든 보낼 수 있지만 방 선택과 전송은 사장이 직접 눌러 마무리한다. text에 보낼 한국어 문구를 담는다.',
     input_schema: {
       type: 'object',
-      properties: { text: { type: 'string', description: '보낼 메시지 문구(한국어, 바로 보낼 수 있게 완성해서).' } },
+      properties: {
+        text: { type: 'string', description: '보낼 메시지 문구(한국어, 바로 보낼 수 있게 완성해서).' },
+        app: { type: 'string', enum: ['kakao', 'other'], description: 'kakao=카카오톡(기본), other=문자·메일 등 다른 앱(공유창).' },
+      },
       required: ['text'],
       additionalProperties: false,
     },
@@ -1364,9 +1367,11 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       if (!text) return '보낼 내용이 비어 있어요.';
       const otp = await otpBlocked(text);
       if (otp) return otp;
-      // 공유창을 연다(카카오톡·문자 등 선택). 끝까지 기다리지 않고 바로 알린다.
-      Share.share({ message: text }).catch(() => {});
-      return '공유창을 열었어요. 카카오톡을 고르고 방을 선택하면 보내집니다.';
+      // 카카오톡이면 카톡 공유 화면을 바로 연다(방 선택·전송은 사장이 직접). 안 되면 공유창.
+      const opened = input.app === 'other' ? null : inbox.shareToKakao(text);
+      if (opened === 'kakao') return '카카오톡을 열었어요. 방을 고르고 전송을 누르면 보내집니다.';
+      if (opened !== 'chooser') Share.share({ message: text }).catch(() => {});
+      return '공유창을 열었어요. 보낼 앱과 방을 고르면 보내집니다.';
     }
     case 'list_repliable_rooms': {
       const rooms = await inbox.repliableRooms();

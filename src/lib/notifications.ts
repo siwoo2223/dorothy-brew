@@ -10,26 +10,92 @@ Notifications.setNotificationHandler({
   }),
 });
 
+/**
+ * Notification channels by kind, so the owner can mute or quiet one kind in Android settings without
+ * losing the others. A channel's importance can't change once it exists, so these are new ids; the
+ * old single 'reminders' channel stays for notifications that were already scheduled on it.
+ */
+export const CHANNELS = {
+  /** Customers and urgent things (e.g. the background check's alerts). */
+  urgent: 'dorothy-urgent',
+  /** Task / deadline / sailing reminders. */
+  todo: 'dorothy-todo',
+  /** Morning briefing, evening digest, weekly report. */
+  daily: 'dorothy-daily',
+  /** Quiet ones: "last year today", things Dorothy learned. */
+  memory: 'dorothy-memory',
+} as const;
+export type ChannelKind = keyof typeof CHANNELS;
+
+/** Put in front of notification text an AI wrote (a summary, not the original message). */
+export const AI_LABEL = 'AI 요약 · ';
+
+/** Notification category whose buttons are 완료 / 1시간 뒤 (handled in NotificationRouter). */
+export const TASK_CATEGORY = 'dorothyTask';
+export const TASK_ACTION_DONE = 'taskDone';
+export const TASK_ACTION_SNOOZE = 'taskSnooze';
+
+let channelsReady = false;
+
+async function ensureChannels(): Promise<void> {
+  if (Platform.OS !== 'android' || channelsReady) return;
+  const { HIGH, DEFAULT, LOW } = Notifications.AndroidImportance;
+  await Notifications.setNotificationChannelAsync('reminders', { name: '리마인더', importance: HIGH });
+  await Notifications.setNotificationChannelAsync(CHANNELS.urgent, { name: '거래처·긴급', importance: HIGH, description: '거래처 메시지나 급한 일을 바로 알려요.' });
+  await Notifications.setNotificationChannelAsync(CHANNELS.todo, { name: '할 일 알림', importance: HIGH, description: '할 일 시간, 서류·화물 마감, 출항 하루 전을 알려요.' });
+  await Notifications.setNotificationChannelAsync(CHANNELS.daily, { name: '하루 정리', importance: DEFAULT, description: '아침 브리핑, 저녁 정리, 주간 리포트.' });
+  await Notifications.setNotificationChannelAsync(CHANNELS.memory, { name: '추억·학습', importance: LOW, description: '작년 이맘때, 새로 알게 된 것 같은 조용한 알림.' });
+  await Notifications.setNotificationCategoryAsync(TASK_CATEGORY, [
+    { identifier: TASK_ACTION_DONE, buttonTitle: '완료', options: { opensAppToForeground: true } },
+    { identifier: TASK_ACTION_SNOOZE, buttonTitle: '1시간 뒤', options: { opensAppToForeground: true } },
+  ]).catch(() => null);
+  channelsReady = true;
+}
+
 export async function ensureNotificationPermission(): Promise<boolean> {
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('reminders', {
-      name: '리마인더',
-      importance: Notifications.AndroidImportance.HIGH,
-    });
-  }
+  if (Platform.OS === 'android') await ensureChannels().catch(() => {});
   const current = await Notifications.getPermissionsAsync();
   if (current.granted) return true;
   const requested = await Notifications.requestPermissionsAsync();
   return requested.granted;
 }
 
-/** Schedules a one-off reminder. Returns undefined when the time is in the past or permission is denied. */
-export async function scheduleReminder(title: string, body: string, at: Date): Promise<string | undefined> {
+/**
+ * Schedules a one-off reminder. Returns undefined when the time is in the past or permission is denied.
+ * With `taskId` the notification carries 완료 / 1시간 뒤 buttons and opens the task list when tapped.
+ */
+export async function scheduleReminder(
+  title: string,
+  body: string,
+  at: Date,
+  opts: { taskId?: string; channel?: ChannelKind } = {},
+): Promise<string | undefined> {
   if (Platform.OS === 'web' || at.getTime() <= Date.now()) return undefined;
   if (!(await ensureNotificationPermission())) return undefined;
+  const task = opts.taskId ? { data: { taskId: opts.taskId, url: '/tasks' }, categoryIdentifier: TASK_CATEGORY } : {};
   return Notifications.scheduleNotificationAsync({
-    content: { title, body },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: 'reminders' },
+    content: { title, body, ...task },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: CHANNELS[opts.channel ?? 'todo'] },
+  });
+}
+
+/**
+ * Shows a notification right away on the channel for its kind. `url` is the screen a tap opens.
+ * `ai` marks text an AI wrote (prefixed with "AI 요약 · ").
+ */
+export async function notifyNow(
+  kind: ChannelKind,
+  content: { title: string; body: string; url?: string; ai?: boolean },
+): Promise<string | undefined> {
+  if (Platform.OS === 'web') return undefined;
+  if (!(await ensureNotificationPermission())) return undefined;
+  return Notifications.scheduleNotificationAsync({
+    content: {
+      title: content.title,
+      body: content.ai ? AI_LABEL + content.body : content.body,
+      ...(content.url ? { data: { url: content.url } } : {}),
+    },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 1, channelId: CHANNELS[kind] },
   });
 }
 
@@ -52,8 +118,8 @@ export async function scheduleRepeatingReminder(
   if (Platform.OS === 'web') return undefined;
   if (!(await ensureNotificationPermission())) return undefined;
   const trigger = weekday
-    ? { type: Notifications.SchedulableTriggerInputTypes.WEEKLY as const, weekday, hour, minute, channelId: 'reminders' }
-    : { type: Notifications.SchedulableTriggerInputTypes.DAILY as const, hour, minute, channelId: 'reminders' };
+    ? { type: Notifications.SchedulableTriggerInputTypes.WEEKLY as const, weekday, hour, minute, channelId: CHANNELS.todo }
+    : { type: Notifications.SchedulableTriggerInputTypes.DAILY as const, hour, minute, channelId: CHANNELS.todo };
   return Notifications.scheduleNotificationAsync({ content: { title, body }, trigger });
 }
 
@@ -71,7 +137,7 @@ export async function scheduleDailyBriefing(hour: number): Promise<boolean> {
       body: '밤사이 온 메시지·문자·부재중 전화와 오늘 일정·회사 현황을 정리했어요. 눌러서 확인하세요.',
       data: { url: '/today?brief=1' },
     },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: 'reminders' },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: CHANNELS.daily },
   });
   return true;
 }
@@ -91,7 +157,7 @@ export async function scheduleNightlyPlan(hour: number): Promise<boolean> {
   await Notifications.scheduleNotificationAsync({
     identifier: PLAN_ID,
     content: { title: '🌙 내일 할 일 정리할까요?', body: '오늘 받은 메시지와 통화를 보고 내일 할 일을 정리해 드릴게요.', data: { url: '/chat?plan=1' } },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: 'reminders' },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: CHANNELS.daily },
   });
   return true;
 }
@@ -114,7 +180,7 @@ export async function scheduleWeeklyReport(weekday: number, hour = 9): Promise<b
   await Notifications.scheduleNotificationAsync({
     identifier: WEEKLY_ID,
     content: { title: '📊 주간 사업 리포트', body: '지난주 어땠는지 도로시가 정리해 드릴게요.', data: { url: '/chat?weekly=1' } },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday, hour, minute: 0, channelId: 'reminders' },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday, hour, minute: 0, channelId: CHANNELS.daily },
   });
   return true;
 }

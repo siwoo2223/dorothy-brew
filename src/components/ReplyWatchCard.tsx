@@ -67,7 +67,7 @@ export function ReplyWatchCard() {
 
       <View style={[styles.warn, { borderColor: t.danger }]}>
         <Body>
-          ⚠️ <Text style={{ fontWeight: '700' }}>은행·금융 앱 주의</Text> — 이 기능(접근성)이 켜져 있으면 GCash·Maya 같은 금융앱이 보안상 열리지 않을 수 있어요. 안드로이드 제약이라 켠 채로는 우회가 안 돼요. 금융앱을 쓸 땐 아래 버튼으로 잠시 끄고, 끝나면 다시 켜 주세요.
+          ⚠️ <Text style={{ fontWeight: '700' }}>은행·금융 앱 주의</Text> — 이 기능(접근성)이 켜져 있으면 GCash·Maya 같은 금융앱이 보안상 열리지 않을 수 있어요. 그래서 GCash·Maya를 열면 도로시가 이 기능을 스스로 끄고 알림을 보내요. 다 쓰신 뒤 그 알림을 눌러 다시 켜 주세요(다시 켜는 건 안드로이드 규칙상 직접 하셔야 해요). 다른 금융앱은 아래 버튼으로 잠시 끄면 돼요.
         </Body>
         {granted && (
           <Button

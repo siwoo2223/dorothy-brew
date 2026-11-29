@@ -2,6 +2,9 @@
 <!--
   Limited to messenger packages (privacy + battery): the service never sees other apps. It reads the
   screen only to notice an outgoing message and the room title; no message text is stored.
+  The wallet apps GCash (com.globe.gcash.android) and Maya (com.paymaya) are listed only so the service
+  notices them opening and switches itself off (they refuse to run while accessibility is on); nothing
+  on their screens is read.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeViewTextChanged|typeViewClicked|typeWindowStateChanged|typeWindowContentChanged"
@@ -9,4 +12,4 @@
     android:notificationTimeout="100"
     android:canRetrieveWindowContent="true"
     android:description="@string/dorothy_reply_desc"
-    android:packageNames="com.kakao.talk,com.viber.voip,jp.naver.line.android,org.telegram.messenger,com.facebook.orca,com.whatsapp,com.whatsapp.w4b" />
+    android:packageNames="com.kakao.talk,com.viber.voip,jp.naver.line.android,org.telegram.messenger,com.facebook.orca,com.whatsapp,com.whatsapp.w4b,com.globe.gcash.android,com.paymaya" />
