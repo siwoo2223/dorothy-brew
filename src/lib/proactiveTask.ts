@@ -234,13 +234,14 @@ async function runProactiveCheck(): Promise<void> {
       // 아직 앱이 합치지 않은 받은 함 것과도 겹치지 않게.
       const pending = await peekIncoming<{ id: string; content: string }>('memories').then((b) => b.items).catch(() => []);
       const known = new Set(pending.map((m) => String(m.content ?? '').replace(/\s/g, '')));
+      // 스스로 알아낸 사실은 바로 기억하지 않는다: pending으로 넘기면 앱이 '확인할 기억' 줄에 올린다.
       const toAdd = fresh
         .filter((f) => !known.has(f.content.replace(/\s/g, '')))
-        .map((f) => ({ id: newId(), category: f.category || '기타', content: f.content, createdAt: new Date().toISOString() }));
+        .map((f) => ({ id: newId(), category: f.category || '기타', content: f.content, createdAt: new Date().toISOString(), pending: true, source: { kind: 'inferred', ref: 'auto', at: new Date().toISOString() } }));
       if (!toAdd.length) return;
       await pushIncoming('memories', toAdd);
       if (!isQuiet(hourNow)) {
-        await notifyNow('memory', '🧠 사장님에 대해 몇 가지 알게 됐어요', toAdd.map((x) => x.content).slice(0, 3).join(' · ') + ' — 기억 탭에서 확인·수정하세요', '/memory');
+        await notifyNow('memory', `🧠 확인할 기억 ${toAdd.length}개`, toAdd.map((x) => x.content).slice(0, 3).join(' · ') + ' — 맞는지 확인해 주세요', '/memory');
       }
     });
   }

@@ -240,12 +240,14 @@ function indentOf(ws: string): number {
 
 // ───────────────────────── plain text (copy / select / share) ─────────────────────────
 
-/** Inline marks removed: **굵게** → 굵게, `코드` → 코드, [라벨](주소) → 라벨 (주소). */
+/** Inline marks removed: **굵게** → 굵게, `코드` → 코드, [라벨](주소) → 라벨 (주소). 대화 출처 링크(turn:)는 라벨만. */
 export function stripInline(s: string): string {
   return s
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) => (label.trim() === url.trim() ? url : `${label} (${url})`));
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) =>
+      url.trim().startsWith('turn:') ? label : label.trim() === url.trim() ? url : `${label} (${url})`,
+    );
 }
 
 /**

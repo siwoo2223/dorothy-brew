@@ -38,12 +38,21 @@ export type Routine = {
   createdAt: string;
 };
 
+/**
+ * 기억이 어디서 왔는지. said = 사장님이 대화에서 말함(ref = 그 대화 턴 id, 'manual'이면 기억 화면에서 직접 적음),
+ * inferred = 도로시가 메시지·통화 등에서 알아내 사장님이 '확인할 기억'에서 맞다고 한 것, import = 가져오기.
+ * 예전 기억엔 없다(화면엔 '예전 기억').
+ */
+export type MemorySource = { kind: 'said' | 'inferred' | 'import'; ref?: string; at: string };
+
 export type Memory = {
   id: string;
   /** e.g. "가족", "건강", "취향", "일" */
   category: string;
   content: string;
   createdAt: string;
+  /** 어디서 왔는지(없으면 예전 기억). */
+  source?: MemorySource;
 };
 
 /** A booking/sailing Dorothy read from the forwarder's schedule photo. Dates are ISO (YYYY-MM-DD). */

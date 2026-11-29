@@ -9,6 +9,8 @@ import { logError } from './errorLog';
 import * as google from './google';
 import * as inbox from './inbox';
 import { peekIncoming } from './incoming';
+import { readDismissedKeys, readQueuedContents } from './memoryReview';
+import { memoryKey } from './recall';
 import { PROACTIVE_TASK } from './proactiveTask';
 import type { AppState } from './store';
 
@@ -77,7 +79,9 @@ export async function profileOwnerNow(state: AppState): Promise<{ category: stri
   const stored: { content: string }[] = memRaw ? JSON.parse(memRaw) : [];
   // 백그라운드가 찾아 두고 앱이 아직 합치지 않은 것(받은 함)도 '이미 아는 것'으로 친다.
   const pending = await peekIncoming<{ id: string; content: string }>('memories').then((b) => b.items).catch(() => []);
-  const mem: { content: string }[] = [...(Array.isArray(stored) ? stored : []), ...pending];
+  // 확인을 기다리는 것도 '이미 아는 것'(같은 걸 또 묻지 않게).
+  const queued = (await readQueuedContents()).map((content) => ({ content }));
+  const mem: { content: string }[] = [...(Array.isArray(stored) ? stored : []), ...pending, ...queued];
   const known = mem.map((m) => `- ${m.content}`).join('\n') || '(없음)';
   const msgBlob = messages.length ? inbox.formatMessages(messages.slice(-150), 6000) : '';
   const callBlob = calls
@@ -94,8 +98,9 @@ export async function profileOwnerNow(state: AppState): Promise<{ category: stri
     (callBlob ? `<최근_통화상대>\n${callBlob}\n</최근_통화상대>\n\n` : '') +
     (patternBlob ? `<회사_활동패턴>\n${patternBlob.slice(0, 2500)}\n</회사_활동패턴>` : '');
   const facts = await mineOwnerFacts(state, ctx).catch(() => []);
-  const existing = new Set(mem.map((m) => m.content.replace(/\s/g, '')));
-  return facts.filter((f) => f.content && !existing.has(f.content.replace(/\s/g, '')));
+  // 사장님이 '아니에요'로 버린 사실도 다시 내밀지 않는다.
+  const existing = new Set([...mem.map((m) => memoryKey(String(m.content ?? ''))), ...(await readDismissedKeys())]);
+  return facts.filter((f) => f.content && !existing.has(memoryKey(f.content)));
 }
 
 /**

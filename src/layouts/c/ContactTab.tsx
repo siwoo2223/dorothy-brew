@@ -35,6 +35,7 @@ export default function ContactTab() {
 
   const followups = useMemo(() => (state.followups ?? []).filter((f) => !f.done).reverse(), [state.followups]);
   const candidates = useMemo(() => state.todoCandidates ?? [], [state.todoCandidates]);
+  const memQueue = state.memoryQueue ?? [];
   const missed = useMemo(() => unhandledMissed(calls.data, state.followups), [calls.data, state.followups]);
 
   const todayText = `회신 대기 ${followups.length} · 부재중 ${calls.data ? missed.length : '…'} · 등록 대기 ${candidates.length}`;
@@ -120,6 +121,13 @@ export default function ContactTab() {
         {candidates.map((c) => (
           <CandidateRow key={c.id} c={c} onApprove={() => actions.approveTodoCandidate(c.id)} onDismiss={() => actions.dismissTodoCandidate(c.id)} />
         ))}
+
+        {/* 도로시가 알아낸 '확인할 기억': 연락은 아니라서 맨 아래 조용한 한 줄. */}
+        {memQueue.length > 0 && (
+          <CCard onPress={() => router.navigate('/memory')} label={`확인할 기억 ${memQueue.length}개`} style={{ paddingVertical: 10 }}>
+            <Muted>🧐 확인할 기억 {memQueue.length}개 · {memQueue[memQueue.length - 1].content} — 맞는지 확인 ›</Muted>
+          </CCard>
+        )}
 
         {calls.state === 'error' && <Muted>통화 기록을 못 불러왔어요.</Muted>}
         {empty && calls.data && <Muted>지금 답할 연락이 없어요 👍</Muted>}

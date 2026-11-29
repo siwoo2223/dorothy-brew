@@ -10,6 +10,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { plainText, widestTable } from '../lib/markdown';
+import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
+import { setCiteHandler, showTurnSnippet } from '../lib/citeLink';
+import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -151,6 +154,10 @@ export default function Chat() {
   const [pending, setPending] = useState<PendingAction[]>([]);
   // 방금 한 일 되돌리기(일정 만들기·할 일/기억 삭제). 다음 메시지를 보낼 때까지 남는다.
   const [undos, setUndos] = useState<Undoable[]>([]);
+  // 기억 알림 줄('🧠 기억했어요 · 보기 / 취소'). 다음 메시지를 보낼 때까지 남는다.
+  const [memNotes, setMemNotes] = useState<ShownNote[]>([]);
+  // 출처 링크로 찾아간 말(잠깐 테두리로 표시).
+  const [flashId, setFlashId] = useState<string | null>(null);
   // 지금 진행 중인 요청: ⏹ 멈춤 때 보낸 말을 되돌리거나, 이미 한 일을 알려 주려고 기억해 둔다.
   const inflight = useRef<{ controller: AbortController; turnId?: string; text: string; imgs: Img[]; atts: Attached[]; wrote: string[] } | null>(null);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
@@ -768,6 +775,7 @@ export default function Chat() {
     // 새 메시지를 보내면 이전 확인 카드·되돌리기는 정리한다(카드는 눌러야만 보내지므로 아무것도 안 보내진다).
     setPending([]);
     setUndos([]);
+    setMemNotes([]);
     setStatus('');
     // Snapshot before appending so the new message is not sent twice.
     const snapshot = getState();
@@ -826,6 +834,12 @@ export default function Chat() {
         },
         // 멈춘 뒤 끝난 작업도 되돌릴 수 있게 항상 남긴다.
         onUndoable: (u) => setUndos((l) => [...l, u]),
+        // 기억 출처(이 말의 턴 id)와 "기억해 / 기억하지 마"는 사장님이 쓴 말로만 본다(인용·첨부 내용 빼고).
+        turnId: sentTurn?.role === 'user' ? sentTurn.id : undefined,
+        ownText: message,
+        // 오늘 메시지·통화 녹음 같은 자료(extra)는 남이 쓴 글이다. '화면 기준' 요약(scoped)은 아니다.
+        outsideText: !!extra,
+        onMemoryNote: (n) => setMemNotes((l) => [...l, { note: n }]),
         onModel: (m) => {
           usedModel = m;
         },
@@ -874,6 +888,52 @@ export default function Chat() {
       Alert.alert('되돌리지 못했어요', describeError(e));
     }
   };
+
+  /** 🧠 기억 알림의 취소: 방금 저장·수정·삭제한 기억을 되돌리고, 그 줄은 '…했어요'로 바꾼다. */
+  const undoMemory = (n: MemoryNote) => {
+    tap();
+    const done = undoNote(n, actions);
+    setMemNotes((l) => l.map((x) => (x.note.id === n.id ? { ...x, done } : x)));
+  };
+  const openMemory = (n: MemoryNote) => {
+    tap();
+    const id = noteMemoryId(n);
+    router.navigate(id ? { pathname: '/memory', params: { id } } : '/memory');
+  };
+
+  // 출처 링크 [11월 20일 대화](turn:ID): 불러온 대화에 있으면 그 말로 스크롤해 잠깐 표시하고,
+  // 보관함으로 옮겨진 옛 대화면 그 대목을 창으로 보여 준다.
+  const jumpRef = useRef<(id: string) => void>(() => {});
+  const jumpRetries = useRef(0);
+  useEffect(() => {
+    jumpRef.current = (id: string) => {
+      const chat = getState().chat;
+      const idx = chat.findIndex((x) => x.id === id);
+      if (idx < 0) {
+        showTurnSnippet(id, chat).catch(() => {});
+        return;
+      }
+      router.navigate('/chat');
+      const hidden = !showAllHistory && chat.length > COLLAPSE_AFTER ? chat.length - VISIBLE_RECENT : 0;
+      if (idx < hidden) setShowAllHistory(true);
+      const index = idx < hidden ? idx : idx - hidden;
+      atBottom.current = false; // 새 글이 와도 맨 아래로 끌어내리지 않게
+      jumpRetries.current = 0;
+      setFlashId(id);
+      // 펼친 목록이 아직 안 그려졌으면(범위 밖) 한 번 더 기다렸다가. 그래도 안 되면 그 대목을 창으로.
+      const go = (tries: number) => {
+        try {
+          list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.2 });
+        } catch {
+          if (tries > 0) setTimeout(() => go(tries - 1), 400);
+          else showTurnSnippet(id, getState().chat).catch(() => {});
+        }
+      };
+      setTimeout(() => go(2), 250);
+      setTimeout(() => setFlashId((f) => (f === id ? null : f)), 2600);
+    };
+  });
+  useEffect(() => setCiteHandler((id) => jumpRef.current(id)), []);
 
   /** 🖼️ 메시지(견적·표·그래프 포함)를 화면 밖 카드로 그려 PNG로 캡처하고 공유창을 연다. */
   const saveAsImage = (item: ChatTurn) => {
@@ -1037,6 +1097,19 @@ export default function Chat() {
         }}
         scrollEventThrottle={100}
         onContentSizeChange={() => atBottom.current && list.current?.scrollToEnd({ animated: true })}
+        // 출처 링크로 아직 그려지지 않은 먼 말로 갈 때: 대략 그 자리로 간 뒤 다시 맞춘다.
+        onScrollToIndexFailed={(info) => {
+          if (jumpRetries.current++ > 3) return;
+          list.current?.scrollToOffset({ offset: Math.max(0, info.averageItemLength * info.index), animated: false });
+          setTimeout(() => {
+            try {
+              list.current?.scrollToIndex({ index: info.index, animated: true, viewPosition: 0.2 });
+            } catch {
+              // 목록이 그 사이 바뀜 — 대략 그 자리에 둔다
+            }
+          }, 150);
+        }}
+        extraData={flashId}
         onLayout={() => atBottom.current && list.current?.scrollToEnd({ animated: false })}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
@@ -1053,7 +1126,7 @@ export default function Chat() {
           if (mine) {
             return (
               <View style={{ alignSelf: 'flex-end', maxWidth: '86%' }}>
-                <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }]}>
+                <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }, flashId === item.id && { borderWidth: 2, borderColor: t.accent }]}>
                   {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
                   <Text selectable style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
                 </View>
@@ -1071,7 +1144,7 @@ export default function Chat() {
           }
           return (
             <View style={{ alignSelf: 'flex-start', maxWidth: '92%' }}>
-              <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
+              <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }, flashId === item.id && { borderWidth: 2, borderColor: t.accent }]}>
                 {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
                 <RichMessage text={item.text} color={t.text} />
               </View>
@@ -1113,6 +1186,7 @@ export default function Chat() {
             {pending.map((a) => (
               <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
             ))}
+            {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
             {!busy && undos.length > 0 ? (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {undos.map((u) => (

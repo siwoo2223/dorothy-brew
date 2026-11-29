@@ -9,10 +9,12 @@ import { setCompanyConfig } from './company';
 import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
 import type { ServerBrainConfig } from './serverBrain';
-import type { ChatTurn, Expense, Followup, JournalEntry, Memory, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
+import type { ChatTurn, Expense, Followup, JournalEntry, Memory, MemorySource, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
 import { archiveChatTurns } from './chatArchive';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
+import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
+import { memoryKey } from './recall';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -47,6 +49,7 @@ const KEYS = {
   styleProfile: 'dorothy.styleProfile',
   journal: 'dorothy.journal',
   voiceAutoSend: 'dorothy.voiceAutoSend',
+  memoryQueue: 'dorothy.memoryQueue',
 };
 const API_KEY = 'dorothy.anthropicApiKey';
 const COMPANY_TOKEN = 'dorothy.companyToken';
@@ -121,6 +124,8 @@ export type AppState = {
   journal: JournalEntry[];
   /** 입력칸을 길게 눌러 말한 뒤 손을 떼면 바로 보낼지(켜짐) / 입력칸에 넣어 고친 뒤 ↑로 보낼지(꺼짐, 기본). */
   voiceAutoSend: boolean;
+  /** '확인할 기억': 도로시가 메시지·통화 등에서 알아낸 사실. 사장님이 맞다고 해야 memories로 옮겨진다. */
+  memoryQueue: Memory[];
 };
 
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
@@ -177,6 +182,7 @@ const initialState: AppState = {
   styleProfile: DEFAULT_STYLE,
   journal: [],
   voiceAutoSend: false,
+  memoryQueue: [],
 };
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -378,6 +384,13 @@ function mergeStoredWithMemory(stored: unknown, memory: unknown): unknown {
   return memory;
 }
 
+/** 저장·받은 함에서 읽은 기억 출처를 확인한다(모양이 이상하면 없음 = '예전 기억'). */
+function cleanSource(v: unknown): MemorySource | undefined {
+  const s = v as MemorySource | undefined;
+  if (!s || typeof s !== 'object' || (s.kind !== 'said' && s.kind !== 'inferred' && s.kind !== 'import')) return undefined;
+  return { kind: s.kind, ...(typeof s.ref === 'string' && s.ref ? { ref: s.ref } : {}), at: typeof s.at === 'string' ? s.at : '' };
+}
+
 function useStoreValue() {
   const [state, setState] = useState<AppState>(initialState);
   const [loaded, setLoaded] = useState(false);
@@ -408,7 +421,7 @@ function useStoreValue() {
       // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
       const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
       const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
-      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend] = await Promise.all([
+      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue] = await Promise.all([
         AsyncStorage.getItem(KEYS.tasks),
         AsyncStorage.getItem(KEYS.followups),
         AsyncStorage.getItem(KEYS.memories),
@@ -443,6 +456,7 @@ function useStoreValue() {
         AsyncStorage.getItem(KEYS.styleProfile),
         AsyncStorage.getItem(KEYS.journal),
         AsyncStorage.getItem(KEYS.voiceAutoSend),
+        AsyncStorage.getItem(KEYS.memoryQueue),
       ]);
       ref.current = {
         tasks: tasks ? JSON.parse(tasks) : [],
@@ -479,6 +493,7 @@ function useStoreValue() {
         styleProfile: styleProfile ? { ...DEFAULT_STYLE, ...JSON.parse(styleProfile) } : DEFAULT_STYLE,
         journal: journal ? JSON.parse(journal) : [],
         voiceAutoSend: voiceAutoSend ? JSON.parse(voiceAutoSend) : false,
+        memoryQueue: memoryQueue ? JSON.parse(memoryQueue) : [],
       };
       await jobs.current.afterLoad(guard);
       setSpeechVoice(ref.current.voiceId);
@@ -568,25 +583,35 @@ function useStoreValue() {
   const mergeIncomingNow = async () => {
     if (!loadedRef.current) return;
     const saved = async (key: StateKey) => (await writes.current.get(key)) !== false;
-    if (!held.current.has('memories')) {
-      const inc = await peekIncoming<Memory>('memories');
+    if (!held.current.has('memories') && !held.current.has('memoryQueue')) {
+      // pending: true 인 것은 백그라운드가 알아낸 사실 → 바로 기억하지 않고 '확인할 기억' 줄로.
+      const inc = await peekIncoming<Memory & { pending?: boolean }>('memories');
       if (inc.keys.length) {
         const cur = ref.current.memories;
-        const ids = new Set(cur.map((m) => m.id));
-        const texts = new Set(cur.map((m) => String(m.content ?? '').replace(/\s/g, '')));
+        const queue = ref.current.memoryQueue ?? [];
+        const dismissed = inc.items.some((m) => m.pending) ? await readDismissedKeys() : new Set<string>();
+        const ids = new Set([...cur, ...queue].map((m) => m.id));
+        const texts = new Set([...cur, ...queue].map((m) => memoryKey(String(m.content ?? ''))));
         const add: Memory[] = [];
+        const ask: Memory[] = [];
         for (const m of inc.items) {
           const text = String(m.content ?? '').trim();
-          const norm = text.replace(/\s/g, '');
-          if (!norm || ids.has(m.id) || texts.has(norm)) continue;
+          const norm = memoryKey(text);
+          if (!norm || ids.has(m.id) || texts.has(norm) || (m.pending && dismissed.has(norm))) continue;
           ids.add(m.id);
           texts.add(norm);
-          add.push({ id: m.id, category: m.category || '기타', content: text, createdAt: m.createdAt || new Date().toISOString() });
+          const source = cleanSource(m.source);
+          const mem: Memory = { id: m.id, category: m.category || '기타', content: text, createdAt: m.createdAt || new Date().toISOString(), ...(source ? { source } : {}) };
+          (m.pending ? ask : add).push(mem);
         }
         let ok = true;
         if (add.length) {
           update('memories', [...cur, ...add]);
           ok = await saved('memories');
+        }
+        if (ask.length) {
+          update('memoryQueue', [...queue, ...ask].slice(-QUEUE_MAX));
+          ok = (await saved('memoryQueue')) && ok;
         }
         if (ok) await clearIncoming(inc.keys);
       }
@@ -796,10 +821,56 @@ function useStoreValue() {
         return true;
       },
 
-      addMemory(category: string, content: string): Memory {
-        const memory: Memory = { id: newId(), category, content, createdAt: new Date().toISOString() };
+      addMemory(category: string, content: string, source?: MemorySource): Memory {
+        const memory: Memory = { id: newId(), category, content, createdAt: new Date().toISOString(), ...(source ? { source } : {}) };
         update('memories', [...ref.current.memories, memory]);
         return memory;
+      },
+      /** 지금 기억 전체(대화 도중 바뀐 것까지). */
+      getMemories: (): Memory[] => ref.current.memories,
+      /** 지운 기억을 되살린다(같은 id·출처 그대로, 가능하면 원래 자리에). 이미 있으면 그대로. */
+      restoreMemory(m: Memory, index?: number): void {
+        const cur = ref.current.memories;
+        if (!m || cur.some((x) => x.id === m.id)) return;
+        const at = typeof index === 'number' && index >= 0 && index <= cur.length ? index : cur.length;
+        update('memories', [...cur.slice(0, at), m, ...cur.slice(at)]);
+      },
+      /** '확인할 기억'에 넣는다(바로 기억하지 않음). 이미 기억·줄에 있거나 비면 건너뛴다. 넣은 것을 돌려준다. */
+      queueMemories(list: { category: string; content: string; source?: MemorySource }[]): Memory[] {
+        const queue = ref.current.memoryQueue ?? [];
+        const known = new Set([...ref.current.memories, ...queue].map((m) => memoryKey(m.content ?? '')));
+        const fresh: Memory[] = [];
+        for (const f of list) {
+          const content = String(f.content ?? '').trim();
+          const k = memoryKey(content);
+          if (!k || known.has(k)) continue;
+          known.add(k);
+          const at = new Date().toISOString();
+          fresh.push({ id: newId(), category: f.category?.trim() || '기타', content, createdAt: at, source: f.source ?? { kind: 'inferred', at } });
+        }
+        if (fresh.length) update('memoryQueue', [...queue, ...fresh].slice(-QUEUE_MAX));
+        return fresh;
+      },
+      /** 확인할 기억을 '맞아요'로 기억에 넣는다(고쳐서 넣을 수도). 넣은 기억을 돌려준다. */
+      approveQueuedMemory(id: string, patch?: { category?: string; content?: string }): Memory | undefined {
+        const q = (ref.current.memoryQueue ?? []).find((m) => m.id === id);
+        if (!q) return undefined;
+        update('memoryQueue', (ref.current.memoryQueue ?? []).filter((m) => m.id !== id));
+        const content = (patch?.content ?? q.content).trim();
+        if (!content) return undefined;
+        const k = memoryKey(content);
+        const dup = ref.current.memories.find((m) => memoryKey(m.content ?? '') === k);
+        if (dup) return dup;
+        const memory: Memory = { ...q, category: patch?.category?.trim() || q.category || '기타', content, source: q.source ?? { kind: 'inferred', at: q.createdAt } };
+        update('memories', [...ref.current.memories, memory]);
+        return memory;
+      },
+      /** 확인할 기억을 '아니에요'로 버린다(같은 사실을 다시 묻지 않게 적어 둠). remember=false면 적지 않고 줄에서만 뺀다. */
+      dismissQueuedMemory(id: string, remember = true): void {
+        const q = (ref.current.memoryQueue ?? []).find((m) => m.id === id);
+        if (!q) return;
+        update('memoryQueue', (ref.current.memoryQueue ?? []).filter((m) => m.id !== id));
+        if (remember) rememberDismissed([q.content]).catch(() => {});
       },
       deleteMemory(id: string): boolean {
         const exists = ref.current.memories.some((m) => m.id === id);
@@ -1020,7 +1091,10 @@ function useStoreValue() {
         const known = new Set(ref.current.memories.map((m) => m.content.trim()));
         const newMemories = (data.memories ?? [])
           .filter((m) => m.content?.trim() && !known.has(m.content.trim()))
-          .map((m) => ({ id: newId(), category: m.category?.trim() || '기타', content: m.content.trim(), createdAt: new Date().toISOString() }));
+          .map((m) => {
+            const at = new Date().toISOString();
+            return { id: newId(), category: m.category?.trim() || '기타', content: m.content.trim(), createdAt: at, source: { kind: 'import' as const, at } };
+          });
         update('memories', [...ref.current.memories, ...newMemories]);
 
         const taskKey = (t: { title: string; dueAt?: string }) => `${t.title.trim()}|${t.dueAt ? new Date(t.dueAt).getTime() : ''}`;
@@ -1174,12 +1248,16 @@ function useStoreValue() {
        * covers is worked out from where that turn is now. If it is gone (대화를 지움), the summary is stale
        * and is dropped.
        */
-      setChatSummary: (summary: string, lastId: string) => {
+      setChatSummary: (summary: string, lastId: string, basedOn?: string) => {
         const at = ref.current.chat.findIndex((t) => t.id === lastId);
         if (at < 0) return;
+        // 요약을 쓰는 사이 사장님이 기억 화면에서 요약을 고쳤으면 덮어쓰지 않는다(다음 접기 때 고친 것에 이어 붙음).
+        if (basedOn !== undefined && (ref.current.chatSummary ?? '') !== basedOn) return;
         update('chatSummary', summary);
         update('chatSummaryUpto', at + 1);
       },
+      /** 기억 화면에서 사장님이 대화 요약을 직접 고칠 때(접은 범위는 그대로). */
+      setChatSummaryText: (text: string) => update('chatSummary', text.trim()),
       clearChat: () => {
         update('chat', []);
         update('chatSummary', '');

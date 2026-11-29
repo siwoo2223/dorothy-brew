@@ -214,7 +214,10 @@ export async function readStoredState(failed?: string[]): Promise<AppState> {
     out.briefingHour = null;
   }
   const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
-  const pendingMem = await peekIncoming<AppState['memories'][number]>('memories').then((b) => b.items).catch(() => []);
+  // 확인을 기다리는 '확인할 기억'(pending)은 아직 기억이 아니다 — 백업에 기억으로 싣지 않는다.
+  const pendingMem = await peekIncoming<AppState['memories'][number] & { pending?: boolean }>('memories')
+    .then((b) => b.items.filter((m) => !m.pending))
+    .catch(() => []);
   const pendingCand = await peekIncoming<AppState['todoCandidates'][number]>('todoCandidates').then((b) => b.items).catch(() => []);
   const pendingStyle = await peekIncomingStyle().catch(() => null);
   const memIds = new Set(arr<{ id: string }>(out.memories).map((m) => m.id));

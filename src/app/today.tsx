@@ -257,6 +257,11 @@ export default function Today() {
         ]
       : []),
   ];
+  // 도로시가 알아낸 '확인할 기억': 할 일 수에는 세지 않는 조용한 한 줄(맨 끝).
+  const memQueue = state.memoryQueue ?? [];
+  const memRows: Row[] = memQueue.length
+    ? [{ key: 'memq', dot: t.border, title: `확인할 기억 ${memQueue.length}개`, sub: `${memQueue[memQueue.length - 1].content} — 맞는지 확인`, onPress: () => go('/memory') }]
+    : [];
   const TODO_MAX = 5;
 
   // ── 2. 이번 주 출항·도착 ──
@@ -337,7 +342,7 @@ export default function Today() {
   const weekVisible = weekItems.length > 0 || week?.kind === 'error' || (week?.kind === 'ok' && week.data.partial) || (configured && week === null);
   const moneyVisible = configured;
   const cards = [
-    { id: 'todo', show: todoRows.length > 0, has: todoRows.length > 0, label: '지금 할 일' },
+    { id: 'todo', show: todoRows.length > 0 || memRows.length > 0, has: todoRows.length > 0, label: '지금 할 일' },
     { id: 'week', show: weekVisible, has: weekItems.length > 0, label: '이번 주 출항·도착' },
     { id: 'money', show: moneyVisible, has: moneyHas, label: '돈' },
     { id: 'contact', show: contactRows.length > 0, has: contactRows.length > 0, label: '연락 대기' },
@@ -433,13 +438,16 @@ export default function Today() {
 
         {/* ── 1. 지금 할 일 ── */}
         {rank('todo') > 0 && (
-          <FeedCard t={t} rank={rank('todo')} title="지금 할 일" meta={`${todoRows.length}건`} top>
+          <FeedCard t={t} rank={rank('todo')} title="지금 할 일" meta={todoRows.length ? `${todoRows.length}건` : undefined} top={todoRows.length > 0}>
             {todoRows.slice(0, TODO_MAX).map((r, i) => (
               <FeedRow key={r.key} t={t} row={r} first={i === 0} />
             ))}
             {todoRows.length > TODO_MAX && (
               <FeedRow t={t} first={false} row={{ key: 'more', dot: 'transparent', title: `외 ${todoRows.length - TODO_MAX}건 · 할 일 전체 보기`, onPress: () => go('/tasks') }} />
             )}
+            {memRows.map((r) => (
+              <FeedRow key={r.key} t={t} row={r} first={todoRows.length === 0} />
+            ))}
           </FeedCard>
         )}
 
