@@ -67,6 +67,7 @@ import { watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
+import { logError } from '../lib/errorLog';
 import { readAttachment, type Attached } from '../lib/fileRead';
 import type { ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
@@ -711,6 +712,7 @@ export default function Chat() {
       if (voiceReply) speak(reply, afterReply);
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
+      logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
       const msg = describeError(e);
       actions.appendChat({ role: 'assistant', text: `⚠️ ${msg}` });
       if (voiceReply) speak(msg, afterReply);

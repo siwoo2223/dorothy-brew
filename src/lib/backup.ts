@@ -68,7 +68,48 @@ export type Backup = {
   todoCandidates?: AppState['todoCandidates'];
   /** 통화 녹음 요약·처리 기록. */
   calls?: callStore.CallData;
+  /** 이 폰에만 있던 작은 설정(비밀 아님): 업무 패턴의 '내 이름', 받아쓰기로 배운 단어장. */
+  device?: { companyOwner?: string; voiceVocab?: unknown };
 };
+
+/** 저장소 밖에서 따로 저장하는 작은 설정 칸(store.tsx KEYS에 없음). */
+const DEVICE_KEYS = { companyOwner: 'dorothy.companyOwner', voiceVocab: 'dorothy.voiceVocab' } as const;
+
+async function readDeviceSettings(): Promise<Backup['device']> {
+  const out: NonNullable<Backup['device']> = {};
+  try {
+    const owner = await AsyncStorage.getItem(DEVICE_KEYS.companyOwner);
+    if (owner) out.companyOwner = owner;
+  } catch (e) {
+    logError('backup.read:companyOwner', e);
+  }
+  try {
+    const raw = await AsyncStorage.getItem(DEVICE_KEYS.voiceVocab);
+    if (raw) out.voiceVocab = JSON.parse(raw);
+  } catch (e) {
+    logError('backup.read:voiceVocab', e);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * 백업 속 작은 설정을 되살린다(합치기: '내 이름'은 이 폰에 없을 때만, 단어장은 고친 기록을 합침).
+ * 화면(복구 버튼)에서만 부른다.
+ */
+export async function restoreDeviceSettings(b: Backup): Promise<void> {
+  const d = b.device;
+  if (!d) return;
+  if (d.companyOwner) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const company: typeof import('./company') = require('./company');
+    if (!(await company.getCompanyOwner())) await company.setCompanyOwner(d.companyOwner);
+  }
+  if (d.voiceVocab) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const vocab: typeof import('./voiceVocab') = require('./voiceVocab');
+    await vocab.mergeVoiceVocab(d.voiceVocab);
+  }
+}
 
 /** 백업에 담을 안전한 데이터만 추린다(비밀 제외). 최근 대화는 300턴까지. */
 export function buildBackup(s: AppState, calls?: callStore.CallData | null): Backup {
@@ -209,7 +250,7 @@ export async function backupStatus(): Promise<BackupStatus> {
 export async function backupToDrive(s?: AppState): Promise<{ name: string; size: number; account: string }> {
   const account = await google.driveAccountEmail();
   const state = s ?? (await readStoredState());
-  const json = JSON.stringify(buildBackup(state, await callStore.exportCallData()));
+  const json = JSON.stringify({ ...buildBackup(state, await callStore.exportCallData()), device: await readDeviceSettings() });
   // 파일 이름 시각은 마닐라 기준(정렬용).
   const m = new Date(Date.now() + 8 * 3600_000);
   const p = (n: number) => String(n).padStart(2, '0');

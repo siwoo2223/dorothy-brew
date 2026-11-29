@@ -79,9 +79,10 @@ export async function syncCalendarWidget(): Promise<void> {
   }
   const start = new Date(Date.parse(`${manilaYmd(Date.now())}T00:00:00+08:00`));
   const end = new Date(start.getTime() + 8 * 86_400_000);
-  // 실패하면(throw) 예전 캐시를 그대로 둔다. 위젯에 '몇 시 기준'이 같이 보인다.
-  const events = await google.listEvents(start, end);
-  rememberCalendarEvents(start, end, events);
+  // 실패하면(모든 계정 실패 = throw) 예전 캐시를 그대로 둔다. 위젯에 '몇 시 기준'이 같이 보인다.
+  // 일부 계정만 실패해도 그 기간을 '일정 없음'으로 덮어쓰지 않게 이번엔 캐시하지 않는다.
+  const r = await google.listEventsDetailed(start, end);
+  if (!r.failed.length) rememberCalendarEvents(start, end, r.events);
 }
 
 /** 일정을 만들거나 바꾼 직후: 잠깐 뒤 위젯용 일정을 다시 받는다(구글 반영 시간). */

@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { Body, Button, Card, Title } from './ui';
-import { backupReady, backupStatus, backupToDrive, latestBackup, restoreCallData, restoreFromDrive, type BackupStatus } from '../lib/backup';
+import { backupReady, backupStatus, backupToDrive, latestBackup, restoreCallData, restoreDeviceSettings, restoreFromDrive, type BackupStatus } from '../lib/backup';
 import { chosenDriveAccount, connectedEmails, driveAccountEmail, setDriveAccount } from '../lib/google';
 import { formatManila } from '../lib/manilaTime';
 import { useStore } from '../lib/store';
@@ -96,6 +96,7 @@ export function BackupCard() {
             if (!b) { Alert.alert('백업 없음', '드라이브에 복구할 백업이 없어요. 먼저 백업을 만들어 주세요.'); return; }
             const res = await actions.applyBackup(b);
             const calls = await restoreCallData(b).catch(() => 0);
+            await restoreDeviceSettings(b).catch(() => {}); // 업무 패턴 '내 이름'·받아쓰기 단어장
             const parts = [
               `기억 ${res.memories}개`,
               `할 일 ${res.tasks}개`,

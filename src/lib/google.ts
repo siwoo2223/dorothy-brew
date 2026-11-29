@@ -565,10 +565,15 @@ export async function sendMail(input: { to: string; subject: string; body: strin
 
 /** Deletes an event Dorothy just created (the chat's ↩ 되돌리기). Same account as createEvent's default. */
 export async function deleteEvent(id: string, account = ''): Promise<void> {
-  const token = await tokenForEmail(account);
-  const res = await fetch(`${CAL}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+  // createEvent와 같은 계정(account가 비면 첫 계정). 'email|~|id' 꼴이면 그 계정으로.
+  const routed = routeId(id);
+  const email = routed.email || account;
+  const del = async (force: boolean) =>
+    fetch(`${CAL}/${encodeURIComponent(routed.realId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${await freshToken(email, force)}` } });
+  let res = await del(false);
+  if (res.status === 401) res = await del(true); // 시계로는 안 지났는데 구글이 거절한 토큰: 새로 받아 한 번 더
   // 404/410: already gone, which is what was wanted.
-  if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`일정을 지우지 못했어요 (${res.status}).`);
+  if (!res.ok && res.status !== 404 && res.status !== 410) throw describeGoogleError(res.status, await res.text().catch(() => ''), email, '캘린더');
 }
 
 // ---------- Drive (통화 녹음·백업) ----------

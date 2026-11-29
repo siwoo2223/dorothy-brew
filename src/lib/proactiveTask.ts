@@ -9,13 +9,13 @@
 // 덮어쓰지 않고 합치게 한다.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as BackgroundTask from 'expo-background-task';
-import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 
 import { logError } from './errorLog';
 import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
+import type { ChannelKind } from './notifications';
 import type { AppState } from './store';
 
 export const PROACTIVE_TASK = 'dorothy-proactive';
@@ -52,12 +52,19 @@ async function readJson<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
-async function notifyNow(title: string, body: string, url: string): Promise<void> {
-  await Notifications.scheduleNotificationAsync({
-    content: { title, body, data: { url } },
-    // ~즉시, 리마인더 채널(안드로이드는 채널이 필요).
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 1, channelId: 'reminders' },
-  }).catch(() => {});
+/**
+ * 알림을 종류별 채널로 바로 띄운다(notifications.ts — 채널이 없으면 만들고 띄움): urgent=챙김(거래처·급한 것),
+ * todo=할 일 후보, daily=저녁 정리·업데이트, memory=알게 된 것·작년 이맘때. ai=AI가 쓴 글이면 'AI 요약 · '을 붙인다.
+ * 실패해도 백그라운드 작업은 계속한다.
+ */
+async function notifyNow(kind: ChannelKind, title: string, body: string, url: string, ai = false): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const notifications: typeof import('./notifications') = require('./notifications');
+    await notifications.notifyNow(kind, { title, body, url, ai });
+  } catch (e) {
+    logError('bg.notify', e);
+  }
 }
 
 async function step(name: string, fn: () => Promise<void>): Promise<void> {
@@ -97,7 +104,7 @@ async function backgroundUpdateCheck(): Promise<void> {
   if (!u.available || !u.latest) return;
   const build = String(u.latest.build);
   if ((await AsyncStorage.getItem('dorothy.updateNotifiedBuild')) === build) return;
-  await notifyNow('🔄 도로시 새 버전이 나왔어요', `빌드 ${build} — 눌러서 업데이트하세요`, '/settings?update=1');
+  await notifyNow('daily', '🔄 도로시 새 버전이 나왔어요', `빌드 ${build} — 눌러서 업데이트하세요`, '/settings?update=1');
   await AsyncStorage.setItem('dorothy.updateNotifiedBuild', build);
 }
 
@@ -192,7 +199,7 @@ async function runProactiveCheck(): Promise<void> {
         .map((td) => ({ id: newId(), title: td.title, who: td.who, room: td.room, dueAt: td.dueAt ?? undefined, createdAt: new Date().toISOString() }));
       if (!add.length) return;
       await pushIncoming('todoCandidates', add);
-      if (!isQuiet(hourNow)) await notifyNow('📥 도로시가 할 일을 찾았어요', add.map((x) => x.title).slice(0, 3).join(' · ') + ' — 등록할지 확인하세요', '/tasks');
+      if (!isQuiet(hourNow)) await notifyNow('todo', '📥 도로시가 할 일을 찾았어요', add.map((x) => x.title).slice(0, 3).join(' · ') + ' — 등록할지 확인하세요', '/tasks');
     });
   }
 
@@ -233,7 +240,7 @@ async function runProactiveCheck(): Promise<void> {
       if (!toAdd.length) return;
       await pushIncoming('memories', toAdd);
       if (!isQuiet(hourNow)) {
-        await notifyNow('🧠 사장님에 대해 몇 가지 알게 됐어요', toAdd.map((x) => x.content).slice(0, 3).join(' · ') + ' — 기억 탭에서 확인·수정하세요', '/memory');
+        await notifyNow('memory', '🧠 사장님에 대해 몇 가지 알게 됐어요', toAdd.map((x) => x.content).slice(0, 3).join(' · ') + ' — 기억 탭에서 확인·수정하세요', '/memory');
       }
     });
   }
@@ -271,6 +278,7 @@ async function runProactiveCheck(): Promise<void> {
       await AsyncStorage.setItem('dorothy.onThisDayDay', today); // 해당 일지 없어도 오늘은 했다고 표시
       if (hits.length && !isQuiet(hourNow)) {
         await notifyNow(
+          'memory',
           '🕰️ 작년 이맘때',
           hits.map((h) => `${h.date.slice(0, 4)}년 · ${h.title}${h.place ? ` (${h.place})` : ''}`).slice(0, 3).join(' · ') + ' — 여행 일지에서 다시 볼 수 있어요',
           '/journal',
@@ -318,7 +326,7 @@ async function runProactiveCheck(): Promise<void> {
         firstOf(allCands.map((c) => c.title ?? ''), '등록 대기'),
         todaysMissed.length ? `오늘 부재중 ${todaysMissed.length}건` : '',
       ].filter(Boolean);
-      if (parts.length) await notifyNow('🌙 오늘 놓친 거 있나 볼까요', parts.join(' · ') + ' — 내일로 넘길지 지금 처리할지 챙겨보세요', '/tasks');
+      if (parts.length) await notifyNow('daily', '🌙 오늘 놓친 거 있나 볼까요', parts.join(' · ') + ' — 내일로 넘길지 지금 처리할지 챙겨보세요', '/tasks');
       await AsyncStorage.setItem('dorothy.proactiveEveningDay', today);
     });
   }
@@ -347,7 +355,7 @@ async function runProactiveCheck(): Promise<void> {
   if (isQuiet()) return; // 밤에는 모으고 표시만, 알림은 안 울림
 
   const alerts = await assistant.triageAlerts(state, blob).catch(() => [] as string[]);
-  for (const alert of alerts.slice(0, 4)) await notifyNow('도로시가 챙겨봤어요', alert, '/chat');
+  for (const alert of alerts.slice(0, 4)) await notifyNow('urgent', '도로시가 챙겨봤어요', alert, '/chat', true);
 }
 
 /** 안 읽은 중요 메일(구글이 연결돼 있을 때). 실패하면 빈 목록 — 챙김 알림은 메일 없이도 돈다. */

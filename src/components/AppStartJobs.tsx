@@ -5,10 +5,13 @@ import { AppState, Pressable, Text } from 'react-native';
 
 import { autoBackupIfDue as backupIfDue } from '../lib/backup';
 import { syncCalls } from '../lib/calls';
+import { companyConfigured } from '../lib/company';
 import { logError } from '../lib/errorLog';
 import { takeDroppedAccounts } from '../lib/google';
+import { manilaDayKey } from '../lib/manilaTime';
 import { ensureProactiveRegistered } from '../lib/proactive';
 import { autoBackupIfDue as recordingsIfDue } from '../lib/recordings';
+import { syncCarrierSchedule } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
@@ -22,6 +25,8 @@ import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
 const LAST_RUN_KEY = 'dorothy.appJobs.lastRun';
 const UPDATE_KEY = 'dorothy.appJobs.update';
 const EVERY_MS = 30 * 60 * 1000;
+/** 선사 선편(서버가 하루 두 번 모음)을 도로시 출항 스케줄로 받아 온 마닐라 날짜. 하루 한 번만. */
+const CARRIER_DAY_KEY = 'dorothy.appJobs.carrierDay';
 
 // ── 업데이트 알림 칩 상태(대화 화면 머리줄·오늘 화면이 함께 본다) ──
 let updateBuild: number | null = null;
@@ -117,6 +122,14 @@ export function AppStartJobs() {
         await step('recordings', () => recordingsIfDue());
         await step('backup', () => backupIfDue(getState()));
         await step('calls', () => syncCalls());
+        // 선사 선편을 하루 한 번 출항 스케줄에 반영(자동 수집 배는 알림을 걸지 않으니 조용히). 실패하면 다음에 다시.
+        await step('carrier', async () => {
+          if (!companyConfigured()) return;
+          const day = manilaDayKey();
+          if ((await AsyncStorage.getItem(CARRIER_DAY_KEY).catch(() => null)) === day) return;
+          await syncCarrierSchedule(actions);
+          await AsyncStorage.setItem(CARRIER_DAY_KEY, day).catch(() => {});
+        });
         await updateJob;
       } finally {
         running.current = false;

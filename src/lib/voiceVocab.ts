@@ -108,6 +108,31 @@ export async function recordCorrections(phone: string, sent: string): Promise<st
   return learnedWords().filter((w) => !before.has(keyOf(w)));
 }
 
+/** 백업에서 되살린 단어장을 합친다(같은 고침은 더 큰 횟수·더 최근 시각으로). 새로 생긴 고침 수를 돌려준다. */
+export async function mergeVoiceVocab(raw: unknown): Promise<number> {
+  await loadVoiceVocab();
+  let added = 0;
+  let changed = false;
+  for (const p of sanitize(raw)) {
+    const hit = pairs.find((x) => keyOf(x.from) === keyOf(p.from) && keyOf(x.to) === keyOf(p.to));
+    if (hit) {
+      if (p.n > hit.n) { hit.n = p.n; changed = true; }
+      if (p.at > hit.at) { hit.at = p.at; changed = true; }
+    } else {
+      pairs.push(p);
+      added++;
+      changed = true;
+    }
+  }
+  if (!changed) return 0;
+  if (pairs.length > MAX_PAIRS) {
+    pairs = [...pairs].sort((a, b) => b.n - a.n || (b.at > a.at ? 1 : b.at < a.at ? -1 : 0)).slice(0, MAX_PAIRS);
+  }
+  await save();
+  notify();
+  return added;
+}
+
 /** 배운 단어를 지운다(그 단어로 고친 기록 전부). */
 export async function forgetVoiceWord(word: string): Promise<void> {
   await loadVoiceVocab();
