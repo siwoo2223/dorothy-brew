@@ -3,7 +3,8 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body } from '../components/ui';
-import { Shipment, shipmentsPage } from '../lib/homeSummary';
+import { companyConfigured, loadCompanyConfig } from '../lib/company';
+import { boxLabel, Shipment, shipmentsPage } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
 /**
@@ -26,9 +27,12 @@ export default function Shipments() {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [total, setTotal] = useState<number | null>(null);
+  const [serverFiltered, setServerFiltered] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  // 회사 서버 주소·토큰이 없으면 '불러오지 못했어요' 대신 다른 회사 화면처럼 연결 안내를 보여 준다.
+  const [configured, setConfigured] = useState(true);
 
   const query = useCallback(
     async (p: number) => {
@@ -40,11 +44,22 @@ export default function Shipments() {
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    await loadCompanyConfig().catch(() => {});
+    if (!companyConfigured()) {
+      setConfigured(false);
+      setRows([]);
+      setHasMore(false);
+      setTotal(null);
+      setLoading(false);
+      return;
+    }
+    setConfigured(true);
     try {
       const r = await query(1);
       setRows(r.shipments);
       setHasMore(r.hasMore);
       setTotal(r.total);
+      setServerFiltered(r.serverFiltered);
       setPage(1);
     } catch {
       setError('목록을 불러오지 못했어요. 당겨서 다시 시도해 주세요.');
@@ -80,14 +95,16 @@ export default function Shipments() {
         contentContainerStyle={styles.container}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={t.accent} />}
       >
-        {!loading && (
+        {!loading && configured && (
           <Text style={{ color: t.subtext, fontSize: 13 }}>
             {filter === 'stuck' ? '7일 이상 같은 상태로 멈춘 화물' : filter === 'unpaid' ? '배송완료인데 입금 기록이 0인 화물' : '화물 목록'}
-            {' · '}불러온 {rows.length}건{total !== null ? ` / 전체 ${total}` : ''}
+            {' · '}불러온 {rows.length}건{total !== null && serverFiltered ? ` / 전체 ${total}` : ''}
           </Text>
         )}
 
-        {loading && rows.length === 0 ? (
+        {!configured ? (
+          <Body muted>회사 서버가 아직 연결되지 않았어요. 설정 → 회사·구글에서 주소와 토큰을 넣어 주세요.</Body>
+        ) : loading && rows.length === 0 ? (
           <View style={{ paddingTop: 40 }}><ActivityIndicator color={t.accent} /></View>
         ) : error ? (
           <Body muted>{error}</Body>
@@ -100,7 +117,7 @@ export default function Shipments() {
               onPress={() => router.navigate({ pathname: '/shipment', params: {
                 no: s.trackingNo, customer: s.customer, voyage: s.voyageCode, status: s.status,
                 days: s.daysInStatus !== null ? String(s.daysInStatus) : '', items: s.items,
-                boxes: String(s.boxes), cbm: String(s.cbm), weight: String(s.weightKg), unpaid: s.unpaid ? '1' : '',
+                boxes: String(s.boxes), lines: s.lines !== null ? String(s.lines) : '', cbm: String(s.cbm), weight: String(s.weightKg), unpaid: s.unpaid ? '1' : '',
               } })}
               style={({ pressed }) => [styles.row, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
             >
@@ -113,7 +130,7 @@ export default function Shipments() {
               <Text style={{ color: t.text, fontSize: 14 }}>{s.customer || '고객 미상'}{s.voyageCode ? ` · ${s.voyageCode}` : ''}</Text>
               {!!s.items && <Text style={{ color: t.subtext, fontSize: 13 }} numberOfLines={2}>{s.items}</Text>}
               <Text style={{ color: t.subtext, fontSize: 12 }}>
-                박스 {s.boxes} · {s.cbm} CBM · {s.weightKg} kg{s.unpaid ? ' · 💰 입금 0' : ''}  ›
+                {boxLabel(s.boxes, s.lines)} · {s.cbm} CBM · {s.weightKg} kg{s.unpaid ? ' · 💰 입금 0' : ''}  ›
               </Text>
             </Pressable>
           ))
@@ -124,7 +141,7 @@ export default function Shipments() {
             {loadingMore ? <ActivityIndicator color={t.accent} /> : <Text style={{ color: t.accent, fontWeight: '700' }}>더 보기</Text>}
           </Pressable>
         )}
-        {filter && !loading && rows.length > 0 && (
+        {filter && !serverFiltered && !loading && rows.length > 0 && (
           <Body muted>※ 다음 페이지를 더 불러오면 조건에 맞는 화물이 더 나올 수 있어요.</Body>
         )}
       </ScrollView>

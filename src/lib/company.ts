@@ -109,7 +109,11 @@ export const VOICE_VOCAB =
   '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 기나글로벌, 기나, 손팀장, 양대리, 마진석부장, 한국지사, 윤사장님, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
 
 /** 회사 서버 Gemini로 음성(오디오 파일)을 정확히 받아쓴다. 실패하면 '' 반환(호출측이 폰 인식으로 대체). vocab은 자주 쓰는 용어 힌트. */
-export async function transcribeAudio(audioUri: string, vocab?: string): Promise<string> {
+/**
+ * hint: 폰이 실시간으로 받아쓴 초안. 서버가 '오디오에 실제로 있는 말'만 고치도록 기준으로 쓴다
+ * (소리가 거의 없을 때 용어 목록으로 문장을 지어내던 문제 방지). 앱 쪽 voiceGuard도 한 번 더 거른다.
+ */
+export async function transcribeAudio(audioUri: string, vocab?: string, hint?: string): Promise<string> {
   if (!endpointUrl || !token || !audioUri) return '';
   const url = endpointUrl.includes('dorothy_report.php')
     ? endpointUrl.replace('dorothy_report.php', 'dorothy_transcribe.php')
@@ -124,7 +128,12 @@ export async function transcribeAudio(audioUri: string, vocab?: string): Promise
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'X-Dorothy-Token': token, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ audio_base64: base64, mime: 'audio/wav', ...(vocab ? { vocab: vocab.slice(0, 2000) } : {}) }),
+      body: JSON.stringify({
+        audio_base64: base64,
+        mime: 'audio/wav',
+        ...(vocab ? { vocab: vocab.slice(0, 2000) } : {}),
+        ...(hint ? { hint: hint.slice(0, 1000) } : {}),
+      }),
       signal: ctrl.signal,
     }).finally(() => clearTimeout(timer));
     if (!res.ok) return '';
@@ -167,7 +176,30 @@ export async function generateImage(prompt: string): Promise<{ base64: string; m
 
 /** Fetches the JSON summary (or the schema dump) as text, to hand straight to Claude. */
 export async function fetchCompanyReport(mode: 'report' | 'schema' = 'report'): Promise<string> {
-  return get({ mode });
+  const text = await get({ mode });
+  return mode === 'report' ? stripMixedMoney(text) : text;
+}
+
+/**
+ * The report payload carries two money blocks that must never be quoted: accounting_this_month adds
+ * ₱ and ₩ accounts together, and invoices is the US$ customs commercial-invoice value (not sales).
+ * Every caller (chat tool, briefing, weekly report, background check) gets the report through here, so
+ * those blocks are dropped once, for old and new servers alike. Money always comes from
+ * dorothy_finance.php instead (fetchCompanyFinance), split by currency.
+ */
+export function stripMixedMoney(text: string): string {
+  try {
+    const d = JSON.parse(text) as unknown;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return text;
+    const o = { ...(d as Record<string, unknown>) };
+    delete o.accounting_this_month;
+    delete o.accounting_this_month_by_currency;
+    delete o.invoices;
+    o.money_note = '돈(매출·지출·손익·자금·미수금)은 이 자료에 없음. company_finance / company_receivables 로 통화별(₱·₩)로 확인.';
+    return JSON.stringify(o);
+  } catch {
+    return text;
+  }
 }
 
 /** "Needs attention today": this week's departing/arriving voyages, long-stuck shipments, unpaid hint. */
@@ -205,6 +237,10 @@ export async function fetchCompanyShipments(opts: {
   from?: string;
   to?: string;
   page?: number;
+  /** 배송완료인데 입금 0/빈 값만 (서버 필터, total 도 그 기준). 예전 서버는 무시한다. */
+  unpaid?: boolean;
+  /** 지금 상태로 N일 이상 머문 화물만 (서버 필터). 예전 서버는 무시한다. */
+  stuckDays?: number;
 }): Promise<string> {
   const p: Record<string, string> = { mode: 'shipments' };
   if (opts.status) p.status = opts.status;
@@ -213,6 +249,8 @@ export async function fetchCompanyShipments(opts: {
   if (opts.from) p.from = opts.from;
   if (opts.to) p.to = opts.to;
   if (opts.page && opts.page > 1) p.page = String(opts.page);
+  if (opts.unpaid) p.unpaid = '1';
+  if (opts.stuckDays && opts.stuckDays > 0) p.stuck_days = String(Math.floor(opts.stuckDays));
   return get(p);
 }
 
@@ -235,13 +273,75 @@ function patternUrl(): string {
   return endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_pattern.php');
 }
 
+// ── 업무 패턴의 '내 이름' (사장님 본인 기록만 보게) ──
+// 서버 활동 기록(air_entry_log)은 직원 이름별이라, 이름을 안 주면 서버가 가장 활발한 사람으로 추정한다.
+// 설정 → 회사 현황 연결에서 고른 이름을 이 기기에 저장해 두고 who= 로 보낸다. 백그라운드(새 JS 컨텍스트)
+// 에서도 쓰이므로 store 를 거치지 않고 여기서 직접 읽는다.
+const OWNER_KEY = 'dorothy.companyOwner';
+let ownerName = '';
+let ownerLoaded = false;
+
+/** 저장된 '내 이름'(업무 패턴용). 없으면 ''. */
+export async function getCompanyOwner(): Promise<string> {
+  if (!ownerLoaded) {
+    try {
+      ownerName = (await AsyncStorage.getItem(OWNER_KEY)) ?? '';
+    } catch {
+      ownerName = '';
+    }
+    ownerLoaded = true;
+  }
+  return ownerName;
+}
+
+/** '내 이름'을 저장한다(빈 값이면 지움 → 서버가 다시 추정). 서버 목록의 이름 그대로(정확히 일치해야 함). */
+export async function setCompanyOwner(name: string): Promise<void> {
+  ownerName = (name || '').trim() ? name : '';
+  ownerLoaded = true;
+  try {
+    if (ownerName) await AsyncStorage.setItem(OWNER_KEY, ownerName);
+    else await AsyncStorage.removeItem(OWNER_KEY);
+  } catch {
+    // 저장 실패해도 이번 실행 동안은 메모리 값으로 동작
+  }
+}
+
+/** 서버 활동 기록에 있는 사용자 이름 목록(많이 쓴 순). 실패하면 throw. */
+export async function fetchCompanyPatternUsers(): Promise<{ name: string; count: number }[]> {
+  const d = JSON.parse(await fetchPatternText(30, '')) as { ok?: boolean; error?: string; users?: unknown };
+  if (d?.ok === false && d.error) throw new Error(d.error === 'no_activity_log' ? '서버에 활동 기록 표가 없어요.' : '이름 목록을 받지 못했어요.');
+  const list = Array.isArray(d?.users) ? (d.users as { name?: unknown; count?: unknown }[]) : [];
+  return list
+    .map((u) => ({ name: typeof u?.name === 'string' ? u.name : '', count: Number(u?.count) || 0 }))
+    .filter((u) => u.name.trim() !== '');
+}
+
 /** Fetches the owner's work-pattern JSON (hours/weekdays/work-type distribution + summary) as text. */
 export async function fetchCompanyPattern(days = 90): Promise<string> {
+  const who = await getCompanyOwner();
+  const text = await fetchPatternText(days, who);
+  // 이름을 안 골랐거나(서버 추정) 고른 이름이 서버 목록에 없으면, 도로시가 남의 기록을 사장님 것으로
+  // 말하지 않게 그 사실을 응답에 덧붙인다.
+  try {
+    const d = JSON.parse(text) as Record<string, unknown>;
+    if (d && typeof d === 'object' && d.who_guessed === true) {
+      d.app_note = who
+        ? `설정에서 고른 이름 '${who}'이(가) 서버 기록에 없어 가장 활발한 사용자로 추정했어요. 사장님 본인 기록이 아닐 수 있어요.`
+        : '사장님 이름이 아직 지정되지 않아 가장 활발한 사용자로 추정했어요. 사장님 본인 기록이 아닐 수 있어요(설정 → 회사 현황 연결 → 내 이름).';
+      return JSON.stringify(d);
+    }
+  } catch {
+    // JSON 이 아니면 그대로
+  }
+  return text;
+}
+
+async function fetchPatternText(days: number, who: string): Promise<string> {
   const base = patternUrl();
   if (!base || !token) {
     throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
-  const url = `${base}${base.includes('?') ? '&' : '?'}days=${encodeURIComponent(String(days))}`;
+  const url = `${base}${base.includes('?') ? '&' : '?'}days=${encodeURIComponent(String(days))}${who ? `&who=${encodeURIComponent(who)}` : ''}`;
   let res: Response;
   try {
     res = await fetch(url, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
@@ -261,13 +361,35 @@ function financeUrl(): string {
   return endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_finance.php');
 }
 
-/** Funds on hand + this month's revenue/deposits/expense/profit, per currency (matches the admin accounting page). */
-export async function fetchCompanyFinance(accountId?: number): Promise<string> {
+/**
+ * Funds on hand + a month's revenue/deposits/expense/profit, per currency (matches the admin accounting
+ * page). accountId → that account's recent transactions; ym (YYYY-MM) → that month instead of this one.
+ */
+export async function fetchCompanyFinance(accountId?: number, ym?: string): Promise<string> {
+  return getFinance({
+    ...(accountId ? { account: String(accountId) } : {}),
+    ...(ym && /^\d{4}-\d{2}$/.test(ym) ? { ym } : {}),
+  });
+}
+
+/**
+ * Money owed to KF (receivables), per customer and per currency with aging buckets — the same rules as
+ * the balance-sheet receivable. customerId → that customer's unpaid shipments too. An old server ignores
+ * mode=receivables and answers with the plain finance payload, which has no "receivables" key.
+ */
+export async function fetchCompanyReceivables(customerId?: number): Promise<string> {
+  return getFinance({ mode: 'receivables', ...(customerId ? { customer: String(customerId) } : {}) });
+}
+
+async function getFinance(params: Record<string, string>): Promise<string> {
   const base = financeUrl();
   if (!base || !token) {
     throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
-  const url = accountId ? `${base}${base.includes('?') ? '&' : '?'}account=${encodeURIComponent(String(accountId))}` : base;
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  const url = qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
   let res: Response;
   try {
     res = await fetch(url, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
@@ -309,6 +431,8 @@ async function getData(params: Record<string, string>): Promise<string> {
   }
   const text = await res.text();
   if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  // A table that does not exist or is blocked (passwords, tokens, passports): newer servers answer 400, older 404.
+  if (!res.ok && text.includes('table_not_found_or_blocked')) throw new Error('그 표는 없거나, 민감 정보라 도로시가 볼 수 없게 막혀 있어요. company_tables로 표 이름을 확인해 주세요.');
   if (res.status === 404) throw new Error('범용 읽기 API(dorothy_data.php)가 서버에 아직 없어요. 회사 서버 배포를 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
@@ -319,25 +443,121 @@ export async function fetchCompanyTables(): Promise<string> {
   return getData({ mode: 'tables' });
 }
 
+/** 기기 날짜 기준 오늘 'YYYY-MM-DD'. */
+function localYmd(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 행의 etd 를 'YYYY-MM-DD' 로(없거나 형식이 다르면 ''). 서버 kf_carrier_schedule.etd 는 DATE. */
+function rowEtd(r: Record<string, unknown>): string {
+  const m = String(r?.etd ?? '').match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function parseRowsPayload(text: string): { rows: Record<string, unknown>[]; total: number | null } {
+  const j = JSON.parse(text) as unknown;
+  const obj = j as { rows?: unknown; data?: unknown; items?: unknown; total?: unknown };
+  const rows = obj?.rows ?? obj?.data ?? obj?.items ?? (Array.isArray(j) ? j : []);
+  const total = typeof obj?.total === 'number' ? obj.total : null;
+  return { rows: Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [], total };
+}
+
+export type CarrierRowsResult = {
+  /** 오늘 이후(오늘 포함) 출항 선편, 출항일 빠른 순. */
+  rows: Record<string, unknown>[];
+  /** 서버에 더 있는데 한 번에 다 못 받았으면 true(서버 한도 200행). */
+  truncated: boolean;
+};
+
+const CARRIER_LIMIT = 200; // dorothy_data.php rows 모드 상한
+
 /**
- * 선사 사이트에서 매일 수집해 서버 테이블(kf_carrier_schedule)에 적재된 선편 행들을 파싱해 돌려준다.
- * 자동 Sailing 공급용. 테이블이 아직 없거나 비면 빈 배열.
+ * Every readable table with its columns in one call (mode=schema), so Dorothy can go straight to
+ * company_rows / company_aggregate. Falls back to the plain table list on a server without it.
  */
+export async function fetchCompanySchema(): Promise<string> {
+  try {
+    return await getData({ mode: 'schema' });
+  } catch {
+    return getData({ mode: 'tables' });
+  }
+}
+
+/**
+ * Exact sums / counts computed by the server (mode=aggregate), instead of paging rows and adding
+ * them up. Money sums are split by currency server-side. Filters are exact matches.
+ */
+export async function fetchCompanyAggregate(opts: {
+  table: string;
+  fn: 'sum' | 'count' | 'avg' | 'min' | 'max';
+  col?: string;
+  groupBy?: string;
+  dateCol?: string;
+  from?: string;
+  to?: string;
+  filters?: Record<string, string>;
+  limit?: number;
+}): Promise<string> {
+  const t = (opts.table || '').trim();
+  if (!t) throw new Error('테이블 이름이 비어 있어요.');
+  const p: Record<string, string> = { mode: 'aggregate', table: t, fn: opts.fn };
+  if (opts.col) p.col = opts.col;
+  if (opts.groupBy) p.group_by = opts.groupBy;
+  if (opts.dateCol) p.date_col = opts.dateCol;
+  if (opts.from) p.from = opts.from;
+  if (opts.to) p.to = opts.to;
+  if (opts.filters && Object.keys(opts.filters).length) p.filters = JSON.stringify(opts.filters);
+  if (opts.limit) p.limit = String(opts.limit);
+  try {
+    return await getData(p);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // An older server answers 400 unknown_mode: say so plainly instead of a raw error.
+    if (/unknown_mode/.test(msg)) throw new Error('회사 서버가 아직 합계 기능을 몰라요(서버 업데이트 필요). company_rows로 행을 읽어 주세요.');
+    // The server refuses to total a money column whose currency it cannot tell (so ₱ and ₩ are never added).
+    if (/currency_unknown/.test(msg)) throw new Error('이 금액 칸은 통화(₱/₩)를 알 수 없어 서버가 합계를 거절했어요. 통화 칸으로 거르거나(filters) company_finance·company_receivables를 쓰세요.');
+    throw e;
+  }
+}
+
+/**
+ * 선사 사이트에서 수집해 서버 테이블(kf_carrier_schedule)에 적재된 선편 중 '오늘 이후 출항'만, 출항일
+ * 빠른 순으로 돌려준다. 자동 Sailing 공급용. 테이블이 아직 없거나 비면 빈 배열.
+ *
+ * 서버가 since_col/since_val(etd >= 오늘)을 알면 서버에서 거르고, 모르는 예전 서버면 그 값을 무시하고
+ * 지난 행부터 주므로(첫 행이 오늘 이전), 그때는 최신 출항순(desc)으로 다시 받아 앱에서 거른다.
+ */
+export async function fetchUpcomingCarrierRows(today = localYmd()): Promise<CarrierRowsResult> {
+  const base = { mode: 'rows', table: 'kf_carrier_schedule', limit: String(CARRIER_LIMIT), order: 'etd' };
+  const upcoming = (rs: Record<string, unknown>[]) =>
+    rs.filter((r) => { const e = rowEtd(r); return e !== '' && e >= today; }).sort((a, b) => rowEtd(a).localeCompare(rowEtd(b)));
+  let first: { rows: Record<string, unknown>[]; total: number | null } | null = null;
+  try {
+    first = parseRowsPayload(await getData({ ...base, dir: 'asc', since_col: 'etd', since_val: today }));
+  } catch {
+    first = null; // since 를 거부하는 서버일 수도 있으니 아래 방식으로 한 번 더
+  }
+  if (first && first.rows.every((r) => { const e = rowEtd(r); return e === '' || e >= today; })) {
+    return {
+      rows: upcoming(first.rows),
+      truncated: first.total !== null ? first.total > first.rows.length : first.rows.length >= CARRIER_LIMIT,
+    };
+  }
+  // 예전 서버(since 미지원): 가장 늦은 출항부터 200행을 받아 오늘 이후만 남긴다.
+  try {
+    const desc = parseRowsPayload(await getData({ ...base, dir: 'desc' }));
+    const rows = upcoming(desc.rows);
+    // 받은 200행이 전부 미래면, 그보다 가까운 출항이 더 있을 수 있다.
+    const truncated = desc.rows.length >= CARRIER_LIMIT && rows.length === desc.rows.length && (desc.total === null || desc.total > desc.rows.length);
+    return { rows, truncated };
+  } catch {
+    return { rows: first ? upcoming(first.rows) : [], truncated: false };
+  }
+}
+
+/** (예전 이름) 오늘 이후 출항 선편 행 배열. */
 export async function fetchCarrierScheduleRows(): Promise<Record<string, unknown>[]> {
-  let text: string;
-  try {
-    text = await getData({ mode: 'rows', table: 'kf_carrier_schedule', limit: '300' });
-  } catch {
-    return [];
-  }
-  try {
-    const j = JSON.parse(text) as unknown;
-    const obj = j as { rows?: unknown; data?: unknown; items?: unknown };
-    const rows = obj?.rows ?? obj?.data ?? obj?.items ?? (Array.isArray(j) ? j : []);
-    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
-  } catch {
-    return [];
-  }
+  return (await fetchUpcomingCarrierRows()).rows;
 }
 
 /**
@@ -376,6 +596,9 @@ export async function fetchCompanyRows(opts: {
   whereVal?: string;
   order?: string;
   dir?: 'asc' | 'desc';
+  sinceCol?: string;
+  sinceVal?: string;
+  untilVal?: string;
 }): Promise<string> {
   const t = (opts.table || '').trim();
   if (!t) throw new Error('테이블 이름이 비어 있어요.');
@@ -385,7 +608,18 @@ export async function fetchCompanyRows(opts: {
   if (opts.q) p.q = opts.q;
   if (opts.whereCol) { p.where_col = opts.whereCol; p.where_val = opts.whereVal ?? ''; }
   if (opts.order) { p.order = opts.order; if (opts.dir) p.dir = opts.dir; }
-  return getData(p);
+  const ranged = !!opts.sinceCol && !!(opts.sinceVal || opts.untilVal);
+  if (ranged && opts.sinceCol) {
+    p.since_col = opts.sinceCol;
+    if (opts.sinceVal) p.since_val = opts.sinceVal;
+    if (opts.untilVal) p.until_val = opts.untilVal;
+  }
+  const text = await getData(p);
+  // An older server silently ignores since_col and returns unfiltered rows; it also has no has_more.
+  if (ranged && !/"has_more"\s*:/.test(text)) {
+    throw new Error('회사 서버가 아직 범위 조건(since_col)을 몰라요(서버 업데이트 필요). order로 정렬해 읽어 주세요.');
+  }
+  return text;
 }
 
 /**

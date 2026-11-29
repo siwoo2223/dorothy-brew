@@ -16,8 +16,39 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class DorothyInboxModule : Module() {
   private val context get() = requireNotNull(appContext.reactContext) { "React context is not ready" }
 
+  /** Starts an activity from the open screen when there is one (so Back returns to Dorothy). */
+  private fun launch(intent: Intent) {
+    val activity = appContext.currentActivity
+    if (activity != null) activity.startActivity(intent) else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  }
+
   override fun definition() = ModuleDefinition {
     Name("DorothyInbox")
+
+    // "onShare": something was shared into Dorothy while she was open (read it with takeSharedPayload).
+    Events("onShare")
+
+    // --- "공유 → 도로시": photos, text and files shared from KakaoTalk etc. ---
+    OnNewIntent { intent ->
+      if (ShareIntake.offer(intent)) sendEvent("onShare", mapOf<String, Any?>("at" to System.currentTimeMillis().toDouble()))
+    }
+
+    AsyncFunction("takeSharedPayload") {
+      ShareIntake.take(context, appContext.currentActivity?.intent)
+    }
+
+    // Opens KakaoTalk's own share screen with the text filled in (the owner picks the room and taps
+    // send there). Falls back to the system share sheet when KakaoTalk is not installed.
+    Function("shareToKakao") { text: String ->
+      val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+      try {
+        launch(Intent(send).setPackage("com.kakao.talk"))
+        "kakao"
+      } catch (e: Throwable) {
+        launch(Intent.createChooser(send, "보내기"))
+        "chooser"
+      }
+    }
 
     Function("isNotificationAccessGranted") {
       val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
@@ -58,6 +89,11 @@ class DorothyInboxModule : Module() {
     }
 
     Function("clearSentReplies") { SentStore.clear(context) }
+
+    // Rooms whose chat notification the messenger itself took away (the owner opened that room).
+    AsyncFunction("getSeenRooms") { sinceMs: Double, limit: Int ->
+      SentStore.readSeen(context, sinceMs.toLong(), limit)
+    }
 
     // --- Real-time keyword alerts ---
     Function("setWatchKeywords") { list: List<String> -> KeywordAlert.setKeywords(context, list) }

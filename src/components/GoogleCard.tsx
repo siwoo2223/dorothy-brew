@@ -2,7 +2,8 @@ import * as AuthSession from 'expo-auth-session';
 import { useEffect, useState } from 'react';
 import { Alert, Platform, View } from 'react-native';
 
-import { completeSignIn, connectedEmails, disconnect, discovery, googleClientId, googleRedirectUri, SCOPES } from '../lib/google';
+import { completeSignIn, connectedEmails, disconnect, discovery, googleClientId, googleRedirectUri, missingScopes, SCOPES } from '../lib/google';
+import { LAYOUT } from '../lib/layout';
 import { Body, Button, Card, Title } from './ui';
 
 export function GoogleCard() {
@@ -18,7 +19,8 @@ export function GoogleCard() {
       usePKCE: true,
       // select_account shows the chooser so a different account can be added; consent + offline
       // (below) make Google return a refresh token so each connection survives restarts.
-      extraParams: { access_type: 'offline', prompt: 'select_account consent' },
+      // include_granted_scopes: 예전에 허락한 권한도 함께 유지(권한을 빠뜨려 다시 연결할 때).
+      extraParams: { access_type: 'offline', prompt: 'select_account consent', include_granted_scopes: 'true' },
     },
     discovery,
   );
@@ -39,7 +41,17 @@ export function GoogleCard() {
     try {
       const mail = await completeSignIn(request, result.params.code);
       setEmails(await connectedEmails());
-      Alert.alert('연결됐어요', `${mail} 계정을 연결했어요. 다른 계정도 "계정 추가"로 더 연결할 수 있어요.`);
+      // 구글 화면에서 항목별 체크를 빼면 그 권한 없이 연결된다(드라이브를 빼면 백업이 403). 빠진 게 있으면 바로 알린다.
+      const missing = await missingScopes(mail).catch(() => [] as string[]);
+      if (missing.length) {
+        Alert.alert(
+          '권한이 빠졌어요',
+          `${mail} 계정에 ${missing.join('·')} 권한이 없어요. 그 기능은 이 계정으로 못 써요. 다시 연결할 때 구글 화면의 모든 항목에 체크해 주세요.`,
+          [{ text: '나중에' }, { text: '다시 연결', onPress: () => connect() }],
+        );
+      } else {
+        Alert.alert('연결됐어요', `${mail} 계정을 연결했어요. 다른 계정도 "계정 추가"로 더 연결할 수 있어요.`);
+      }
     } catch (e) {
       Alert.alert('Google 연결 실패', e instanceof Error ? e.message : String(e));
     } finally {
@@ -65,6 +77,8 @@ export function GoogleCard() {
   return (
     <Card>
       <Title>구글 연결 (캘린더·Gmail·드라이브·시트)</Title>
+      {/* 도로시 v2는 따로 깔리는 앱이라, 본앱 패키지에 묶인 구글 로그인이 안 될 수 있다(헷갈리는 오류 대신 미리 알림). */}
+      {LAYOUT === 'c' && <Body muted>v2 시험판에서는 구글 연결이 안 될 수 있어요. 일정·메일·드라이브는 기존 도로시에서 쓰세요.</Body>}
       {emails.length > 0 ? (
         <>
           <Body muted>도로시가 연결된 모든 계정의 일정을 확인·등록하고, 메일을 찾아 읽고, 답장 초안을 임시보관함에 써 둬요. 메일을 직접 보내지는 않아요.</Body>

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
+import { manilaToday } from '../lib/schedulePlan';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
@@ -15,12 +16,18 @@ export default function Journal() {
   const [title, setTitle] = useState('');
   const [place, setPlace] = useState('');
   const [note, setNote] = useState('');
-  const today = new Date().toISOString().slice(0, 10);
+  // 필리핀 날짜(toISOString은 UTC라 아침 8시 전엔 어제 날짜가 됐다).
+  const today = manilaToday();
   const [date, setDate] = useState(today);
 
   const add = () => {
     if (!title.trim()) return;
-    actions.addJournalEntry({ date: date.trim() || today, title: title.trim(), place: place.trim() || undefined, note: note.trim() || undefined });
+    const d = date.trim();
+    if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      Alert.alert('날짜 형식', '날짜는 2026-11-29처럼 적어 주세요.');
+      return;
+    }
+    actions.addJournalEntry({ date: d || today, title: title.trim(), place: place.trim() || undefined, note: note.trim() || undefined });
     setTitle(''); setPlace(''); setNote(''); setDate(today);
   };
 

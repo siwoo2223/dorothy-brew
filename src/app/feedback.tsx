@@ -6,6 +6,8 @@ import { Alert, Platform, ScrollView, Share } from 'react-native';
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
+import { readErrorLog } from '../lib/errorLog';
+import { CURRENT_BUILD } from '../lib/update';
 
 /**
  * 건의·버그 신고: 사장이 "이게 안 돼요"를 앱 안에서 바로 적고, 버전·기기 정보까지 묶어
@@ -21,13 +23,21 @@ export default function Feedback() {
     state.model === 'opus' ? 'Claude(고급)' :
     state.model === 'haiku' ? 'Claude(기본)' :
     state.model === 'server' ? '내 서버' : '폰(로컬)';
-  const version = (Constants.expoConfig?.version as string) || '1.0.0';
+  // 앱 버전(1.0.0)은 빌드마다 같아서, 실제로 어떤 빌드인지 알려면 빌드 번호가 필요하다.
+  const version = `빌드 ${CURRENT_BUILD || '개발판'} (앱 ${(Constants.expoConfig?.version as string) || '1.0.0'})`;
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
-  const compose = () =>
-    `[도로시 건의·버그 신고]\n작성: ${stamp}\n\n■ 내용\n${text.trim()}\n\n■ 앱 정보 (고치는 데 도움돼요)\n- 버전: ${version}\n- 기기: ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${Platform.Version}\n- 두뇌: ${brain}`;
+  // 화면에 안 보이던 최근 오류(저장 실패·백그라운드 실패 등) 10줄을 함께 싣는다. 키·토큰은 기록할 때 이미 가려진다.
+  const compose = async () => {
+    const errors = await readErrorLog().catch(() => []);
+    const recent = errors.slice(-10).map((e) => `- ${e.at.slice(5, 16).replace('T', ' ')} ${e.where}: ${e.message}`);
+    return (
+      `[도로시 건의·버그 신고]\n작성: ${stamp}\n\n■ 내용\n${text.trim()}\n\n■ 앱 정보 (고치는 데 도움돼요)\n- 버전: ${version}\n- 기기: ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${Platform.Version}\n- 두뇌: ${brain}` +
+      (recent.length ? `\n\n■ 최근 오류\n${recent.join('\n')}` : '')
+    );
+  };
 
   const share = async () => {
     if (!text.trim()) {
@@ -35,7 +45,7 @@ export default function Feedback() {
       return;
     }
     try {
-      await Share.share({ message: compose() });
+      await Share.share({ message: await compose() });
     } catch {
       Alert.alert('공유를 열지 못했어요', '잠시 후 다시 시도해 주세요.');
     }

@@ -1,11 +1,25 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
+import type { WidgetRepresentation, WidgetTaskHandlerProps } from 'react-native-android-widget';
 
 import * as company from './lib/company';
-import { getRate } from './lib/fx';
+import { getRate, naverPhpKrw, rateSourceLabel } from './lib/fx';
+import { companyFinance } from './lib/homeSummary';
+import { CalendarWidget } from './widgets/CalendarWidget';
 import { CompanyWidget } from './widgets/CompanyWidget';
 import { FxWidget } from './widgets/FxWidget';
 import { TodayWidget } from './widgets/TodayWidget';
+import { CALENDAR_CACHE_KEY, calendarLinesFrom, companyLinesFrom, todayLinesFrom, type CalendarCache, type TodayData } from './widgets/lines';
+
+export type WidgetName = 'Today' | 'Company' | 'Fx' | 'Calendar';
+
+const parse = (raw: string | null): unknown => {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
 
 /** 저장소(AsyncStorage)에서 오늘 할 일·회신 대기를 읽어 위젯에 보여줄 줄들을 만든다. 네트워크 없음. */
 async function todayLines(): Promise<string[]> {
@@ -15,71 +29,87 @@ async function todayLines(): Promise<string[]> {
       AsyncStorage.getItem('dorothy.followups'),
       AsyncStorage.getItem('dorothy.todoCandidates'),
     ]);
-    const tasks: { done?: boolean; dueAt?: string; title: string }[] = tasksRaw ? JSON.parse(tasksRaw) : [];
-    const follows: { done?: boolean }[] = followRaw ? JSON.parse(followRaw) : [];
-    const cands: unknown[] = candRaw ? JSON.parse(candRaw) : [];
-    const endToday = new Date();
-    endToday.setHours(23, 59, 59, 999);
-    const due = tasks.filter((t) => !t.done && t.dueAt && new Date(t.dueAt).getTime() <= endToday.getTime());
-    const open = tasks.filter((t) => !t.done);
-    const openFollow = follows.filter((f) => !f.done);
-
-    const lines: string[] = [];
-    lines.push(`✅ 오늘 ${due.length}개 · 진행 중 ${open.length}개`);
-    if (due[0]) lines.push(`• ${due[0].title}`);
-    if (openFollow.length) lines.push(`📮 회신 대기 ${openFollow.length}명`);
-    if (cands.length) lines.push(`📥 등록 대기 ${cands.length}건`);
-    return lines.length ? lines : ['오늘 챙길 거 없어요 👍'];
+    return todayLinesFrom({
+      tasks: parse(tasksRaw) as TodayData['tasks'],
+      followups: parse(followRaw) as TodayData['followups'],
+      todoCandidates: parse(candRaw) as unknown[],
+    });
   } catch {
     return ['도로시를 한 번 열어주세요'];
   }
 }
 
-/** 회사 서버에서 '오늘 챙길 것' 요약을 받아 줄로. 연결 안 됐으면 안내. */
+/**
+ * 회사 서버에서 '이번 주 챙길 것'(attention, JSON)과 이번 달 장부(dorothy_finance.php, 통화별)를 받아 줄로.
+ * 응답은 한 줄짜리 JSON이라 반드시 파싱해서 읽는다. 연결 안 됐으면 안내.
+ */
 async function companyLines(): Promise<string[]> {
   try {
     const ok = await company.loadCompanyConfig();
     if (!ok) return ['회사 연결이 필요해요', '설정 → 회사 현황 연결'];
-    const text = await company.fetchCompanyAttention();
-    const lines = text
-      .split('\n')
-      .map((l) => l.replace(/\s+/g, ' ').trim())
-      .filter(Boolean)
-      .slice(0, 4);
-    return lines.length ? lines : ['오늘 특별히 챙길 건 없어요 👍'];
+    const [attention, fin] = await Promise.all([
+      company.fetchCompanyAttention().then((t) => JSON.parse(t) as unknown).catch(() => null),
+      companyFinance().catch(() => null),
+    ]);
+    return companyLinesFrom(attention, fin ? { month: fin.month, revenue: fin.revenue, expense: fin.expense } : null);
   } catch {
     return ['회사 현황을 못 불러왔어요', '잠시 후 다시 갱신돼요'];
   }
 }
 
-/** 오늘 환율(KRW↔PHP) 한 줄씩. */
-async function fxData(): Promise<{ pesoToWon: string; wonToPeso: string; date: string }> {
+/** 앱이 받아 둔 캘린더 일정(dorothy.widgetCalendar)으로 줄을 만든다. 위젯은 구글에 직접 묻지 않는다(백그라운드 로그인 만료 방지). */
+async function calendarLines(): Promise<{ lines: string[]; asOf: string }> {
   try {
+    const cache = parse(await AsyncStorage.getItem(CALENDAR_CACHE_KEY)) as CalendarCache | null;
+    return calendarLinesFrom(cache, Date.now());
+  } catch {
+    return { lines: ['일정을 못 불러왔어요'], asOf: '' };
+  }
+}
+
+/** 오늘 환율(KRW↔PHP): 네이버 실시간을 먼저, 안 되면 일일 기준 환율. 출처를 그대로 적는다. */
+async function fxData(): Promise<{ pesoToWon: string; wonToPeso: string; date: string }> {
+  const show = (perPeso: number, date: string) => ({
+    pesoToWon: `1페소 = ₩${perPeso.toFixed(2)}`,
+    wonToPeso: `₩1,000 = ₱${(1000 / perPeso).toFixed(2)}`,
+    date,
+  });
+  try {
+    const n = await naverPhpKrw().catch(() => null);
+    if (n && n.krwPerPhp > 0) {
+      const hm = new Date(n.asOf).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+      return show(n.krwPerPhp, n.source === 'naver' ? `${rateSourceLabel(n)} · ${hm}` : `${rateSourceLabel(n)} · ${n.provider ?? ''}`);
+    }
     const r = await getRate('PHP', 'KRW'); // 1페소 = r원
     if (!r || !r.rate) return { pesoToWon: '환율 못 불러옴', wonToPeso: '', date: '' };
-    const perPeso = r.rate;
-    const pesoPerThousandWon = 1000 / perPeso;
-    return {
-      pesoToWon: `1페소 = ₩${perPeso.toFixed(2)}`,
-      wonToPeso: `₩1,000 = ₱${pesoPerThousandWon.toFixed(2)}`,
-      date: r.date ? `${r.date} · ${r.source}` : r.source,
-    };
+    return show(r.rate, `일일 기준 환율 · ${r.source}`);
   } catch {
     return { pesoToWon: '환율 못 불러옴', wonToPeso: '', date: '' };
   }
 }
 
+/**
+ * 위젯 이름으로 그릴 화면을 만든다. 백그라운드 핸들러와 앱 안 즉시 갱신(widgets/refresh.ts)이 같이 쓴다.
+ * today를 주면 저장소 대신 그 값(앱 메모리의 최신 상태)으로 '오늘' 위젯을 그린다.
+ */
+export async function renderWidgetByName(name: WidgetName, today?: TodayData): Promise<WidgetRepresentation> {
+  if (name === 'Company') return <CompanyWidget lines={await companyLines()} />;
+  if (name === 'Fx') return <FxWidget {...(await fxData())} />;
+  if (name === 'Calendar') return <CalendarWidget {...(await calendarLines())} />;
+  return <TodayWidget lines={today ? todayLinesFrom(today) : await todayLines()} />;
+}
+
+const NAMES: WidgetName[] = ['Today', 'Company', 'Fx', 'Calendar'];
+
 /** 홈 위젯이 추가·갱신·리사이즈·탭될 때 호출. 백그라운드(헤드리스)에서 돈다. */
 export async function widgetTaskHandler(props: WidgetTaskHandlerProps) {
-  const name = props.widgetInfo.widgetName;
+  const name = props.widgetInfo.widgetName as WidgetName;
   switch (props.widgetAction) {
     case 'WIDGET_ADDED':
     case 'WIDGET_UPDATE':
     case 'WIDGET_RESIZED':
     case 'WIDGET_CLICK':
-      if (name === 'Today') props.renderWidget(<TodayWidget lines={await todayLines()} />);
-      else if (name === 'Company') props.renderWidget(<CompanyWidget lines={await companyLines()} />);
-      else if (name === 'Fx') props.renderWidget(<FxWidget {...(await fxData())} />);
+      if (NAMES.includes(name)) props.renderWidget(await renderWidgetByName(name));
       break;
     default:
       break;

@@ -108,12 +108,26 @@ export type LocalMessage = { role: 'system' | 'user' | 'assistant'; content: str
 
 const STOP = ['<|im_end|>', '<|endoftext|>', '</s>', '<|eot_id|>'];
 
-/** Generates a reply on the phone, streaming tokens to `onToken` as they arrive. */
-export async function localComplete(messages: LocalMessage[], onToken?: (token: string) => void, maxTokens = 600): Promise<string> {
+/**
+ * Generates a reply on the phone, streaming tokens to `onToken` as they arrive. Aborting `signal`
+ * (the ⏹ stop button) stops the model itself and drops any token that still trickles in.
+ */
+export async function localComplete(messages: LocalMessage[], onToken?: (token: string) => void, maxTokens = 600, signal?: AbortSignal): Promise<string> {
   if (!(await localModelDownloaded())) {
     throw new Error('휴대폰 두뇌 모델이 아직 없어요. 설정 → 도로시의 두뇌에서 먼저 내려받아 주세요.');
   }
   const ctx = await getContext();
-  const result = await ctx.completion({ messages, n_predict: maxTokens, temperature: 0.6, stop: STOP }, (data) => onToken?.(data.token));
-  return result.text.trim();
+  if (signal?.aborted) return '';
+  const stop = () => {
+    ctx.stopCompletion().catch(() => {});
+  };
+  signal?.addEventListener('abort', stop);
+  try {
+    const result = await ctx.completion({ messages, n_predict: maxTokens, temperature: 0.6, stop: STOP }, (data) => {
+      if (!signal?.aborted) onToken?.(data.token);
+    });
+    return result.text.trim();
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
 }

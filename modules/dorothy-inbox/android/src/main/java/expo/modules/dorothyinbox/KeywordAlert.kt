@@ -30,6 +30,8 @@ object KeywordAlert {
 
   /** Posts an alert if the text contains any watched keyword. Safe to call on every captured message. */
   fun check(context: Context, conversation: String, sender: String, text: String, app: String) {
+    // Always on, whatever keywords are set: "our bank account changed" messages (a common scam).
+    DorothyAlerts.checkBankChange(context, conversation.ifEmpty { app }, sender, text)
     try {
       val kws = getKeywords(context)
       if (kws.isEmpty() || text.isEmpty()) return

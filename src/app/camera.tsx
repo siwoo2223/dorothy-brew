@@ -9,9 +9,12 @@ import { Markdown } from '../components/Markdown';
 import { chat, describeError } from '../lib/assistant';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
-import { speak, stopSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
+import { isSpeaking, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
 
 const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+/** 도로시가 말하는 중 화면을 '짧게 누른 것'으로 볼 범위(이보다 움직이거나 길면 무시). */
+const TAP_SLOP = 12;
+const TAP_MAX_MS = 500;
 
 /**
  * "카메라 모드": point the camera and talk. On a spoken question (or the shutter) Dorothy snaps the
@@ -27,6 +30,8 @@ export default function CameraScreen() {
   const cam = useRef<CameraView>(null);
   const [facing, setFacing] = useState<CameraType>('back');
   const [busy, setBusy] = useState(false);
+  // 듣기가 끝날 때 다시 들을지 판단할 때 최신 값을 보도록(상태는 한 박자 늦을 수 있다).
+  const busyRef = useRef(false);
   const [answer, setAnswer] = useState('');
   const [continuous, setContinuous] = useState(false);
   const continuousRef = useRef(false);
@@ -42,15 +47,22 @@ export default function CameraScreen() {
     },
     () => {
       // When a listening session ends with no question and we're in continuous mode, pick up again.
-      if (continuousRef.current && !busy) setTimeout(() => voiceRef.current?.start({ quiet: true }), 400);
+      if (continuousRef.current && !busyRef.current) {
+        setTimeout(() => {
+          if (continuousRef.current && !busyRef.current && !isSpeaking()) voiceRef.current?.start({ quiet: true });
+        }, 400);
+      }
     },
   );
   const listening = voice.state === 'listening';
+  const speaking = useSpeaking();
+  const touchStart = useRef<{ x: number; y: number; at: number } | null>(null);
 
   const ask = useCallback(async (question: string) => {
     if (busy) return;
     const cameraReady = cam.current;
     if (!cameraReady) return;
+    busyRef.current = true;
     stopSpeaking();
     voice.cancel();
     setBusy(true);
@@ -76,10 +88,34 @@ export default function CameraScreen() {
     } catch (e) {
       setAnswer(`⚠️ ${describeError(e)}`);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
+
+  /** ■ 그만 / 화면 탭: 도로시 말을 끊는다. 연속 대화면 바로 다음 질문을 듣는다. */
+  const interrupt = () => {
+    if (!isSpeaking()) return;
+    stopSpeaking();
+    if (continuousRef.current && !busyRef.current) voice.start({ quiet: true });
+  };
+  const onRootTouchStart = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    touchStart.current = isSpeaking() ? { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, at: Date.now() } : null;
+  };
+  const onRootTouchEnd = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    const s0 = touchStart.current;
+    touchStart.current = null;
+    if (!s0 || !isSpeaking()) return;
+    const moved = Math.abs(e.nativeEvent.pageX - s0.x) > TAP_SLOP || Math.abs(e.nativeEvent.pageY - s0.y) > TAP_SLOP;
+    if (!moved && Date.now() - s0.at < TAP_MAX_MS) interrupt();
+  };
+
+  // 화면을 닫으면(뒤로 가기 포함) 말과 연속 듣기를 멈춘다.
+  useEffect(() => () => {
+    continuousRef.current = false;
+    stopSpeaking();
+  }, []);
 
   useEffect(() => {
     askRef.current = ask;
@@ -95,7 +131,7 @@ export default function CameraScreen() {
     else { voice.cancel(); stopSpeaking(); }
   };
 
-  const leave = () => { continuousRef.current = false; voice.cancel(); stopSpeaking(); router.back(); };
+  const leave = () => { continuousRef.current = false; voice.cancel(); stopSpeaking(); router.navigate('/chat'); };
 
   if (!perm) return <View style={[styles.fill, { backgroundColor: '#000' }]} />;
   if (!perm.granted) {
@@ -115,7 +151,8 @@ export default function CameraScreen() {
   }
 
   return (
-    <View style={styles.fill}>
+    // 도로시가 말하는 중에 화면 아무 데나 짧게 누르면 말을 끊는다.
+    <View style={styles.fill} onTouchStart={onRootTouchStart} onTouchEnd={onRootTouchEnd}>
       <CameraView ref={cam} style={styles.fill} facing={facing} />
 
       {/* Top bar */}
@@ -131,6 +168,11 @@ export default function CameraScreen() {
 
       {/* Answer / status overlay */}
       <View style={[styles.answerWrap, { bottom: insets.bottom + 120 }]} pointerEvents="box-none">
+        {speaking ? (
+          <Pressable onPress={() => { tap(); interrupt(); }} accessibilityLabel="말 그만" style={styles.stopTalk}>
+            <Text style={{ color: '#fff', fontSize: 17, fontWeight: '800' }}>■ 그만</Text>
+          </Pressable>
+        ) : null}
         {listening && !busy ? (
           <View style={styles.badge}><Text style={styles.badgeTxt}>🎙️ 듣고 있어요{voice.transcript ? ` — ${voice.transcript}` : '… 보여주며 물어보세요'}</Text></View>
         ) : null}
@@ -196,4 +238,5 @@ const styles = StyleSheet.create({
   controls: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 24 },
   shutter: { width: 74, height: 74, borderRadius: 37, backgroundColor: 'rgba(255,255,255,0.92)', alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: 'rgba(255,255,255,0.6)' },
   sideBtn: { minWidth: 64, height: 48, paddingHorizontal: 12, borderRadius: 24, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  stopTalk: { alignSelf: 'center', minWidth: 150, alignItems: 'center', backgroundColor: '#E5698C', borderRadius: 26, paddingHorizontal: 28, paddingVertical: 12 },
 });
