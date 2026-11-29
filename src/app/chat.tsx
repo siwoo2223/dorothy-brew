@@ -214,6 +214,14 @@ export default function Chat() {
   const atBottom = useRef(true);
   // Cancels the in-flight reply when the ⏹ stop button is pressed.
   const abortRef = useRef<AbortController | null>(null);
+  // 처음 열 때와 대화가 늘 때, 그림이 다 자리 잡은 뒤 한 번 더 맨 아래로(중간·빈칸에 멈추는 일 방지).
+  useEffect(() => {
+    if (!loaded) return;
+    const tm = setTimeout(() => {
+      if (atBottom.current) list.current?.scrollToEnd({ animated: false });
+    }, 350);
+    return () => clearTimeout(tm);
+  }, [loaded, visibleChat.length]);
   const router = useRouter();
   const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string }>();
   // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
@@ -975,8 +983,18 @@ export default function Chat() {
           else showTurnSnippet(id, getState().chat).catch(() => {});
         }
       };
-      setTimeout(() => go(2), 250);
-      setTimeout(() => setFlashId((f) => (f === id ? null : f)), 2600);
+      // 맨 끝 말이면 굳이 위치를 계산하지 않고 맨 아래로(목록이 빈칸으로 밀리는 일 방지).
+      const nearEnd = idx >= chat.length - 2;
+      if (nearEnd) {
+        atBottom.current = true;
+        setTimeout(() => list.current?.scrollToEnd({ animated: true }), 250);
+      } else {
+        setTimeout(() => go(2), 250);
+      }
+      setTimeout(() => {
+        setFlashId((f) => (f === id ? null : f));
+        if (nearEnd) atBottom.current = true;
+      }, 2600);
     };
   });
   useEffect(() => setCiteHandler((id) => jumpRef.current(id)), []);
@@ -1174,6 +1192,11 @@ export default function Chat() {
         // can be drawn over its neighbour (text overlapping the 복사·보내기 button). Turning off clipping
         // keeps each row laid out on its own, which fixes that overlap.
         removeClippedSubviews={false}
+        // 접힌 목록(최근 20개)은 처음부터 전부 그린다: 일부만 그리면 끝부분이 빈칸(자리만 잡힌 상태)으로 남아
+        // 맨 아래로 내려가면 화면이 비어 보였다(빌드 301). 펼친 목록도 한 번에 넉넉히.
+        initialNumToRender={Math.max(10, Math.min(visibleChat.length, 60))}
+        maxToRenderPerBatch={20}
+        windowSize={31}
         // Only auto-scroll when the user is already at the bottom, so scrolling up to read earlier
         // messages isn't yanked back down by streaming text or a keyboard-driven relayout.
         onScroll={(e) => {
@@ -1188,16 +1211,20 @@ export default function Chat() {
         onMomentumScrollEnd={() => { scrollGate.current.until = 0; }}
         onContentSizeChange={() => atBottom.current && list.current?.scrollToEnd({ animated: true })}
         // 출처 링크로 아직 그려지지 않은 먼 말로 갈 때: 대략 그 자리로 간 뒤 다시 맞춘다.
+        // 어림 위치로 먼저 뛰면(평균 높이×순서) 아직 안 그려진 빈칸에 멈출 수 있어 쓰지 않는다. 잠깐 뒤 다시 시도만.
         onScrollToIndexFailed={(info) => {
-          if (jumpRetries.current++ > 3) return;
-          list.current?.scrollToOffset({ offset: Math.max(0, info.averageItemLength * info.index), animated: false });
+          if (jumpRetries.current++ > 3) {
+            atBottom.current = true;
+            list.current?.scrollToEnd({ animated: false });
+            return;
+          }
           setTimeout(() => {
             try {
               list.current?.scrollToIndex({ index: info.index, animated: true, viewPosition: 0.2 });
             } catch {
-              // 목록이 그 사이 바뀜 — 대략 그 자리에 둔다
+              // 목록이 그 사이 바뀜
             }
-          }, 150);
+          }, 200);
         }}
         extraData={flashId}
         onLayout={() => atBottom.current && list.current?.scrollToEnd({ animated: false })}
