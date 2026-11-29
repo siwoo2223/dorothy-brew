@@ -187,10 +187,16 @@ const STORED: Partial<Record<keyof AppState, string>> = {
 };
 
 /**
- * 백그라운드용: 저장소에서 백업에 필요한 칸만 읽어 상태 모양으로 만든다. 못 읽은 칸은 비워 둔다
- * (백업 복구는 합치기라서, 빈 칸이 있어도 지우는 일은 없다). 앱이 아직 합치지 않은 받은 함 것도 넣는다.
+ * 목록 칸. 읽지 못한 채 백업하면 빈 목록이 올라가고, 복구는 가장 최근 백업을 고르므로 그 빈 백업이 뽑힌다 —
+ * 그래서 이 중 하나라도 못 읽었으면 자동 백업을 건너뛴다(다음 기회에 다시).
  */
-export async function readStoredState(): Promise<AppState> {
+const LIST_KEYS = new Set<string>(['memories', 'tasks', 'followups', 'routines', 'sailings', 'expenses', 'todoRooms', 'fxRooms', 'documents', 'journal', 'chat', 'todoCandidates']);
+
+/**
+ * 백그라운드용: 저장소에서 백업에 필요한 칸만 읽어 상태 모양으로 만든다. 못 읽은 칸은 비워 두고
+ * `failed`가 있으면 그 이름을 적는다. 앱이 아직 합치지 않은 받은 함 것도 넣는다.
+ */
+export async function readStoredState(failed?: string[]): Promise<AppState> {
   const out: Record<string, unknown> = {};
   for (const [k, storageKey] of Object.entries(STORED)) {
     try {
@@ -198,6 +204,7 @@ export async function readStoredState(): Promise<AppState> {
       if (raw != null) out[k] = JSON.parse(raw);
     } catch (e) {
       logError(`backup.read:${k}`, e);
+      failed?.push(k);
     }
   }
   try {
@@ -297,8 +304,10 @@ let autoRun: Promise<void> | null = null;
 /**
  * 하루에 한 번(마닐라 날짜 기준) 자동 백업한다(드라이브 계정이 있을 때). 실패하면 이유를 남겨 백업 카드에
  * 보여 주고, 2시간 뒤에 다시 시도한다. 한 번에 하나만 돈다. 상태를 안 주면(백그라운드) 저장소에서 읽는다.
+ * `held`: 앱 저장소가 읽지 못해 보류 중인 칸. 목록 칸이 하나라도 보류·못 읽음이면 이번엔 건너뛴다
+ * (오늘 했다고 적지 않으니 다음에 다시 해 본다).
  */
-export function autoBackupIfDue(s?: AppState): Promise<void> {
+export function autoBackupIfDue(s?: AppState, held: readonly string[] = []): Promise<void> {
   if (autoRun) return autoRun;
   autoRun = (async () => {
     if (!(await google.driveReady())) return;
@@ -307,7 +316,14 @@ export function autoBackupIfDue(s?: AppState): Promise<void> {
     const retryAt = Number(await AsyncStorage.getItem(RETRY_AT_KEY).catch(() => null)) || 0;
     if (Date.now() < retryAt) return;
     try {
-      await backupToDrive(s);
+      const failed: string[] = [];
+      const state = s ?? (await readStoredState(failed));
+      const missing = [...new Set([...held, ...failed])].filter((k) => LIST_KEYS.has(k));
+      if (missing.length) {
+        logError('backup.auto', `읽지 못한 칸이 있어 자동 백업을 건너뜀: ${missing.join(', ')}`);
+        return;
+      }
+      await backupToDrive(state);
       await AsyncStorage.setItem(DAY_KEY, today);
       await AsyncStorage.removeItem(RETRY_AT_KEY).catch(() => {});
     } catch (e) {

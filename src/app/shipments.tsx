@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body } from '../components/ui';
+import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { boxLabel, Shipment, shipmentsPage } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
@@ -30,6 +31,8 @@ export default function Shipments() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  // 회사 서버 주소·토큰이 없으면 '불러오지 못했어요' 대신 다른 회사 화면처럼 연결 안내를 보여 준다.
+  const [configured, setConfigured] = useState(true);
 
   const query = useCallback(
     async (p: number) => {
@@ -41,6 +44,16 @@ export default function Shipments() {
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    await loadCompanyConfig().catch(() => {});
+    if (!companyConfigured()) {
+      setConfigured(false);
+      setRows([]);
+      setHasMore(false);
+      setTotal(null);
+      setLoading(false);
+      return;
+    }
+    setConfigured(true);
     try {
       const r = await query(1);
       setRows(r.shipments);
@@ -82,14 +95,16 @@ export default function Shipments() {
         contentContainerStyle={styles.container}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={t.accent} />}
       >
-        {!loading && (
+        {!loading && configured && (
           <Text style={{ color: t.subtext, fontSize: 13 }}>
             {filter === 'stuck' ? '7일 이상 같은 상태로 멈춘 화물' : filter === 'unpaid' ? '배송완료인데 입금 기록이 0인 화물' : '화물 목록'}
             {' · '}불러온 {rows.length}건{total !== null && serverFiltered ? ` / 전체 ${total}` : ''}
           </Text>
         )}
 
-        {loading && rows.length === 0 ? (
+        {!configured ? (
+          <Body muted>회사 서버가 아직 연결되지 않았어요. 설정 → 회사·구글에서 주소와 토큰을 넣어 주세요.</Body>
+        ) : loading && rows.length === 0 ? (
           <View style={{ paddingTop: 40 }}><ActivityIndicator color={t.accent} /></View>
         ) : error ? (
           <Body muted>{error}</Body>

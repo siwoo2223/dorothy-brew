@@ -126,7 +126,9 @@ object InboxStore {
   }
 
   /**
-   * Keeps the recent file small (last 14 days, at most 4000 lines). Entries that drop out are no longer
+   * Keeps the recent file small (last 14 days, at most 3000 lines and 3/4 of MAX_BYTES). Pruning down to
+   * that low watermark, rather than to just under MAX_BYTES, leaves room for many captures before the next
+   * prune (otherwise long messages could make every capture prune). Entries that drop out are no longer
    * deleted: they move to the permanent HISTORY file first (deduped by key), so captured chats older than
    * 14 days stay searchable and get backed up. History is written before the recent file is rewritten, so a
    * crash in between can only duplicate (caught by the key check next time), never lose.
@@ -135,7 +137,17 @@ object InboxStore {
     val cutoff = System.currentTimeMillis() - KEEP_MS
     val lines = f.readLines().filter { it.isNotBlank() }
     val recent = lines.filter { line -> runCatching { JSONObject(line).getLong("time") >= cutoff }.getOrDefault(false) }
-    val kept = recent.takeLast(4000)
+    // Newest lines first, until 3000 lines or the byte budget.
+    val budget = MAX_BYTES * 3 / 4
+    var bytes = 0L
+    var from = recent.size
+    while (from > 0 && recent.size - from < 3000) {
+      val next = bytes + recent[from - 1].toByteArray(Charsets.UTF_8).size + 1
+      if (next > budget) break
+      bytes = next
+      from--
+    }
+    val kept = recent.subList(from, recent.size)
     val keptSet = HashSet(kept)
     val dropped = lines.filter { it !in keptSet }
     if (dropped.isNotEmpty()) {

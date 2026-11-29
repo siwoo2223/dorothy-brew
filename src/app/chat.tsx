@@ -63,7 +63,7 @@ import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
 import { planData } from '../lib/inbox';
-import { watchShares } from '../lib/sharedIntake';
+import { MAX_IMAGE_B64, watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
@@ -83,13 +83,39 @@ type Img = { uri: string; base64: string; mediaType: string };
 /**
  * The real image type from the base64 bytes — the photo picker often reports the wrong mimeType
  * (e.g. "image/png" for a JPEG screenshot), which makes the Claude API reject the upload (400).
+ * Null for a format Claude can't read (HEIC, BMP …): labelled image/jpeg it would fail the turn.
  */
-function sniffMedia(b64: string): string {
+function sniffMedia(b64: string): string | null {
   if (b64.startsWith('/9j/')) return 'image/jpeg';
   if (b64.startsWith('iVBORw0KGgo')) return 'image/png';
   if (b64.startsWith('R0lGOD')) return 'image/gif';
   if (b64.startsWith('UklGR')) return 'image/webp';
-  return 'image/jpeg';
+  return null;
+}
+
+/** HEIC/HEIF(아이폰·일부 갤럭시의 기본 사진 형식)인지: 파일 맨 앞 'ftyp' 상자의 브랜드로 본다. */
+function isHeic(b64: string): boolean {
+  try {
+    const head = atob(b64.slice(0, 16));
+    return head.slice(4, 8) === 'ftyp' && /^(hei|hev|mif1|msf1)/.test(head.slice(8, 12));
+  } catch {
+    return false;
+  }
+}
+
+/** Claude가 받는 사진의 가로·세로 한도(넘으면 요청이 거절된다). */
+const MAX_IMAGE_SIDE = 8000;
+
+/**
+ * 사진 한 장을 붙여도 되는지 본다. 크기·형식이 안 맞으면 보내 봐야 그 턴 전체가 실패하므로, 붙이지 않고
+ * 사장님께 보일 한 줄 이유만 돌려준다.
+ */
+function checkImage(uri: string, base64: string, width?: number, height?: number): { img?: Img; note?: string } {
+  if (base64.length > MAX_IMAGE_B64) return { note: '사진이 너무 커요(5MB 넘음). 화면을 캡처하거나 줄여서 보내 주세요.' };
+  if ((width ?? 0) > MAX_IMAGE_SIDE || (height ?? 0) > MAX_IMAGE_SIDE) return { note: '사진 해상도가 너무 높아요(가로·세로 8000픽셀 넘음). 화면을 캡처하거나 나눠서 보내 주세요.' };
+  const mediaType = sniffMedia(base64);
+  if (!mediaType) return { note: isHeic(base64) ? 'HEIC 사진은 JPG로 바꿔서 보내 주세요' : '이 형식의 사진은 읽을 수 없어요. JPG·PNG로 바꿔서 보내 주세요.' };
+  return { img: { uri, base64, mediaType } };
 }
 
 // '+' 첨부 메뉴는 사진·카메라·파일만 고른다. 미리 써 둔 안내문은 넣지 않는다:
@@ -155,6 +181,32 @@ export default function Chat() {
   const insets = useSafeAreaInsets();
   // The phone brain streams its reply; show it as it is written.
   const [streaming, setStreaming] = useState('');
+  // 흘러오는 글자는 모아 두었다가 80ms마다 한 번에 화면에 올린다(글자마다 대화 목록 전체를 다시 그리지 않게).
+  const streamBuf = useRef('');
+  const streamTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pushToken = (token: string) => {
+    streamBuf.current += token;
+    if (streamTimer.current) return;
+    streamTimer.current = setTimeout(() => {
+      streamTimer.current = null;
+      const chunk = streamBuf.current;
+      streamBuf.current = '';
+      if (chunk) setStreaming((s) => s + chunk);
+    }, 80);
+  };
+  /** 흘러오던 글을 지운다(답이 끝났거나 멈춤): 아직 안 올린 글자와 예약된 갱신도 버린다. */
+  const resetStreaming = () => {
+    if (streamTimer.current) clearTimeout(streamTimer.current);
+    streamTimer.current = null;
+    streamBuf.current = '';
+    setStreaming('');
+  };
+  useEffect(
+    () => () => {
+      if (streamTimer.current) clearTimeout(streamTimer.current);
+    },
+    [],
+  );
   // 오래된 대화는 화면에서 접어 둔다(두뇌는 요약으로 계속 기억). 탭하면 모두 펼침.
   const [showAllHistory, setShowAllHistory] = useState(false);
   // 카톡식 답글: 지금 쓰는 메시지가 어떤 말에 대한 답장인지(없으면 null).
@@ -477,16 +529,25 @@ export default function Chat() {
     if (!params.weekly || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ weekly: undefined });
     (async () => {
-      if (busy) return;
+      if (busy || abortRef.current) return;
       setBusy(true);
+      // send()와 같은 ⏹ 처리: 멈췄거나 새 요청이 시작됐으면 늦게 온 리포트는 버리고, 새 답의 '생각 중'도 건드리지 않는다.
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const live = () => abortRef.current === controller;
       atBottom.current = true;
       try {
-        const reply = await weeklyReport(getState());
+        const reply = await weeklyReport(getState(), controller.signal);
+        if (!live()) return;
         actions.appendChat({ role: 'assistant', text: reply });
       } catch (e) {
+        if (!live()) return;
         actions.appendChat({ role: 'assistant', text: `⚠️ ${describeError(e)}` });
       } finally {
-        setBusy(false);
+        if (live()) {
+          abortRef.current = null;
+          setBusy(false);
+        }
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -503,13 +564,23 @@ export default function Chat() {
         const textOnly = model === 'local' || model === 'server';
         const hasMedia = items.images.length > 0 || items.files.length > 0;
         if (items.text) setDraft((d) => (d.trim() ? `${d}\n${items.text}` : items.text));
+        // 크기·형식이 안 맞는 사진(HEIC 등)은 붙이지 않는다: 보내면 그 턴 전체가 실패한다.
+        const imageNotes = new Set<string>();
         if (hasMedia && !textOnly) {
-          smooth();
-          if (items.images.length) setImages((prev) => [...prev, ...items.images.map((i) => ({ ...i, mediaType: sniffMedia(i.base64) }))].slice(0, 8));
+          const ok: Img[] = [];
+          for (const i of items.images) {
+            const c = checkImage(i.uri, i.base64);
+            if (c.img) ok.push(c.img);
+            else if (c.note) imageNotes.add(c.note);
+          }
+          if (ok.length || items.files.length) smooth();
+          if (ok.length) setImages((prev) => [...prev, ...ok].slice(0, 8));
           if (items.files.length) setFiles((prev) => [...prev, ...items.files].slice(0, 5));
         }
         const notes = [
           hasMedia && textOnly ? '사진·파일은 설정에서 두뇌를 Claude로 바꾸면 읽을 수 있어요.' : '',
+          ...imageNotes,
+          items.tooBig.length ? `너무 커서 못 붙인 사진: ${items.tooBig.join(', ')} (5MB 넘음 — 화면을 캡처하거나 줄여서 보내 주세요)` : '',
           items.failed.length ? `받지 못한 파일: ${items.failed.join(', ')} (너무 크거나 열 수 없어요)` : '',
         ].filter(Boolean);
         if (notes.length) Alert.alert('공유받은 것', notes.join('\n'));
@@ -569,11 +640,18 @@ export default function Chat() {
         ? await ImagePicker.launchCameraAsync({ base64: true, quality: 0.5 })
         : await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.5, mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: 8 });
       if (res.canceled || !res.assets?.length) return;
-      const picked: Img[] = res.assets
-        .filter((a) => a.base64)
-        .map((a) => ({ uri: a.uri, base64: a.base64!, mediaType: sniffMedia(a.base64!) }));
+      // 크기·형식이 안 맞는 사진은 붙이지 않고 이유만 알린다(보내면 그 턴 전체가 실패한다).
+      const picked: Img[] = [];
+      const notes = new Set<string>();
+      for (const a of res.assets) {
+        if (!a.base64) continue;
+        const c = checkImage(a.uri, a.base64, a.width, a.height);
+        if (c.img) picked.push(c.img);
+        else if (c.note) notes.add(c.note);
+      }
+      if (notes.size) Alert.alert('붙이지 못한 사진이 있어요', [...notes].join('\n'));
       if (picked.length === 0) {
-        Alert.alert('사진을 읽지 못했어요', '다시 시도해 주세요.');
+        if (!notes.size) Alert.alert('사진을 읽지 못했어요', '다시 시도해 주세요.');
         return;
       }
       smooth();
@@ -685,10 +763,12 @@ export default function Chat() {
         extra,
         images: imgs.length ? imgs.map((i) => ({ base64: i.base64, mediaType: i.mediaType })) : undefined,
         documents: docs.length ? docs : undefined,
+        // 이번에 새로 붙인 것만 고급 두뇌로 올린다(앞서 올린 파일을 다시 붙이는 후속 말마다 Opus가 되지 않게).
+        freshAttachments: imgs.length > 0 || atts.length > 0,
         onToken: (token) => {
           if (!live()) return;
           setStatus('');
-          setStreaming((s) => s + token);
+          pushToken(token);
         },
         onStatus: (line) => {
           if (live()) setStatus(line);
@@ -707,7 +787,7 @@ export default function Chat() {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return; // 사장이 ⏹ 로 멈춤 — 결과는 버린다
-      setStreaming('');
+      resetStreaming();
       actions.appendChat({ role: 'assistant', text: reply, model: usedModel });
       if (voiceReply) speak(reply, afterReply);
     } catch (e) {
@@ -720,7 +800,7 @@ export default function Chat() {
       if (inflight.current?.controller === controller) inflight.current = null;
       if (live()) {
         abortRef.current = null;
-        setStreaming('');
+        resetStreaming();
         setStatus('');
         setBusy(false);
       }
@@ -794,7 +874,7 @@ export default function Chat() {
     abortRef.current?.abort();
     abortRef.current = null;
     stopSpeaking();
-    setStreaming('');
+    resetStreaming();
     setStatus('');
     setBusy(false);
     if (!job) return;

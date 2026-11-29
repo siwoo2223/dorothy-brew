@@ -1,6 +1,7 @@
 import { dismissNotificationAsync, useLastNotificationResponse, DEFAULT_ACTION_IDENTIFIER } from 'expo-notifications';
 import { router, useRootNavigationState, type Href } from 'expo-router';
 import { useEffect, useRef } from 'react';
+import { Platform } from 'react-native';
 
 import { TASK_ACTION_DONE, TASK_ACTION_SNOOZE } from '../lib/notifications';
 import { useStore } from '../lib/store';
@@ -8,8 +9,13 @@ import { useStore } from '../lib/store';
 /**
  * Opens the screen a tapped notification points to (its data.url), e.g. the nightly plan, and runs the
  * buttons on a task reminder: 완료 marks the task done, 1시간 뒤 moves it (and its reminder) an hour on.
+ * Not on web (dev preview only): expo-notifications has no notification responses there.
  */
 export function NotificationRouter() {
+  return Platform.OS === 'web' ? null : <NotificationResponses />;
+}
+
+function NotificationResponses() {
   const response = useLastNotificationResponse();
   const navReady = !!useRootNavigationState()?.key;
   const { loaded, actions } = useStore();

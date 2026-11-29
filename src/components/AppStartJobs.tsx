@@ -85,7 +85,7 @@ async function step(name: string, fn: () => Promise<unknown>) {
 }
 
 export function AppStartJobs() {
-  const { loaded, getState, actions } = useStore();
+  const { loaded, getState, heldKeys, actions } = useStore();
   const running = useRef(false);
 
   useEffect(() => {
@@ -120,7 +120,8 @@ export function AppStartJobs() {
           else await AsyncStorage.removeItem(UPDATE_KEY);
         });
         await step('recordings', () => recordingsIfDue());
-        await step('backup', () => backupIfDue(getState()));
+        // 읽지 못해 보류 중인 칸이 있으면 백업은 건너뛴다(빈 목록을 올려 복구 때 그게 뽑히지 않게).
+        await step('backup', () => backupIfDue(getState(), heldKeys()));
         await step('calls', () => syncCalls());
         // 선사 선편을 하루 한 번 출항 스케줄에 반영(자동 수집 배는 알림을 걸지 않으니 조용히). 실패하면 다음에 다시.
         await step('carrier', async () => {

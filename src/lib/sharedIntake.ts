@@ -15,24 +15,32 @@ export type SharedItems = {
   images: { uri: string; base64: string }[];
   /** PDFs and Excel/Word/text files, read like the 📎 picker reads them. */
   files: Attached[];
-  /** Names of files that could not be taken (too big, unreadable). */
+  /** Names of files that could not be taken (unreadable, or a file too big to open). */
   failed: string[];
+  /** Names of photos over Claude's size limit (they would fail the turn, so they are left out). */
+  tooBig: string[];
 };
 
-// Claude takes images up to about 5MB; base64 makes them a third bigger.
-const MAX_IMAGE_B64 = Math.floor(5 * 1024 * 1024 * 1.33);
+/**
+ * Claude's 5MB image limit is on the base64 text itself, so a bigger photo fails the whole turn (400).
+ * A little is kept back for safety. Shared photos are already shrunk on the phone (ShareIntake.kt
+ * re-encodes ones over 2000px or 3MB, and HEIC, as JPEG), so this only catches a photo that could not be
+ * shrunk. The chat's own photo picker uses the same cap.
+ */
+export const MAX_IMAGE_B64 = 5 * 1024 * 1024 - 64 * 1024;
 
 /** Takes the waiting share, if any, and reads its files. Null when nothing was shared. */
 export async function takeShared(): Promise<SharedItems | null> {
   const p = await takeSharedPayload();
   if (!p) return null;
-  const out: SharedItems = { text: (p.text ?? '').trim(), images: [], files: [], failed: [...p.skipped] };
+  const out: SharedItems = { text: (p.text ?? '').trim(), images: [], files: [], failed: [...p.skipped], tooBig: [] };
   for (const f of p.files) {
     const name = f.name || '파일';
     try {
       if ((f.mimeType ?? '').startsWith('image/')) {
         const base64 = await FS.readAsStringAsync(f.uri, { encoding: FS.EncodingType.Base64 });
-        if (!base64 || base64.length > MAX_IMAGE_B64) out.failed.push(name);
+        if (!base64) out.failed.push(name);
+        else if (base64.length > MAX_IMAGE_B64) out.tooBig.push(name);
         else out.images.push({ uri: f.uri, base64 });
       } else {
         out.files.push(await readAttachment(f.uri, name, f.mimeType || undefined));
@@ -41,7 +49,7 @@ export async function takeShared(): Promise<SharedItems | null> {
       out.failed.push(name);
     }
   }
-  if (!out.text && !out.images.length && !out.files.length && !out.failed.length) return null;
+  if (!out.text && !out.images.length && !out.files.length && !out.failed.length && !out.tooBig.length) return null;
   return out;
 }
 

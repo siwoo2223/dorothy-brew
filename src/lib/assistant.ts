@@ -2025,8 +2025,14 @@ async function runRound(
       return await stream.finalMessage();
     } catch (e) {
       if (opts.signal?.aborted || sentText) throw e; // stopped, or part of the reply is already on screen
-      if (e instanceof Anthropic.APIError && e.status !== undefined) throw e; // a real API error: a retry fails the same way
-      if (!(e instanceof Anthropic.APIConnectionError)) streamingUnsupported = true;
+      // A dropped connection: one plain request below, and streaming stays on for later turns.
+      if (!(e instanceof Anthropic.APIConnectionError)) {
+        // Any other API error, including one sent mid-stream (an SSE error event has no HTTP status,
+        // e.g. overloaded_error): the caller decides (Opus busy → answer on Haiku). Streaming works.
+        if (e instanceof Anthropic.APIError) throw e;
+        // Only a phone whose fetch can't stream (TypeError, no response body) gives up on streaming.
+        streamingUnsupported = true;
+      }
     }
   }
   const res = await client.beta.messages.create(body, { signal: opts.signal });
@@ -2043,6 +2049,13 @@ export type ChatOptions = {
   images?: { base64: string; mediaType: string }[];
   /** PDF file(s) the user attached this turn — Claude reads them as document blocks. */
   documents?: { name: string; base64: string }[];
+  /**
+   * Whether the owner attached something new to THIS message (the chat screen says so). Files carried
+   * over from earlier messages ride along in `documents`/the text but don't escalate the model on every
+   * follow-up; a short follow-up still stays on Opus when Opus gave the last reply. Unset: anything
+   * attached counts.
+   */
+  freshAttachments?: boolean;
   /** Lets the UI cancel a reply in progress (the ⏹ stop button), like Claude's stop. */
   signal?: AbortSignal;
   /** Progress line while tools run ("회사 서버 조회 중…"); '' clears it. */
@@ -2072,7 +2085,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     return offlineChat(userText, state, opts);
   }
   const client = createClient(state);
-  const hasAttachments = !!opts.images?.length || !!opts.documents?.length || (userText ?? '').includes('<첨부파일 ');
+  const hasAttachments = opts.freshAttachments ?? (!!opts.images?.length || !!opts.documents?.length || (userText ?? '').includes('<첨부파일 '));
   // Company/data/research turns (and attachments) run on Opus so Dorothy aggregates and reasons like a full Claude.
   let model = pickModel(userText, state, hasAttachments);
   // Opus thinks hard where it pays (data, research, attachments, follow-ups to that work); plain chat stays quick.
@@ -2328,6 +2341,9 @@ export async function updateChatSummary(state: AppState, actions: StoreActions):
   if (foldUpto - start < SUMMARY_BATCH) return; // 아직 접을 만큼 쌓이지 않음
   const slice = chat.slice(start, foldUpto);
   if (!slice.length) return;
+  // 요약이 덮는 마지막 턴. 요약을 쓰는 사이 대화가 잘리거나(보관함으로) 지워질 수 있어, 저장할 때 이 턴의
+  // 지금 위치로 범위를 다시 잡는다(번호를 그대로 쓰면 안 접힌 턴을 건너뛰게 된다).
+  const lastId = slice[slice.length - 1].id;
   const convo = slice.map((t) => `${t.role === 'user' ? '사장' : '도로시'}: ${clean(t.text ?? '').slice(0, 500)}`).join('\n');
   const client = createClient(state);
   const system: Anthropic.Beta.BetaTextBlockParam[] = [
@@ -2350,7 +2366,7 @@ export async function updateChatSummary(state: AppState, actions: StoreActions):
     });
     if (response.stop_reason === 'refusal') return;
     const text = textOf(response.content);
-    if (text) actions.setChatSummary(text, foldUpto);
+    if (text) actions.setChatSummary(text, lastId);
   } catch {
     // best-effort: 실패하면 기존 요약을 그대로 둔다
   }
@@ -2718,7 +2734,7 @@ async function companyMoneyBlock(maxCustomers: number): Promise<string> {
  * since the last report (a local snapshot). Falls back to a personal weekly review without a key or
  * on the phone brain.
  */
-export async function weeklyReport(state: AppState): Promise<string> {
+export async function weeklyReport(state: AppState, signal?: AbortSignal): Promise<string> {
   if (isOffline(state) || !state.apiKey) {
     return offlineComplete(
       state,
@@ -2777,13 +2793,16 @@ export async function weeklyReport(state: AppState): Promise<string> {
     { type: 'text', text: PERSONA, cache_control: { type: 'ephemeral' } },
     { type: 'text', text: buildContext(state) },
   ];
-  const response = await client.beta.messages.create({
-    ...modelParams(state.model),
-    max_tokens: 8000,
-    output_config: { effort: 'low' },
-    system,
-    messages,
-  });
+  const response = await client.beta.messages.create(
+    {
+      ...modelParams(state.model),
+      max_tokens: 8000,
+      output_config: { effort: 'low' },
+      system,
+      messages,
+    },
+    { signal },
+  );
   if (response.stop_reason === 'refusal') return '주간 리포트를 만들지 못했어요.';
   return textOf(response.content) || '주간 리포트가 비어 있어요. 다시 시도해 주세요.';
 }

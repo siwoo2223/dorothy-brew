@@ -109,14 +109,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          # Release notes = the commit titles since the previous release. The app shows them in the
+          # Release notes = the commit titles since the previous release, newest first (the compare API
+          # lists them oldest first, so it is reversed before keeping 30). The app shows them in the
           # update card and once as '새로 생긴 기능' after updating. Any failure here just leaves the
           # changes list out; the release itself is always published.
           NOTES="$RUNNER_TEMP/notes.md"
           PREV="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
           CHANGES=""
           if [ -n "$PREV" ]; then
-            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
+            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits | reverse | .[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
           fi
           {
             if [ -n "$CHANGES" ]; then

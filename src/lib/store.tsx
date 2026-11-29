@@ -1168,10 +1168,17 @@ function useStoreValue() {
         // 너무 길어지면 오래된 대화는 보관함 파일로(앱 저장 칸이 커져 못 읽게 되는 것 방지).
         jobs.current.trimChat();
       },
-      /** Stores the rolling conversation summary and how many leading turns it already covers. */
-      setChatSummary: (summary: string, upto: number) => {
+      /**
+       * Stores the rolling conversation summary, which covers the turns up to and including `lastId`.
+       * The summary is written while the chat may be trimmed (or cleared), so how many leading turns it
+       * covers is worked out from where that turn is now. If it is gone (대화를 지움), the summary is stale
+       * and is dropped.
+       */
+      setChatSummary: (summary: string, lastId: string) => {
+        const at = ref.current.chat.findIndex((t) => t.id === lastId);
+        if (at < 0) return;
         update('chatSummary', summary);
-        update('chatSummaryUpto', upto);
+        update('chatSummaryUpto', at + 1);
       },
       clearChat: () => {
         update('chat', []);
@@ -1186,7 +1193,14 @@ function useStoreValue() {
     return a;
   }, [update]);
 
-  return { state, loaded, actions, getState: () => ref.current };
+  return {
+    state,
+    loaded,
+    actions,
+    getState: () => ref.current,
+    /** 읽지 못해 저장을 보류 중인 칸들(메모리엔 빈 기본값뿐이라, 이대로 백업하면 빈 목록이 올라간다). */
+    heldKeys: (): StateKey[] => [...held.current],
+  };
 }
 
 export type Store = ReturnType<typeof useStoreValue>;
