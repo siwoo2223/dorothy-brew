@@ -84,7 +84,7 @@ export function BNavigator() {
         <Tabs.Screen name="schedule" options={{ title: '출항 스케줄' }} />
         <Tabs.Screen name="expenses" options={{ title: '내 지출 기록' }} />
         <Tabs.Screen name="documents" options={{ title: '내 견적·인보이스' }} />
-        <Tabs.Screen name="feedback" options={{ title: '건의 · 버그 신고' }} />
+        <Tabs.Screen name="feedback" options={{ title: '개발 요청 · 건의' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
         <Tabs.Screen name="c-cargo" options={{ title: '화물' }} />

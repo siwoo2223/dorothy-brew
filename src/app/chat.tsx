@@ -64,7 +64,7 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
   );
 }
 import { chat, describeError, describeToolRun, executePendingAction, PLAN_REQUEST, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
-import { SendConfirmCard } from '../components/SendConfirmCard';
+import { pendingLabel, SendConfirmCard } from '../components/SendConfirmCard';
 import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
@@ -852,6 +852,8 @@ export default function Chat() {
    * 받을 것으로 넣는다. 넣었으면 확인 줄에 붙일 한 마디를 돌려준다.
    */
   const afterSent = (a: PendingAction): string => {
+    // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
+    if (a.kind === 'devRequest') return '';
     recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
     const aw = awaitingFromSend(a, getState().sailings, Date.now());
     // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
@@ -885,7 +887,7 @@ export default function Chat() {
   const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
     tap();
     actions.setChatDraftStatus(turnId, d.id, 'cancelled');
-    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : d.who || a.room})` });
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'kakao' ? d.who || a.room : pendingLabel(a)})` });
   };
   /** 바로 답장이 안 돼 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
   const sharedPrepared = (turnId: string, d: ChatDraft) => () => {
@@ -910,7 +912,7 @@ export default function Chat() {
   const cancelSend = (a: PendingAction) => {
     tap();
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : `카톡 · ${a.room}`})` });
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${pendingLabel(a)})` });
   };
   /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
   const undo = async (u: Undoable) => {

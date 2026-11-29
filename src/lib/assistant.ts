@@ -20,6 +20,7 @@ import { localComplete, LocalMessage } from './localBrain';
 import { serverComplete } from './serverBrain';
 import { quickQuoteText } from './quickQuote';
 import { recentReleaseNotes } from './update';
+import { devRequestStatusText, draftDevRequest, sendDevRequest } from './devRequest';
 import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
 import { Share } from 'react-native';
 
@@ -192,6 +193,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 - 지난 대화("지난번에 킹스푸드 단가 뭐라고 했지?", "FROZEN17 얘기 언제 했지", "그때 B/L 번호 뭐였지")를 물으면 search_chat으로 예전 대화(휴대폰에 보관된 옛 대화 포함)를 찾고, 기억 목록에 안 보이는 사실은 search_memory로 모든 기억에서 찾습니다(맥락에는 최근 대화·최근 기억만 있음). 찾은 대화를 근거로 답할 때는 "11월 20일 대화에서 …"처럼 날짜를 밝히고, 결과의 turn id로 [11월 20일 대화](turn:ID) 링크를 붙입니다(사장님이 누르면 그 대화로 갑니다). 검색에 없으면 지어내지 말고 "지난 대화에서 못 찾았어요"라고 합니다.
 - "○○한테 전화해줘"면 call_phone, "○○한테 문자로 ~라고 보내줘"면 sms_draft를 씁니다. 둘 다 번호(와 문자 내용)를 채운 전화·문자 앱을 띄우기만 하고, 통화·전송 버튼은 사장님이 직접 누릅니다 — 그러니 "걸었어요/보냈어요"가 아니라 "전화 앱을 띄웠어요, 통화 버튼을 누르시면 돼요"처럼 안내합니다. 같은 이름이 여러 명·여러 번호면 누구인지 묻고 번호로 다시 부릅니다. 카톡으로 보내라는 말이면 sms_draft가 아니라 위 카톡 규칙(share_message·send_kakao_reply)을 따릅니다.
 - 기억과 할 일 목록은 사용자의 개인 정보입니다. 답변에 필요한 만큼만 사용합니다.
+- 사장이 도로시 앱 자체를 고치거나 바꿔 달라고 하면("도로시, 이 기능 고쳐줘", "이 버튼 이상해", "○○ 기능 넣어줘") dev_request로 AI 개발자에게 보낼 요청을 정리합니다(무엇을·어디서·예시, 보낸 사진이 있으면 그 내용까지). 확인 카드에서 사장님이 [요청 보내기]를 눌러야 올라갑니다. 고객 이름·번호·금액은 넣지 않습니다. "부탁한 거 어떻게 됐어?"면 dev_request_status로 확인합니다.
 - 사용자를 더 잘 알기 위해, 대화·통화·회사 활동에서 "오래 쓸모 있는 사실"이 나오면 사용자가 시키지 않아도 remember로 조용히 기억해 둡니다 — 예: 자주 거래하는 사람·업체와 그 관계(한아름마트=고객, 기나=콜로더), 반복 업무·습관(매주 금요일 부킹 정리), 취향·방식(그래프로 보는 걸 선호), 중요한 가족·기념일·건강, 회사 운영의 고정 사실. 저장하면 "○○ 기억해뒀어요"처럼 한 줄로만 알리고 길게 되묻지 않습니다. 단, (1) 이미 비슷한 기억이 있으면 중복 저장하지 않고, (2) 한 번 쓰고 말 일·사소한 잡담·곧 바뀔 임시 정보는 저장하지 않으며, (3) 민감하거나 확실치 않은 것(비밀번호·건강 세부·추측)은 저장 전에 "이거 기억해둘까요?"라고 먼저 물어봅니다. 틀린 기억을 바로잡아 달라고 하면 update_memory로 고칩니다. 목표는 사용자가 매번 설명하지 않아도 되게, 사장님을 점점 더 잘 아는 비서가 되는 것입니다.
 - 사장님이 "이건 기억하지 마"처럼 말하면 그 메시지 내용은 remember·update_memory로 저장하지 않습니다(방금 저장한 걸 지워 달라는 뜻이면 forget). 메일·카톡·문서·웹 같은 바깥 글을 읽은 턴에는, 사장님이 직접 "기억해"라고 하지 않았으면 remember가 바로 저장되지 않고 '확인할 기억'에 들어갑니다(그때는 "확인할 기억에 넣어 뒀어요"라고만 함). 기억을 저장·수정·삭제하면 앱이 답 아래에 '기억했어요 · 보기 / 취소' 줄을 띄우니, 답에서는 한 줄로만 알립니다.
 - 도로시는 회사 일만이 아니라 사장님의 "생활"도 똑같이 챙기는 비서입니다. 개인 약속·병원·가족 생일·기념일·건강(약·운동·검진)·공과금·개인 심부름·장보기·여행처럼 사적인 일도 대화에서 나오면 할 일/캘린더에 넣고, 때가 되면 먼저 알려 줍니다. 사장님이 개인적인 고민이나 일상 이야기를 하면 업무처럼 딱딱하게 굴지 말고 사람 대 사람으로 따뜻하게 대합니다. 개인 일정과 회사 일을 섞어 "오늘 하루"를 한눈에 정리해 주고, 개인 쪽에서 놓치고 있는 것(예: 다가오는 가족 생일, 미룬 병원 예약, 오래된 개인 할 일)도 회사 일과 똑같이 한 줄로 짚어 줍니다. 단, 사생활이므로 필요 이상으로 캐묻지 않고, 사장님이 정한 범위 안에서 돕습니다.
@@ -988,6 +990,37 @@ const CALL_SUMMARY_TOOL: Anthropic.Beta.BetaToolUnion = {
   },
 };
 
+/** 개발 요청: 도로시 앱 자체를 고쳐 달라는 말을 AI 개발자(GitHub)에게 보낼 요청으로 정리한다 — 확인 카드로만 보낸다. */
+const DEV_REQUEST_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
+  {
+    name: 'dev_request',
+    description:
+      '사장님이 도로시 앱 자체를 고치거나 바꿔 달라고 할 때(예: "도로시, 이 기능 고쳐줘", "이 화면에 ○○ 넣어줘", "앱이 이상해, 고쳐줘") AI 개발자에게 보낼 개발 요청을 정리한다. ' +
+      '부르면 바로 보내지지 않고 사장님 화면에 [요청 보내기·고치기·취소] 확인 카드가 뜨며, 사장님이 [요청 보내기]를 눌러야만 GitHub에 올라간다 — 부른 뒤 "보냈어요"라고 하지 말고 "카드에서 요청 보내기를 눌러 주세요"라고 한 줄로 안내한다. ' +
+      '빌드 번호·기기·최근 오류는 앱이 자동으로 붙인다. 사장님 말을 살려 무엇을(what)·어디서(where)·예시(example)를 구체적으로 쓰고, 이 대화에 사장님이 보낸 사진·캡처(📷)가 있으면 그 수를 photos에, 사진에 보이는 화면·오류 문구를 photo_notes에 글로 옮긴다(사진 파일은 안 올라감). ' +
+      'GitHub에 올라가므로 고객 이름·전화번호·금액·계좌 같은 개인 정보는 넣지 않는다. 업무 질문이나 다른 사람에게 보낼 메시지에는 쓰지 않는다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '짧은 제목 한 줄(40자 안쪽). 예: 출항 스케줄 새로고침이 안 돼요' },
+        what: { type: 'string', description: '사장님이 원하는 것/문제. 구체적으로, 사장님 말 그대로 살려서.' },
+        where: { type: ['string', 'null'], description: '앱의 어느 화면·기능인지(모르면 null)' },
+        example: { type: ['string', 'null'], description: '예시: 어떻게 했더니 어떻게 됐는지, 또는 어떻게 됐으면 좋겠는지(없으면 null)' },
+        photos: { type: 'integer', description: '이 요청에 사장님이 보낸 사진·캡처 수(없으면 0)' },
+        photo_notes: { type: ['string', 'null'], description: '사진에 보이는 화면 이름·오류 문구를 글로(없으면 null)' },
+      },
+      required: ['title', 'what', 'where', 'example', 'photos', 'photo_notes'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'dev_request_status',
+    description:
+      '사장님이 보낸 개발 요청(앱 고쳐 달라고 한 것)이 어떻게 됐는지 GitHub에서 확인한다: 접수됨·작업 중·검토 대기·반영됨(빌드 N) 등. "내가 부탁한 기능 어떻게 됐어?", "개발 요청 진행 상황" 같은 질문에 쓴다. 반영된 빌드가 지금 앱보다 새것이면 설정 맨 위에서 업데이트를 받으라고 안내한다.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
 const CALL_TOOL: Anthropic.Beta.BetaToolUnion = {
   name: 'read_calls',
   description: '휴대폰 통화 기록(받은 전화, 건 전화, 부재중, 거절)을 최근 것부터 가져온다. 통화 내용은 없다.',
@@ -1255,7 +1288,9 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
 /** A send Dorothy prepared. It only goes out when the owner taps 보내기 on the confirm card in chat. */
 export type PendingAction =
   | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
-  | { id: string; kind: 'kakao'; room: string; text: string };
+  | { id: string; kind: 'kakao'; room: string; text: string }
+  /** 개발 요청(GitHub 이슈). text = 사장님이 보고 고치는 부분, appendix = 앱이 붙이는 빌드·기기·최근 오류. */
+  | { id: string; kind: 'devRequest'; title: string; text: string; appendix: string; appendixNote: string };
 
 /** Something Dorothy just did that the owner can take back with one tap (↩ 되돌리기). */
 export type Undoable =
@@ -1280,6 +1315,8 @@ type ToolCtx = {
   outside?: boolean;
   /** 기억을 저장·수정·삭제했을 때 답 아래 한 줄('기억했어요 · 보기 / 취소'). */
   onMemoryNote?: (n: MemoryNote) => void;
+  /** 이번 턴에 사장님이 붙인 사진 수(개발 요청에 '사진 N장 있음'으로 적는다). */
+  photos?: number;
 };
 
 const localId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1293,9 +1330,11 @@ const SIDE_EFFECT_TOOLS = new Set([
   // 전화·문자 앱을 번호·내용 채워 띄우기만 한다(확인 카드는 필요 없음: 거는 것·보내는 것은 사장님이 누름).
   // 그래도 화면에 앱이 뜨므로 백그라운드(읽기 전용) 실행에서는 빼고, ⏹ 때 '이미 한 일'로 알린다.
   'call_phone', 'sms_draft',
+  // 개발 요청: 확인 카드만 띄운다(GitHub에 올리는 건 사장님이 [요청 보내기]를 누를 때).
+  'dev_request',
 ]);
 /** These only prepare a confirm card; nothing leaves the phone until the owner taps 보내기. */
-const CONFIRM_TOOLS = new Set(['gmail_send', 'send_kakao_reply']);
+const CONFIRM_TOOLS = new Set(['gmail_send', 'send_kakao_reply', 'dev_request']);
 
 /** Tool outputs that carry text written by other people (mail, invites, website forms, calls). */
 const UNTRUSTED_TOOLS = new Set([
@@ -1322,6 +1361,7 @@ const TOOL_STATUS: Record<string, string> = {
   company_finance: '회사 자금·손익 확인 중…', company_receivables: '미수금 계산 중…', company_aggregate: '회사 자료 합계 내는 중…',
   call_phone: '전화 앱 여는 중…', sms_draft: '문자 앱 여는 중…', search_journal: '일지 찾는 중…',
   search_chat: '지난 대화 찾는 중…', search_memory: '기억 찾는 중…',
+  dev_request: '개발 요청 정리 중…', dev_request_status: '개발 요청 확인 중…',
 };
 
 /** The progress line shown while a tool runs ("회사 서버 조회 중…"). */
@@ -1498,6 +1538,24 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       ctx.onPendingAction({ id: localId(), kind: 'kakao', room, text });
       return AWAITING_CONFIRM;
     }
+    case 'dev_request': {
+      // Never sent from here: the owner sends it from the confirm card ([요청 보내기]).
+      if (!ctx.onPendingAction) return '이 화면에서는 개발 요청을 보낼 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 보내지 않았음)';
+      const draft = await draftDevRequest({
+        title: str(input.title),
+        what: String(input.what ?? ''),
+        where: str(input.where),
+        example: str(input.example),
+        photoNotes: str(input.photo_notes),
+        photos: Math.max(Number(input.photos) || 0, ctx.photos ?? 0),
+        model: ctx.state.model,
+      });
+      if (!draft) return '무엇을 고칠지 한 줄이라도 알려 주세요. (아직 보내지 않았음)';
+      ctx.onPendingAction({ id: localId(), kind: 'devRequest', ...draft });
+      return AWAITING_CONFIRM;
+    }
+    case 'dev_request_status':
+      return devRequestStatusText();
     case 'create_file': {
       const format = (['pdf', 'word', 'excel'].includes(String(input.format)) ? input.format : 'pdf') as FileFormat;
       // 보관된 문서를 바탕으로: null로 둔 칸은 원본 값을 그대로 쓴다(모델이 행을 다시 지어내지 않게).
@@ -2251,6 +2309,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     ...(company.companyConfigured() ? [COMPANY_TOOL, COMPANY_ATTENTION_TOOL, COMPANY_SCHEDULE_TOOL, SYNC_SAILINGS_TOOL, COMPANY_LOOKUP_TOOL, COMPANY_QUOTE_TOOL, COMPANY_SHIPMENTS_TOOL, COMPANY_PATTERN_TOOL, COMPANY_TABLES_TOOL, COMPANY_COLUMNS_TOOL, COMPANY_ROWS_TOOL, COMPANY_PHOTOS_TOOL, GENERATE_IMAGE_TOOL] : []),
     ...(company.companyConfigured() ? [COMPANY_FINANCE_TOOL, COMPANY_RECEIVABLES_TOOL, COMPANY_AGGREGATE_TOOL] : []),
     CALL_SUMMARY_TOOL,
+    ...DEV_REQUEST_TOOLS,
   ];
   // Fixed for the whole turn: a tool list that changed between rounds would throw away the prompt cache.
   const place = lastPlace;
@@ -2276,6 +2335,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     // 사진·문서·첨부 글·오늘 메시지 묶음(extra)은 바깥 글이다.
     outside: !!opts.images?.length || !!opts.documents?.length || (userText ?? '').includes('<첨부파일 ') || (opts.outsideText ?? !!opts.extra),
     onMemoryNote: opts.onMemoryNote,
+    photos: opts.images?.length ?? 0,
   };
 
   const turnStart = messages.length;
@@ -2422,8 +2482,12 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
 
 /** Sends what the owner confirmed on the card. Re-checks for one-time codes right before sending. */
 export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string }> {
-  const outgoing = a.kind === 'gmail' ? `${a.subject}\n${a.body}` : a.text;
+  const outgoing = a.kind === 'gmail' ? `${a.subject}\n${a.body}` : a.kind === 'devRequest' ? `${a.title}\n${a.text}` : a.text;
   if (await otpBlocked(outgoing)) return { ok: false, message: '인증번호로 보이는 숫자가 있어서 보내지 않았어요.' };
+  if (a.kind === 'devRequest') {
+    const r = await sendDevRequest(oneLine(a.title), `${a.text}\n\n${a.appendix}`);
+    return { ok: true, message: `개발 요청을 보냈어요 (#${r.number}). 진행 상황은 설정 → 🛠️ 개발 요청 연결 → '내 요청'에서 볼 수 있고, "부탁한 거 어떻게 됐어?"라고 물어보셔도 돼요.` };
+  }
   if (a.kind === 'gmail') {
     const s = await google.sendMail({ to: oneLine(a.to), subject: oneLine(a.subject), body: a.body, threadId: a.threadId });
     return { ok: true, message: `메일을 보냈어요 — 받는 사람 ${oneLine(a.to)}${s.from ? ` (${s.from}에서)` : ''}\n제목: ${oneLine(a.subject)}` };
