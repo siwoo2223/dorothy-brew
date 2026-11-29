@@ -82,10 +82,22 @@ async function step(name: string, fn: () => Promise<void>): Promise<void> {
  */
 export async function runBackgroundJobs(): Promise<void> {
   await AsyncStorage.setItem(BG_LAST_RUN_KEY, new Date().toISOString()).catch(() => {});
+  await step('brief', backgroundMorningBrief);
   await step('proactive', runProactiveCheck);
   await step('update', backgroundUpdateCheck);
   await step('backup', backgroundDriveBackup);
   await step('recordings', backgroundRecordings);
+}
+
+/**
+ * 아침 브리핑: 알림 한 시간 전부터 알림 직전 사이에 오늘 브리핑을 미리 만들어 두고(읽기 전용, 하루 한 번), 오늘 알림 글을
+ * 실제 항목 2~3개로 바꾼다. 브리핑 알림 2주치 예약도 여기서 유지한다(그 시간대가 아니면 예약만 확인하고 끝).
+ */
+async function backgroundMorningBrief(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const brief: typeof import('./morningBrief') = require('./morningBrief');
+  await brief.prebuildIfDue();
+  await brief.keepBriefingArmed();
 }
 
 /** 하루 한 번, 새 버전이 있으면 알림으로 알려 준다(같은 빌드는 한 번만). */

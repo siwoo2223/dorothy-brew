@@ -4,9 +4,10 @@ import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, ScrollVie
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Body, Button, Card, Title } from '../components/ui';
+import { BriefCard } from '../components/BriefCard';
 import { FeedMenuButton } from '../components/FeedMenu';
 import { UpdateChip } from '../components/AppStartJobs';
-import { briefing, describeError } from '../lib/assistant';
+import { describeError } from '../lib/assistant';
 import { CallRecord, isMissed, syncCalls, todaysCalls } from '../lib/calls';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { openDialer, openSmsDraft } from '../lib/contacts';
@@ -30,6 +31,7 @@ import { companyFinance, companyReceivables, money, type Finance, type Receivabl
 import { callLogGranted } from '../lib/inbox';
 import { LAYOUT } from '../lib/layout';
 import { manilaDayKey } from '../lib/manilaTime';
+import { buildAndCache, todaysBrief } from '../lib/morningBrief';
 import { useStore } from '../lib/store';
 import { Theme, useTheme } from '../lib/theme';
 import type { Followup, Task } from '../lib/types';
@@ -75,7 +77,10 @@ export default function Today() {
   const [cal, setCal] = useState<Cal>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [brief, setBrief] = useState('');
+  const [briefAt, setBriefAt] = useState('');
   const [briefLoading, setBriefLoading] = useState(false);
+  // 오늘 아침(알림 전)에 미리 만들어 둔 브리핑이 있으면 그 시각 — 아래 링크가 '바로 보기'가 된다.
+  const [cachedAt, setCachedAt] = useState('');
   const companyAt = useRef(0);
   const calAt = useRef(0);
   const spoke = useRef(false);
@@ -90,6 +95,9 @@ export default function Today() {
   /** 이 폰 안의 것: 할 일 후보, 오늘 통화, 밤사이 한 줄(권한이 켜진 것만). */
   const loadLocal = useCallback(async () => {
     actions.reloadTodoCandidates().catch(() => {});
+    todaysBrief()
+      .then((c) => alive.current && setCachedAt(c?.builtAt ?? ''))
+      .catch(() => {});
     const granted = await callLogGranted().catch(() => false);
     if (alive.current) setCallsOn(granted);
     if (granted) {
@@ -162,24 +170,44 @@ export default function Today() {
     briefRunning.current = true;
     setBriefLoading(true);
     try {
-      const text = await briefing(getState());
-      if (alive.current) setBrief(text);
+      const { text, cache } = await buildAndCache(getState());
+      if (alive.current) {
+        setBrief(text);
+        setBriefAt(cache?.builtAt ?? '');
+        if (cache) setCachedAt(cache.builtAt);
+      }
     } catch (e) {
-      if (alive.current) setBrief(describeError(e));
+      if (alive.current) {
+        setBrief(describeError(e));
+        setBriefAt('');
+      }
     } finally {
       briefRunning.current = false;
       if (alive.current) setBriefLoading(false);
     }
   }, [getState]);
 
-  // 아침 정리 알림(/today?brief=1)으로 열렸으면 도로시 정리를 바로 만든다(그 알림을 누른 것으로 충분).
-  // 파라미터는 지워 둔다: 다음 날 알림을 또 누르면 다시 만든다.
+  /** 오늘 미리 만들어 둔 브리핑이 있으면 바로 보여 주고, 없으면 지금 만든다. */
+  const openBrief = useCallback(async () => {
+    const c = await todaysBrief().catch(() => null);
+    if (c) {
+      if (alive.current) {
+        setBrief(c.text);
+        setBriefAt(c.builtAt);
+      }
+      return;
+    }
+    runBriefing();
+  }, [runBriefing]);
+
+  // 아침 정리 알림(/today?brief=1)으로 열렸으면: 알림 전에 만들어 둔 게 있으면 바로, 없으면 지금 만든다
+  // (그 알림을 누른 것으로 충분). 파라미터는 지워 둔다: 다음 날 알림을 또 누르면 다시 연다.
   useFocusEffect(
     useCallback(() => {
       if (params.brief !== '1' || !loaded || !state.apiKey || briefRunning.current) return;
       router.setParams({ brief: undefined });
-      runBriefing();
-    }, [params.brief, loaded, state.apiKey, router, runBriefing]),
+      openBrief();
+    }, [params.brief, loaded, state.apiKey, router, openBrief]),
   );
 
   if (!loaded) return <ActivityIndicator style={{ marginTop: insets.top + 40 }} color={t.accent} />;
@@ -429,12 +457,7 @@ export default function Today() {
           </Card>
         )}
 
-        {(briefLoading || !!brief) && (
-          <Card>
-            <Title>☀️ 도로시 정리</Title>
-            {briefLoading ? <ActivityIndicator color={t.accent} /> : <Body>{brief}</Body>}
-          </Card>
-        )}
+        <BriefCard text={brief} loading={briefLoading} builtAt={briefAt} onRebuild={runBriefing} />
 
         {/* ── 1. 지금 할 일 ── */}
         {rank('todo') > 0 && (
@@ -587,7 +610,13 @@ export default function Today() {
           ) : (
             !!state.apiKey &&
             !brief &&
-            !briefLoading && <QuietLink t={t} text="☀️ 도로시에게 오늘 자세한 정리 받기" onPress={runBriefing} />
+            !briefLoading && (
+              <QuietLink
+                t={t}
+                text={cachedAt ? `☀️ 오늘 정리 바로 보기 (${timeOf(Date.parse(cachedAt))}에 만들어 둠)` : '☀️ 도로시에게 오늘 자세한 정리 받기'}
+                onPress={openBrief}
+              />
+            )
           )}
         </View>
       </ScrollView>

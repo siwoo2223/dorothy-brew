@@ -204,7 +204,7 @@ export function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; on
     <View style={[styles.row, { backgroundColor: t.card, borderColor: t.accent }]}>
       <View style={{ flex: 1 }}>
         <Text style={{ color: t.text, fontSize: 15, fontWeight: '600' }}>{c.title}</Text>
-        <Text style={{ color: t.subtext, fontSize: 12 }}>{[c.room || c.who, when].filter(Boolean).join(' · ')}</Text>
+        <Text style={{ color: t.subtext, fontSize: 12 }}>{[c.room || c.who, c.shipment, when].filter(Boolean).join(' · ')}</Text>
       </View>
       <Pressable onPress={onApprove} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent, backgroundColor: t.accent }]}>
         <Text style={{ color: t.accentText, fontSize: 12, fontWeight: '700' }}>등록</Text>

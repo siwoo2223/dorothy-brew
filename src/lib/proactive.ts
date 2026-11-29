@@ -35,19 +35,21 @@ export async function setProactive(enabled: boolean): Promise<void> {
 }
 
 /**
- * 주기 작업이 필요한지: 먼저 알려주기, 사장님 자동 파악·말투 학습(Claude 키가 있을 때, 기본 켜짐),
+ * 주기 작업이 필요한지: 먼저 알려주기, 사장님 자동 파악·말투 학습·아침 브리핑 미리 만들기(Claude 키가 있을 때),
  * 통화 녹음 자동 백업, 드라이브 백업(구글 연결) 중 하나라도 켜져 있으면.
  */
 export async function backgroundWanted(): Promise<boolean> {
-  const [pro, self, style, rec] = await Promise.all([
+  const [pro, self, style, rec, brief] = await Promise.all([
     AsyncStorage.getItem(ENABLED_KEY).catch(() => null),
     AsyncStorage.getItem('dorothy.selfProfile').catch(() => null),
     AsyncStorage.getItem('dorothy.styleLearn').catch(() => null),
     AsyncStorage.getItem('dorothy.rec.enabled').catch(() => null),
+    AsyncStorage.getItem('dorothy.briefingHour').catch(() => null),
   ]);
   if (pro === 'true' || rec === 'true') return true;
   const hasKey = !!(Platform.OS === 'web' ? '' : await SecureStore.getItemAsync(API_KEY).catch(() => ''));
-  if (hasKey && (self !== 'false' || style !== 'false')) return true;
+  // 아침 브리핑을 켰으면 알림 전에 미리 만들어 두고 2주치 알림을 채우려고 돈다.
+  if (hasKey && (self !== 'false' || style !== 'false' || !!brief)) return true;
   return (await google.connectedEmails().catch(() => [] as string[])).length > 0;
 }
 
