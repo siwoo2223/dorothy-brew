@@ -1,5 +1,10 @@
 import { FlexWidget, TextWidget } from 'react-native-android-widget';
 
+import { LAYOUT } from '../lib/layout';
+
+/** 누르면 앱의 '오늘' 화면(B: 오늘 피드)이 바로 열린다. 도로시 v2(C)는 자기 주소(dorothyv2://)를 쓴다. */
+const TODAY_URI = `${LAYOUT === 'c' ? 'dorothyv2' : 'dorothy'}://today`;
+
 /** 홈 화면 '오늘' 위젯: 할 일·회신 대기를 한눈에. 데이터는 핸들러가 넣어 준다. */
 export function TodayWidget({ lines }: { lines: string[] }) {
   return (
@@ -12,7 +17,8 @@ export function TodayWidget({ lines }: { lines: string[] }) {
         borderRadius: 16,
         padding: 12,
       }}
-      clickAction="OPEN_APP"
+      clickAction="OPEN_URI"
+      clickActionData={{ uri: TODAY_URI }}
     >
       <TextWidget text="🏠 도로시 · 오늘" style={{ fontSize: 13, fontWeight: 'bold', color: '#E0855F' }} />
       {lines.slice(0, 4).map((l, i) => (

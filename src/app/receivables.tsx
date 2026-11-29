@@ -1,4 +1,4 @@
-import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -92,6 +92,21 @@ export default function ReceivablesScreen() {
       // shipment detail (under a minute), since the server recomputes every receipt.
       if (Date.now() - loadedAt.current > 60_000) load();
     }, [load]),
+  );
+
+  // 오늘 피드에서 고객 한 곳을 눌러 들어오면(?customer=id&sort=oldest) 그 고객을 펼쳐 둔다.
+  const params = useLocalSearchParams<{ customer?: string; sort?: string }>();
+  useFocusEffect(
+    useCallback(() => {
+      if (!params.customer && !params.sort) return;
+      const id = Number(params.customer);
+      if (params.sort === 'oldest' || params.sort === 'amount') setSort(params.sort);
+      router.setParams({ customer: undefined, sort: undefined });
+      if (!Number.isFinite(id) || id <= 0) return;
+      openRef.current = id;
+      setOpen(id);
+      fetchDetail(id);
+    }, [params.customer, params.sort, router, fetchDetail]),
   );
 
   const toggle = useCallback(
