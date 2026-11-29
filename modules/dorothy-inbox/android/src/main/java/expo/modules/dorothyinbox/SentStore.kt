@@ -61,6 +61,37 @@ object SentStore {
   @Synchronized
   fun clear(context: Context) {
     file(context).delete()
+    File(context.filesDir, SEEN_FILE).delete()
+  }
+
+  // --- Rooms the owner just opened: the messenger itself took its notification away (the owner read
+  // the room on the phone or PC, or replied from the notification). Only {time, app, room}. Used to
+  // tell WHICH room a detected send went to when the screen's title strip gave no usable name. ---
+  private const val SEEN_FILE = "dorothy-seen.jsonl"
+  private const val SEEN_MAX_BYTES = 128L * 1024
+
+  @Synchronized
+  fun recordSeen(context: Context, pkg: String, app: String, room: String, time: Long) {
+    val f = File(context.filesDir, SEEN_FILE)
+    f.appendText(JSONObject().put("time", time).put("app", app).put("pkg", pkg).put("room", room).toString() + "\n")
+    if (f.length() > SEEN_MAX_BYTES) {
+      val cutoff = System.currentTimeMillis() - KEEP_MS
+      val kept = f.readLines().filter { line -> runCatching { JSONObject(line).getLong("time") >= cutoff }.getOrDefault(false) }
+      f.writeText(kept.takeLast(600).joinToString("") { "$it\n" })
+    }
+  }
+
+  @Synchronized
+  fun readSeen(context: Context, sinceMs: Long, limit: Int): List<Map<String, Any>> {
+    val f = File(context.filesDir, SEEN_FILE)
+    if (!f.exists()) return emptyList()
+    return f.readLines().mapNotNull { line ->
+      runCatching {
+        val o = JSONObject(line)
+        if (o.getLong("time") < sinceMs) return@runCatching null
+        mapOf("time" to o.getLong("time").toDouble(), "app" to o.optString("app"), "room" to o.optString("room"))
+      }.getOrNull()
+    }.takeLast(limit)
   }
 
   // --- Diagnostics: a short ring of what the accessibility service actually receives, so a phone

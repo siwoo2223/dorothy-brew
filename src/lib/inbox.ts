@@ -14,6 +14,12 @@ export type SmsEntry = { time: number; address: string; body: string; type: 'rec
 export type SentReply = { time: number; app: string; hints: string[] };
 /** A raw signal the accessibility watcher received, shown only in debug mode to tune detection. */
 export type ReplyDebugEntry = { time: number; kind: string; text: string };
+/** A room whose chat notification the messenger itself took away: the owner opened (read) that room. */
+export type SeenRoom = { time: number; app: string; room: string };
+/** A file shared into Dorothy, already copied into the app's cache (a file:// uri). */
+export type SharedFile = { uri: string; name: string; mimeType: string; size: number };
+/** What another app shared into Dorothy ("공유 → 도로시"). `skipped` names files too big or unreadable. */
+export type SharedPayload = { id: string; text: string; files: SharedFile[]; skipped: string[] };
 
 type NativeInbox = {
   isNotificationAccessGranted(): boolean;
@@ -40,6 +46,10 @@ type NativeInbox = {
   getCalls(sinceMs: number, limit: number): Promise<CallEntry[]>;
   getSms(sinceMs: number, limit: number): Promise<SmsEntry[]>;
   audioInfo(uri: string): Promise<{ sampleRate: number; channels: number }>;
+  getSeenRooms?(sinceMs: number, limit: number): Promise<SeenRoom[]>;
+  takeSharedPayload?(): Promise<SharedPayload | null>;
+  shareToKakao?(text: string): 'kakao' | 'chooser';
+  addListener?(event: 'onShare', listener: () => void): { remove(): void };
 };
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativeInbox>('DorothyInbox') : null;
@@ -59,6 +69,61 @@ export const disableReplyWatchSupported = () => !!native && typeof native.disabl
 export const clearSentReplies = () => native?.clearSentReplies?.();
 export async function getSentReplies(sinceMs = 0, limit = 200): Promise<SentReply[]> {
   return native?.getSentReplies ? native.getSentReplies(sinceMs, limit) : [];
+}
+/** Rooms the owner opened (the messenger cleared their notification), newest last. Needs notification access. */
+export async function getSeenRooms(sinceMs = 0, limit = 300): Promise<SeenRoom[]> {
+  return native?.getSeenRooms ? native.getSeenRooms(sinceMs, limit).catch(() => []) : [];
+}
+
+/** '공유 → 도로시': the item another app shared into Dorothy, once (null when there is none). */
+export async function takeSharedPayload(): Promise<SharedPayload | null> {
+  if (!native?.takeSharedPayload) return null;
+  const p = await native.takeSharedPayload().catch(() => null);
+  if (!p) return null;
+  return { id: String(p.id ?? ''), text: p.text ?? '', files: Array.isArray(p.files) ? p.files : [], skipped: Array.isArray(p.skipped) ? p.skipped : [] };
+}
+/** Calls `cb` whenever something is shared into Dorothy while she is already open. Returns an unsubscribe. */
+export function onShareReceived(cb: () => void): () => void {
+  if (!native?.addListener) return () => {};
+  try {
+    const sub = native.addListener('onShare', cb);
+    return () => sub.remove();
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Opens KakaoTalk's own share screen with the text filled in; the owner picks the room and taps send
+ * there (nothing is sent by Dorothy). Falls back to the system share sheet. Returns where it opened,
+ * or null when neither could open (the caller then uses React Native's Share).
+ */
+export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
+  if (!native?.shareToKakao) return null;
+  try {
+    return native.shareToKakao(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Messages asking to pay into a changed or new bank account (a common scam), in Korean, English and
+ * Tagalog. The phone warns on these on its own (DorothyAlerts.kt, same phrases); this copy lets other
+ * scans (e.g. Gmail) flag them too. Dorothy only warns: she never acts on such a message.
+ */
+const BANK_CHANGE: RegExp[] = [
+  /계좌\s*(번호)?\s*(가|를|이|도|는)?\s*(변경|바뀌|바뀐|바꼈|바꿨|바꾸|교체)/,
+  /(변경된|변경한|바뀐|새|새로운|신규)\s*(입금\s*|은행\s*)?계좌/,
+  /\b(new|change[ds]?|changing|update[ds]?|updating|different)\s+(of\s+)?((our|my|the|your)\s+)?(bank\s*account|banking\s*details|bank\s*details|account\s*(number|no\.?|details)|beneficiary)/i,
+  /(bank\s*account|banking\s*details|bank\s*details|account\s*(number|details))\s+((has|have)\s+)?(been\s+)?(changed|updated)/i,
+  /\bpay\s+(in)?to\s+this\s+(new\s+)?account\s+instead/i,
+  /\b(bagong|ibang|pinalitang|panibagong)\s+(bank\s+)?(account|acct)\b/i,
+  /\b(pinalitan|pinapalitan|binago|nagbago|nagpalit|palitan|papalitan|magpapalit|lumipat)\s+(na\s+)?(po\s+)?(kami\s+|namin\s+|ko\s+)?(ng|ang|sa)\s+(aming\s+|bank\s+)?(account|acct)\b/i,
+  /\b(change|palit)\s+(ng\s+)?(bank\s+)?(account|acct)\b/i,
+];
+export function isBankChangeText(text: string): boolean {
+  return !!text && BANK_CHANGE.some((r) => r.test(text));
 }
 
 /** ② 알림 답장: 지금 바로 답장 가능한 방(최근 알림이 있는 방). */

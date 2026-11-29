@@ -336,7 +336,7 @@ function useStoreValue() {
       async addTask(input: { title: string; dueAt?: string; notes?: string }): Promise<Task> {
         const task: Task = { id: newId(), done: false, createdAt: new Date().toISOString(), ...input };
         if (task.dueAt) {
-          task.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt));
+          task.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt), { taskId: task.id });
         }
         update('tasks', [...ref.current.tasks, task]);
         return task;
@@ -364,7 +364,7 @@ function useStoreValue() {
           notificationId = undefined;
           dueAt = patch.dueAt ?? undefined;
           if (dueAt && new Date(dueAt).getTime() > Date.now()) {
-            notificationId = await scheduleReminder('⏰ ' + (patch.title ?? task.title), (patch.notes ?? task.notes) ?? '도로시가 알려드려요', new Date(dueAt));
+            notificationId = await scheduleReminder('⏰ ' + (patch.title ?? task.title), (patch.notes ?? task.notes) ?? '도로시가 알려드려요', new Date(dueAt), { taskId: id });
           }
         }
         const next: Task = {

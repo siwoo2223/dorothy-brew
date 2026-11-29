@@ -49,6 +49,7 @@ import { chat, describeError, PLAN_REQUEST, suggestNextPrompts, updateChatSummar
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
 import { planData } from '../lib/inbox';
+import { watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
@@ -413,6 +414,32 @@ export default function Chat() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.weekly]);
+
+  // '공유 → 도로시': a photo, message or file shared from KakaoTalk etc. lands in the input as an
+  // attachment, with no text added. Dorothy works out what to do from what was sent; nothing is sent
+  // until the owner taps send.
+  useEffect(
+    () =>
+      watchShares((items) => {
+        router.navigate('/chat');
+        const model = getState().model;
+        const textOnly = model === 'local' || model === 'server';
+        const hasMedia = items.images.length > 0 || items.files.length > 0;
+        if (items.text) setDraft((d) => (d.trim() ? `${d}\n${items.text}` : items.text));
+        if (hasMedia && !textOnly) {
+          smooth();
+          if (items.images.length) setImages((prev) => [...prev, ...items.images.map((i) => ({ ...i, mediaType: sniffMedia(i.base64) }))].slice(0, 8));
+          if (items.files.length) setFiles((prev) => [...prev, ...items.files].slice(0, 5));
+        }
+        const notes = [
+          hasMedia && textOnly ? '사진·파일은 설정에서 두뇌를 Claude로 바꾸면 읽을 수 있어요.' : '',
+          items.failed.length ? `받지 못한 파일: ${items.failed.join(', ')} (너무 크거나 열 수 없어요)` : '',
+        ].filter(Boolean);
+        if (notes.length) Alert.alert('공유받은 것', notes.join('\n'));
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const afterReply = () => {
     if (phase.current === 'off') return;
