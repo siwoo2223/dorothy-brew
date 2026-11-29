@@ -33,6 +33,7 @@ import { VoiceCard } from '../components/VoiceCard';
 import { VoicePickerCard } from '../components/VoicePickerCard';
 import { ElevenLabsCard } from '../components/ElevenLabsCard';
 import { VoiceMatchCard } from '../components/VoiceMatchCard';
+import { briefTimeLabel } from '../lib/briefItems';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
@@ -114,7 +115,12 @@ export default function Settings() {
       <Section icon="🔔" title="알림·자동 챙김">
         <Card>
           <Title>☀️ 아침 브리핑 알림</Title>
-          <Body muted>매일 정해진 시간에 오늘의 브리핑을 확인하라고 알려 드려요.</Body>
+          <Body muted>
+            매일 정해진 시간에 알려 드려요. 알림 한 시간 전부터 브리핑을 미리 만들어 두면(휴대폰이 허용할 때) 알림에 오늘 먼저 할 일이 보여요. 도로시에게 &quot;브리핑 7시 반에&quot;라고 해도 바뀌어요.
+          </Body>
+          {state.briefingHour != null && !HOURS.includes(state.briefingHour) && (
+            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>지금: 매일 {briefTimeLabel(state.briefingHour)}</Text>
+          )}
           <View style={styles.hours}>
             {[null, ...HOURS].map((h) => {
               const active = state.briefingHour === h;

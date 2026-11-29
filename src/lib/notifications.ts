@@ -1,6 +1,8 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { splitHour } from './briefItems';
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
@@ -123,28 +125,73 @@ export async function scheduleRepeatingReminder(
   return Notifications.scheduleNotificationAsync({ content: { title, body }, trigger });
 }
 
+/** 예전 방식: 매일 반복 알림 하나(글이 늘 같았다). 보이면 지우고 아래 날짜별 알림으로 바꾼다. */
 const BRIEFING_ID = 'daily-briefing';
+/**
+ * 아침 브리핑 알림은 날짜별 한 번짜리로 2주치를 예약한다('daily-brief-YYYYMMDD-HHMM'). 그래야 그날 미리 만든
+ * 브리핑의 실제 항목을 그날 알림에만 넣을 수 있다(매일 반복 하나로는 하루만 글을 바꿀 수 없어, 다음 날 어제 항목이
+ * 뜰 수 있다). 앱을 열 때·백그라운드 작업마다 keepBriefingArmed가 2주치를 다시 채운다.
+ */
+const BRIEF_PREFIX = 'daily-brief-';
+const BRIEF_DAYS = 14;
+const BRIEF_TITLE = '좋은 아침이에요 ☀️';
+const BRIEF_BODY = '눌러서 밤사이 온 것과 오늘 일정·회사 현황 정리를 보세요.';
 
-/** Repeats every day at the given hour to nudge the user to open their morning briefing. */
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const briefId = (d: Date) => `${BRIEF_PREFIX}${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+
+/**
+ * 브리핑 알림 2주치를 맞춘다: 시각이 바뀐 것·지난 것은 지우고, 빠진 날은 채운다. todayBody가 있으면 아직 안 울린
+ * 오늘 알림 글을 그것으로(AI가 쓴 글이라 'AI 요약 · ' 표시). 권한을 새로 묻지는 않는다(설정에서 켤 때만 묻는다).
+ * hour는 소수로 분을 담는다(7.5 = 7시 30분). 예약했으면 true.
+ */
+export async function armDailyBriefing(hour: number, opts: { todayBody?: string } = {}): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  if (Platform.OS === 'android') await ensureChannels().catch(() => {});
+  if (!(await Notifications.getPermissionsAsync()).granted) return false;
+  const { hour: h, minute } = splitHour(hour);
+  const all = await Notifications.getAllScheduledNotificationsAsync();
+  if (all.some((r) => r.identifier === BRIEFING_ID)) await Notifications.cancelScheduledNotificationAsync(BRIEFING_ID).catch(() => {});
+  const have = new Map(all.filter((r) => r.identifier.startsWith(BRIEF_PREFIX)).map((r) => [r.identifier, r] as const));
+  const now = Date.now();
+  const want = new Map<string, Date>();
+  for (let i = 0; i < BRIEF_DAYS; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    d.setHours(h, minute, 0, 0);
+    if (d.getTime() > now + 30_000) want.set(briefId(d), d);
+  }
+  for (const id of have.keys()) if (!want.has(id)) await Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
+  const today = new Date();
+  today.setHours(h, minute, 0, 0);
+  const todayId = briefId(today);
+  for (const [id, at] of want) {
+    const body = id === todayId && opts.todayBody ? AI_LABEL + opts.todayBody : BRIEF_BODY;
+    const cur = have.get(id);
+    if (cur && cur.content.body === body) continue;
+    if (cur) await Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
+    await Notifications.scheduleNotificationAsync({
+      identifier: id,
+      content: { title: BRIEF_TITLE, body, data: { url: '/today?brief=1' } },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: CHANNELS.daily },
+    });
+  }
+  return true;
+}
+
+/** 매일 그 시각(소수 = 분, 7.5 = 7시 30분)에 아침 브리핑을 확인하라고 알린다. 권한이 없으면 묻는다. */
 export async function scheduleDailyBriefing(hour: number): Promise<boolean> {
   if (Platform.OS === 'web') return false;
   if (!(await ensureNotificationPermission())) return false;
-  await Notifications.cancelScheduledNotificationAsync(BRIEFING_ID).catch(() => {});
-  await Notifications.scheduleNotificationAsync({
-    identifier: BRIEFING_ID,
-    content: {
-      title: '좋은 아침이에요 ☀️',
-      body: '밤사이 온 메시지·문자·부재중 전화와 오늘 일정·회사 현황을 정리했어요. 눌러서 확인하세요.',
-      data: { url: '/today?brief=1' },
-    },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: CHANNELS.daily },
-  });
-  return true;
+  await cancelDailyBriefing();
+  return armDailyBriefing(hour);
 }
 
 export async function cancelDailyBriefing(): Promise<void> {
   if (Platform.OS === 'web') return;
   await Notifications.cancelScheduledNotificationAsync(BRIEFING_ID).catch(() => {});
+  const all = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
+  for (const r of all) if (r.identifier.startsWith(BRIEF_PREFIX)) await Notifications.cancelScheduledNotificationAsync(r.identifier).catch(() => {});
 }
 
 const PLAN_ID = 'nightly-plan';

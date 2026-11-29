@@ -92,9 +92,15 @@ export type TodoCandidate = {
   who: string;
   /** ISO datetime when it's due, or absent → becomes a 회신 대기 instead of a timed task. */
   dueAt?: string;
-  /** The room it came from. */
+  /** The room it came from ('통화: 홍길동' for one found in a call summary). */
   room: string;
   createdAt: string;
+  /** 'call' = 통화 요약에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
+  source?: 'call';
+  /** 관련 화물·항차·B/L 번호(들렸을 때). */
+  shipment?: string;
+  /** 통화 요약에서 왔으면 그 요약의 id. */
+  callId?: string;
 };
 
 /** A personal expense Dorothy recorded, usually read from a receipt/payment photo. */

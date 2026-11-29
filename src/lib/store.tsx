@@ -955,7 +955,8 @@ function useStoreValue() {
         const clean = Array.from(new Set(rooms.map((r) => r.trim()).filter(Boolean)));
         update('todoRooms', clean);
         // A removed room's pending candidates are dropped too (spec: 방을 끄면 그 기록도 지움).
-        update('todoCandidates', ref.current.todoCandidates.filter((c) => clean.some((r) => c.room.includes(r) || r.includes(c.room))));
+        // 통화 요약에서 찾은 후보(source 'call')는 방과 상관없으니 남긴다.
+        update('todoCandidates', ref.current.todoCandidates.filter((c) => c.source === 'call' || clean.some((r) => c.room.includes(r) || r.includes(c.room))));
       },
       /** Adds detected to-dos awaiting approval, skipping ones already pending or clearly duplicated. */
       addTodoCandidates(list: Omit<TodoCandidate, 'id' | 'createdAt'>[]): number {
@@ -986,8 +987,9 @@ function useStoreValue() {
       async approveTodoCandidate(id: string): Promise<void> {
         const c = ref.current.todoCandidates.find((x) => x.id === id);
         if (!c) return;
-        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: c.room ? `${c.room}` : undefined });
-        else a.addFollowup({ who: c.who || c.room, what: c.title, source: c.room || '카톡' });
+        const from = [c.room, c.shipment].filter(Boolean).join(' · ');
+        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: from || undefined });
+        else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
 

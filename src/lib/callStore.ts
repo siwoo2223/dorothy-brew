@@ -171,12 +171,15 @@ export async function getSummaries(): Promise<CallSummary[]> {
   }
 }
 
-/** 요약 하나를 저장(같은 녹음 파일 이름은 한 번만 — 로컬·드라이브 두 경로가 겹쳐도 중복 안 됨). */
-export async function addSummary(entry: CallSummary): Promise<void> {
+/** 요약 하나를 저장(같은 녹음 파일 이름은 한 번만 — 로컬·드라이브 두 경로가 겹쳐도 중복 안 됨). 새로 넣었으면 true. */
+export async function addSummary(entry: CallSummary): Promise<boolean> {
+  let added = false;
   await mutate((d) => {
     if (d.summaries.some((s) => s.name === entry.name)) return;
     d.summaries.push(entry);
+    added = true;
   });
+  return added;
 }
 
 export async function clearSummaries(): Promise<void> {
