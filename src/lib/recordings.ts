@@ -135,7 +135,9 @@ async function summarizeByTranscript(uri: string): Promise<string> {
 async function summarizeLocalRecording(uri: string, base64: string, name: string): Promise<string> {
   try {
     return await summarizeByTranscript(uri);
-  } catch {
+  } catch (e) {
+    // 사장님이 마이크를 쓰는 중이라 양보한 것: 지금은 건너뛰고 다음 백업 때 다시 한다(요약 안 된 녹음은 다시 처리됨).
+    if (voice.isRecognizerBusyError(e)) throw e;
     return gemini.summarizeCallAudio(base64, mimeOf(name));
   }
 }
@@ -313,7 +315,8 @@ export async function summarizeDriveFolder(onProgress?: (p: DriveSummaryProgress
       let summary: string;
       try {
         summary = await summarizeByTranscript(tmp);
-      } catch {
+      } catch (e) {
+        if (voice.isRecognizerBusyError(e)) throw e; // 마이크에 양보: 아래에서 이번 차례를 멈춘다
         const base64 = await FileSystem.readAsStringAsync(tmp, { encoding: FileSystem.EncodingType.Base64 });
         summary = await gemini.summarizeCallAudio(base64, f.mimeType || mimeOf(f.name));
       }
@@ -322,6 +325,8 @@ export async function summarizeDriveFolder(onProgress?: (p: DriveSummaryProgress
       res.summarized++;
       consecutiveFails = 0;
     } catch (e) {
+      // 사장님이 마이크를 쓰기 시작했다: 실패로 세지 말고 이번 차례는 여기서 멈춘다(다음에 이어서 함).
+      if (voice.isRecognizerBusyError(e)) { res.lastError = e instanceof Error ? e.message : String(e); break; }
       res.failed++;
       res.lastError = e instanceof Error ? e.message : String(e);
       consecutiveFails++;
