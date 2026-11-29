@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Platform, View } from 'react-native';
 
 import { completeSignIn, connectedEmails, disconnect, discovery, googleClientId, googleRedirectUri, missingScopes, SCOPES } from '../lib/google';
+import { LAYOUT } from '../lib/layout';
 import { Body, Button, Card, Title } from './ui';
 
 export function GoogleCard() {
@@ -76,6 +77,8 @@ export function GoogleCard() {
   return (
     <Card>
       <Title>구글 연결 (캘린더·Gmail·드라이브·시트)</Title>
+      {/* 도로시 v2는 따로 깔리는 앱이라, 본앱 패키지에 묶인 구글 로그인이 안 될 수 있다(헷갈리는 오류 대신 미리 알림). */}
+      {LAYOUT === 'c' && <Body muted>v2 시험판에서는 구글 연결이 안 될 수 있어요. 일정·메일·드라이브는 기존 도로시에서 쓰세요.</Body>}
       {emails.length > 0 ? (
         <>
           <Body muted>도로시가 연결된 모든 계정의 일정을 확인·등록하고, 메일을 찾아 읽고, 답장 초안을 임시보관함에 써 둬요. 메일을 직접 보내지는 않아요.</Body>

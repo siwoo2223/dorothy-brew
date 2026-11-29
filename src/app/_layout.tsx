@@ -18,6 +18,8 @@ import { WidgetSync } from '../components/WidgetSync';
 import { AppStartJobs, UpdateChip } from '../components/AppStartJobs';
 import { StoreProvider } from '../lib/store';
 import { useTheme } from '../lib/theme';
+import { LAYOUT } from '../lib/layout';
+import { CNavigator } from '../layouts/c/CNavigator';
 
 const icon = (emoji: string) =>
   function TabIcon({ focused }: { focused: boolean }) {
@@ -71,6 +73,8 @@ export default function RootLayout() {
           <WidgetSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
+          {/* 도로시 v2(EXPO_PUBLIC_LAYOUT=c)는 C 화면(업무별 공간) 내비게이터, 본앱은 아래 그대로. */}
+          {LAYOUT === 'c' ? <CNavigator /> : (
           <Tabs
             screenOptions={{
               headerStyle: { backgroundColor: theme.bg },
@@ -123,7 +127,13 @@ export default function RootLayout() {
             <Tabs.Screen name="documents" options={{ href: null, title: '내 견적·인보이스' }} />
             <Tabs.Screen name="feedback" options={{ href: null, title: '건의 · 버그 신고' }} />
             <Tabs.Screen name="receivables" options={{ href: null, title: '미수금' }} />
+            {/* C 화면(도로시 v2) 전용 탭 — 본앱에선 숨김. */}
+            <Tabs.Screen name="c-cargo" options={{ href: null, title: '화물' }} />
+            <Tabs.Screen name="c-money" options={{ href: null, title: '돈' }} />
+            <Tabs.Screen name="c-contact" options={{ href: null, title: '연락' }} />
+            <Tabs.Screen name="c-agenda" options={{ href: null, title: '일정' }} />
           </Tabs>
+          )}
         </StoreProvider>
       </KeyboardProvider>
     </SafeAreaProvider>
