@@ -32,7 +32,7 @@ export function WeeklyReportCard() {
     <Card>
       <Title>주간 사업 리포트</Title>
       <Body muted>
-        매주 지정한 요일 아침 9시에, 지난주 대비 변화(화물·고객 증감)와 이번 달 매출·수지 추세, 다음 주 챙길 것을 정리해 알려줘요. 아래 버튼으로 지금 바로 볼 수도 있어요.
+        매주 지정한 요일 아침 9시에, 지난주 대비 변화(화물·고객 증감), 이번 달 매출·손익(₱·₩ 따로), 오래된 미수금, 다음 주 챙길 것을 정리해 알려줘요. 아래 버튼으로 지금 바로 볼 수도 있어요.
       </Body>
       <View style={styles.row}>
         {[{ label: '끄기', value: null as number | null }, ...DAYS].map((d) => {

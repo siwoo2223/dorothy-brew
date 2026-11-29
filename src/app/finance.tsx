@@ -191,6 +191,17 @@ export default function FinanceScreen() {
             <Line label="손익 (매출 − 지출)" value={moneyRow(fin.net)} t={t} border highlight={params.focus === 'net'} />
           </View>
 
+          {/* 받을 돈은 고객별 전용 페이지 */}
+          <Pressable
+            onPress={() => router.navigate('/receivables')}
+            style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
+          >
+            <View style={styles.line}>
+              <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', flex: 1 }}>🧾 미수금 (받을 돈) 보기</Text>
+              <Text style={{ color: t.accent, fontSize: 14 }}>고객별 ›</Text>
+            </View>
+          </Pressable>
+
           {/* 이번 달 지출 분류별 (통장 출금 기준) */}
           {fin.expenseByCategory.length > 0 && (
             <>
@@ -226,6 +237,7 @@ export default function FinanceScreen() {
 
           <Body muted>
             매출·지출·손익은 회계(재무제표)와 같은 기준이에요. 입금과 &quot;지출 분류별&quot;은 통장에 실제로 오간 현금 기준이라 발생주의 지출과 다를 수 있어요. 통화(₱·₩)는 섞지 않고 따로 보여드려요.
+            {fin.asOf ? `\n서버 기준 ${fin.asOf.slice(5, 16).replace('-', '/')}` : ''}
           </Body>
         </>
       ) : null}

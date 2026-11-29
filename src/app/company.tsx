@@ -5,18 +5,17 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { Body, Card, Title } from '../components/ui';
 import { Chart } from '../components/Chart';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
-import { companyDashboard, Dashboard } from '../lib/homeSummary';
+import { companyDashboard, companyReceivables, Dashboard, money, ReceivablesResult } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
-type Shortcut = { icon: string; label: string; nav?: { pathname: string; params?: Record<string, string> }; ask?: string };
+type Shortcut = { icon: string; label: string; nav: { pathname: string; params?: Record<string, string> } };
 
-/** Quick entries — most open a dedicated page (not chat); only the open-ended one asks Dorothy. */
+/** Quick entries — each opens a dedicated page with the server's exact numbers (none sends a chat). */
 const SHORTCUTS: Shortcut[] = [
   { icon: '🚢', label: '출항 스케줄', nav: { pathname: '/schedule' } },
   { icon: '💰', label: '자금 · 손익', nav: { pathname: '/finance' } },
-  { icon: '🧾', label: '미수금', nav: { pathname: '/shipments', params: { status: '배송완료', filter: 'unpaid', title: '미수 가능(배송완료·입금 0)' } } },
+  { icon: '🧾', label: '미수금', nav: { pathname: '/receivables' } },
   { icon: '📅', label: '이번 달 손익', nav: { pathname: '/finance', params: { focus: 'net' } } },
-  { icon: '📋', label: '요약 묻기', ask: '회사 현황 요약해줘. 통관·배송중·입고 상태별 건수랑 이번 달 손익을 그래프로 보여줘.' },
 ];
 
 export default function Company() {
@@ -25,6 +24,7 @@ export default function Company() {
   const [dash, setDash] = useState<Dashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [configured, setConfigured] = useState(true);
+  const [rcv, setRcv] = useState<ReceivablesResult | null>(null);
 
   const load = useCallback(async () => {
     await loadCompanyConfig().catch(() => {});
@@ -37,6 +37,8 @@ export default function Company() {
     const d = await companyDashboard().catch(() => null);
     setDash(d);
     setLoading(false);
+    // Exact receivables come after the dashboard (the server computes every receipt), reusing a recent answer.
+    companyReceivables().then(setRcv).catch(() => setRcv({ kind: 'error' }));
   }, []);
 
   useFocusEffect(
@@ -46,7 +48,10 @@ export default function Company() {
     }, [load]),
   );
 
-  const ask = (text: string) => router.navigate({ pathname: '/chat', params: { ask: text } });
+  const rcvOk = rcv?.kind === 'ok' ? rcv.data : null;
+  // Once exact receivables are wired, the "입금 기록 0원" count row is redundant — the card below has the amounts.
+  const attention = (dash?.attention ?? []).filter((it) => !(rcvOk && it.filter === 'unpaid'));
+  const over90 = rcvOk ? rcvOk.customers.filter((c) => c.byCurrency.some((x) => x.aging.b90 > 0.005)).length : 0;
 
   return (
     <ScrollView
@@ -86,7 +91,7 @@ export default function Company() {
           ) : (
             <Card>
               <Title>🏢 화물 상태</Title>
-              <Body muted>상태별 건수를 읽지 못했어요. 아래 &quot;전체 현황 요약&quot;으로 도로시에게 물어보면 최신 수치를 알려드려요.</Body>
+              <Body muted>상태별 건수를 읽지 못했어요. 아래로 당겨서 다시 불러와 주세요.</Body>
             </Card>
           )}
 
@@ -100,6 +105,29 @@ export default function Company() {
               <Text style={{ color: t.subtext, fontSize: 12 }}>현재 계좌별 잔액 + 이번 달 매출·입금·지출·손익 (₱·₩ 통화별, 회계 화면과 동일)</Text>
             </View>
           </Pressable>
+          {/* 미수금: 고객별 정확한 금액(서버 계산) 전용 페이지 */}
+          <Pressable
+            onPress={() => router.navigate('/receivables')}
+            style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
+          >
+            <View style={{ paddingHorizontal: 16, paddingVertical: 14, gap: 2 }}>
+              <Text style={{ color: t.text, fontSize: 15, fontWeight: '800' }}>🧾 미수금 (받을 돈) ›</Text>
+              {rcvOk ? (
+                <>
+                  <Text style={{ color: t.text, fontSize: 14, fontWeight: '700' }}>
+                    {rcvOk.totals.length ? rcvOk.totals.map((x) => money({ currency: x.currency, amount: x.aging.total })).join('  ·  ') : '받을 돈 없음'}
+                  </Text>
+                  <Text style={{ color: over90 ? t.danger : t.subtext, fontSize: 12 }}>
+                    {`${rcvOk.customers.length}곳${over90 ? ` · 90일 넘은 곳 ${over90}곳` : ''}`}
+                  </Text>
+                </>
+              ) : (
+                <Text style={{ color: t.subtext, fontSize: 12 }}>
+                  {rcv?.kind === 'old_server' ? '회사 서버를 업데이트하면 고객별 금액이 보여요' : '고객별 받을 돈 · 경과일 (₱·₩ 따로)'}
+                </Text>
+              )}
+            </View>
+          </Pressable>
           {dash && dash.next && (
             <View style={[styles.listCard, { backgroundColor: t.card, borderColor: t.border }]}>
               <Text style={{ color: t.subtext, fontSize: 13, paddingHorizontal: 16, paddingVertical: 12 }}>🚢 다음 출항 · {dash.next}</Text>
@@ -107,11 +135,11 @@ export default function Company() {
           )}
 
           {/* 오늘 챙길 화물 */}
-          {dash && dash.attention.length > 0 && (
+          {attention.length > 0 && (
             <>
               <Text style={[styles.section, { color: t.text }]}>⚠️ 오늘 챙길 화물</Text>
               <View style={[styles.listCard, { backgroundColor: t.card, borderColor: t.border }]}>
-                {dash.attention.map((it, i) => (
+                {attention.map((it, i) => (
                   <Pressable
                     key={it.title + i}
                     onPress={() => router.navigate({ pathname: '/shipments', params: { status: it.status ?? '', code: it.code ?? '', filter: it.filter ?? '', title: it.title } })}
@@ -128,13 +156,13 @@ export default function Company() {
             </>
           )}
 
-          {/* 바로 물어보기 */}
-          <Text style={[styles.section, { color: t.text }]}>바로 물어보기</Text>
+          {/* 바로 가기 (모두 전용 페이지) */}
+          <Text style={[styles.section, { color: t.text }]}>바로 가기</Text>
           <View style={styles.shortcuts}>
             {SHORTCUTS.map((s) => (
               <Pressable
                 key={s.label}
-                onPress={() => (s.nav ? router.navigate(s.nav) : s.ask ? ask(s.ask) : undefined)}
+                onPress={() => router.navigate(s.nav)}
                 style={({ pressed }) => [styles.shortcut, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.8 : 1 }]}
               >
                 <Text style={{ fontSize: 22 }}>{s.icon}</Text>
