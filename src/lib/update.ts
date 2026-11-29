@@ -45,7 +45,7 @@ export type UpdateCheck = {
   latest: UpdateInfo | null;
 };
 
-function parseBuild(tag: string): number {
+export function parseBuild(tag: string): number {
   const m = /build-(\d+)/.exec(tag ?? '');
   return m ? Number(m[1]) : 0;
 }
@@ -87,7 +87,7 @@ async function fetchLatestRelease(retries = 3, url = LATEST_RELEASE_API): Promis
   throw lastErr instanceof Error ? lastErr : new Error('업데이트 확인 실패 (네트워크)');
 }
 
-type ReleaseAsset = { name?: string; label?: string | null; browser_download_url?: string };
+export type ReleaseAsset = { name?: string; label?: string | null; browser_download_url?: string };
 type Release = { tag_name?: string; name?: string; body?: string; draft?: boolean; assets?: ReleaseAsset[] };
 
 const isApk = (a: ReleaseAsset) => (a.name ?? '').toLowerCase().endsWith('.apk');
@@ -97,7 +97,7 @@ const mentionsV2 = (a: ReleaseAsset) => /v2/i.test(`${a.name ?? ''} ${a.label ??
  * 본앱이 받을 설치 파일: 이름(또는 표시 이름)이 정확히 '도로시.apk'인 것, 없으면 이름에 v2가 없는 첫 .apk.
  * v2 설치 파일은 절대 고르지 않는다(다른 앱이라 본앱 위에 깔리지 않는다).
  */
-function mainApk(assets: ReleaseAsset[]): ReleaseAsset | null {
+export function mainApk(assets: ReleaseAsset[]): ReleaseAsset | null {
   return (
     assets.find((a) => a.name === MAIN_APK_LABEL || a.label === MAIN_APK_LABEL) ??
     assets.find((a) => isApk(a) && !mentionsV2(a)) ??

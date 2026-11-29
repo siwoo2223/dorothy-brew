@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleS
 import { CandidateRow, FollowupRow } from '../../app/tasks';
 import { type CallRecord } from '../../lib/calls';
 import { openDialer, openSmsDraft } from '../../lib/contacts';
+import { awaitingDueLabel, followupDraftPrompt, isAwaiting } from '../../lib/feedData';
 import { useStore } from '../../lib/store';
 import { CCard, CHeader, cStyles, Muted, SectionHead, TodayLine, useCTheme } from './ui';
 import { publishScope, refreshC, unhandledMissed, useCData } from './data';
@@ -17,7 +18,7 @@ const dayHm = (ms: number) => {
 };
 
 /**
- * 연락 탭: 회신 대기 · 부재중 전화(24시간) · 카톡에서 찾은 할 일 후보. 📞·💬는 전화·문자 앱을 번호만 채워
+ * 연락 탭: 회신 대기 · 받을 것(상대가 줄 것) · 부재중 전화(24시간) · 카톡에서 찾은 할 일 후보. 📞·💬는 전화·문자 앱을 번호만 채워
  * 여는 것이고, 걸기·보내기는 사장님이 직접 누른다. 등록/무시도 사장님이 고른다.
  */
 export default function ContactTab() {
@@ -33,19 +34,26 @@ export default function ContactTab() {
     }, [actions]),
   );
 
-  const followups = useMemo(() => (state.followups ?? []).filter((f) => !f.done).reverse(), [state.followups]);
+  const followups = useMemo(() => (state.followups ?? []).filter((f) => !f.done && !isAwaiting(f)).reverse(), [state.followups]);
+  // 받을 것: 기한 가까운 순(기한 없는 건 뒤로).
+  const awaiting = useMemo(
+    () => (state.followups ?? []).filter((f) => !f.done && isAwaiting(f)).sort((a, b) => (a.dueAt ?? '9999').localeCompare(b.dueAt ?? '9999')),
+    [state.followups],
+  );
   const candidates = useMemo(() => state.todoCandidates ?? [], [state.todoCandidates]);
+  const memQueue = state.memoryQueue ?? [];
   const missed = useMemo(() => unhandledMissed(calls.data, state.followups), [calls.data, state.followups]);
 
-  const todayText = `회신 대기 ${followups.length} · 부재중 ${calls.data ? missed.length : '…'} · 등록 대기 ${candidates.length}`;
+  const todayText = `회신 대기 ${followups.length}${awaiting.length ? ` · 받을 것 ${awaiting.length}` : ''} · 부재중 ${calls.data ? missed.length : '…'} · 등록 대기 ${candidates.length}`;
 
   useEffect(() => {
     const lines = [`[오늘] ${todayText}`];
     for (const f of followups.slice(0, 20)) lines.push(`- 회신 대기: ${f.who} — ${f.what}${f.source ? ` (${f.source})` : ''}`);
+    for (const f of awaiting.slice(0, 10)) lines.push(`- 받을 것(상대가 줄 것): ${f.who} — ${f.what}${f.dueAt ? ` 기한 ${f.dueAt}` : ''}${f.dueNote ? ` (${f.dueNote})` : ''}`);
     for (const c of missed.slice(0, 10)) lines.push(`- 부재중 전화: ${c.name || c.number || '모르는 번호'} ${new Date(c.time).toLocaleString('ko-KR')}`);
     for (const c of candidates.slice(0, 10)) lines.push(`- 등록 대기 할 일: ${c.title} (${c.room || c.who})${c.dueAt ? ` 기한 ${c.dueAt}` : ''}`);
     publishScope('contact', `회신 대기 ${followups.length}명`, lines);
-  }, [followups, missed, candidates, todayText]);
+  }, [followups, awaiting, missed, candidates, todayText]);
 
   const addCallback = (c: CallRecord) => {
     const who = c.name || c.number || '모르는 번호';
@@ -55,7 +63,7 @@ export default function ContactTab() {
 
   if (!loaded) return <View style={{ flex: 1, backgroundColor: t.bg }}><CHeader title="연락" /><ActivityIndicator style={{ marginTop: 40 }} color={t.accent} /></View>;
 
-  const empty = !followups.length && !candidates.length && !missed.length;
+  const empty = !followups.length && !awaiting.length && !candidates.length && !missed.length;
 
   return (
     <View style={{ flex: 1, backgroundColor: t.bg }}>
@@ -83,9 +91,25 @@ export default function ContactTab() {
             followup={f}
             onToggle={() => actions.completeFollowup(f.id)}
             onDelete={() => actions.deleteFollowup(f.id)}
-            onDraft={() => router.navigate({ pathname: '/chat', params: { fill: `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.` } })}
+            onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
           />
         ))}
+
+        {awaiting.length > 0 && <SectionHead title={`받을 것 ${awaiting.length}`} />}
+        {awaiting.length > 0 && <Muted>상대가 보내 주기로 한 것이에요. 상대가 그 방에서 답하면 도로시가 알아채는 대로 빠져요.</Muted>}
+        {awaiting.map((f) => {
+          const due = awaitingDueLabel(f);
+          return (
+            <FollowupRow
+              key={f.id}
+              followup={f}
+              late={due.late}
+              onToggle={() => actions.completeFollowup(f.id)}
+              onDelete={() => actions.deleteFollowup(f.id)}
+              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
+            />
+          );
+        })}
 
         {missed.length > 0 && <SectionHead title={`부재중 전화 · 24시간 ${missed.length}`} />}
         {missed.length > 0 && (
@@ -120,6 +144,13 @@ export default function ContactTab() {
         {candidates.map((c) => (
           <CandidateRow key={c.id} c={c} onApprove={() => actions.approveTodoCandidate(c.id)} onDismiss={() => actions.dismissTodoCandidate(c.id)} />
         ))}
+
+        {/* 도로시가 알아낸 '확인할 기억': 연락은 아니라서 맨 아래 조용한 한 줄. */}
+        {memQueue.length > 0 && (
+          <CCard onPress={() => router.navigate('/memory')} label={`확인할 기억 ${memQueue.length}개`} style={{ paddingVertical: 10 }}>
+            <Muted>🧐 확인할 기억 {memQueue.length}개 · {memQueue[memQueue.length - 1].content} — 맞는지 확인 ›</Muted>
+          </CCard>
+        )}
 
         {calls.state === 'error' && <Muted>통화 기록을 못 불러왔어요.</Muted>}
         {empty && calls.data && <Muted>지금 답할 연락이 없어요 👍</Muted>}

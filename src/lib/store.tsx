@@ -9,10 +9,12 @@ import { setCompanyConfig } from './company';
 import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
 import type { ServerBrainConfig } from './serverBrain';
-import type { ChatTurn, Expense, Followup, JournalEntry, Memory, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
+import type { ChatTurn, Expense, Followup, JournalEntry, Memory, MemorySource, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
 import { archiveChatTurns } from './chatArchive';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
+import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
+import { memoryKey } from './recall';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -47,6 +49,7 @@ const KEYS = {
   styleProfile: 'dorothy.styleProfile',
   journal: 'dorothy.journal',
   voiceAutoSend: 'dorothy.voiceAutoSend',
+  memoryQueue: 'dorothy.memoryQueue',
 };
 const API_KEY = 'dorothy.anthropicApiKey';
 const COMPANY_TOKEN = 'dorothy.companyToken';
@@ -121,6 +124,8 @@ export type AppState = {
   journal: JournalEntry[];
   /** 입력칸을 길게 눌러 말한 뒤 손을 떼면 바로 보낼지(켜짐) / 입력칸에 넣어 고친 뒤 ↑로 보낼지(꺼짐, 기본). */
   voiceAutoSend: boolean;
+  /** '확인할 기억': 도로시가 메시지·통화 등에서 알아낸 사실. 사장님이 맞다고 해야 memories로 옮겨진다. */
+  memoryQueue: Memory[];
 };
 
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
@@ -177,6 +182,7 @@ const initialState: AppState = {
   styleProfile: DEFAULT_STYLE,
   journal: [],
   voiceAutoSend: false,
+  memoryQueue: [],
 };
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -378,6 +384,13 @@ function mergeStoredWithMemory(stored: unknown, memory: unknown): unknown {
   return memory;
 }
 
+/** 저장·받은 함에서 읽은 기억 출처를 확인한다(모양이 이상하면 없음 = '예전 기억'). */
+function cleanSource(v: unknown): MemorySource | undefined {
+  const s = v as MemorySource | undefined;
+  if (!s || typeof s !== 'object' || (s.kind !== 'said' && s.kind !== 'inferred' && s.kind !== 'import')) return undefined;
+  return { kind: s.kind, ...(typeof s.ref === 'string' && s.ref ? { ref: s.ref } : {}), at: typeof s.at === 'string' ? s.at : '' };
+}
+
 function useStoreValue() {
   const [state, setState] = useState<AppState>(initialState);
   const [loaded, setLoaded] = useState(false);
@@ -408,7 +421,7 @@ function useStoreValue() {
       // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
       const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
       const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
-      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend] = await Promise.all([
+      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue] = await Promise.all([
         AsyncStorage.getItem(KEYS.tasks),
         AsyncStorage.getItem(KEYS.followups),
         AsyncStorage.getItem(KEYS.memories),
@@ -443,6 +456,7 @@ function useStoreValue() {
         AsyncStorage.getItem(KEYS.styleProfile),
         AsyncStorage.getItem(KEYS.journal),
         AsyncStorage.getItem(KEYS.voiceAutoSend),
+        AsyncStorage.getItem(KEYS.memoryQueue),
       ]);
       ref.current = {
         tasks: tasks ? JSON.parse(tasks) : [],
@@ -479,6 +493,7 @@ function useStoreValue() {
         styleProfile: styleProfile ? { ...DEFAULT_STYLE, ...JSON.parse(styleProfile) } : DEFAULT_STYLE,
         journal: journal ? JSON.parse(journal) : [],
         voiceAutoSend: voiceAutoSend ? JSON.parse(voiceAutoSend) : false,
+        memoryQueue: memoryQueue ? JSON.parse(memoryQueue) : [],
       };
       await jobs.current.afterLoad(guard);
       setSpeechVoice(ref.current.voiceId);
@@ -568,25 +583,35 @@ function useStoreValue() {
   const mergeIncomingNow = async () => {
     if (!loadedRef.current) return;
     const saved = async (key: StateKey) => (await writes.current.get(key)) !== false;
-    if (!held.current.has('memories')) {
-      const inc = await peekIncoming<Memory>('memories');
+    if (!held.current.has('memories') && !held.current.has('memoryQueue')) {
+      // pending: true 인 것은 백그라운드가 알아낸 사실 → 바로 기억하지 않고 '확인할 기억' 줄로.
+      const inc = await peekIncoming<Memory & { pending?: boolean }>('memories');
       if (inc.keys.length) {
         const cur = ref.current.memories;
-        const ids = new Set(cur.map((m) => m.id));
-        const texts = new Set(cur.map((m) => String(m.content ?? '').replace(/\s/g, '')));
+        const queue = ref.current.memoryQueue ?? [];
+        const dismissed = inc.items.some((m) => m.pending) ? await readDismissedKeys() : new Set<string>();
+        const ids = new Set([...cur, ...queue].map((m) => m.id));
+        const texts = new Set([...cur, ...queue].map((m) => memoryKey(String(m.content ?? ''))));
         const add: Memory[] = [];
+        const ask: Memory[] = [];
         for (const m of inc.items) {
           const text = String(m.content ?? '').trim();
-          const norm = text.replace(/\s/g, '');
-          if (!norm || ids.has(m.id) || texts.has(norm)) continue;
+          const norm = memoryKey(text);
+          if (!norm || ids.has(m.id) || texts.has(norm) || (m.pending && dismissed.has(norm))) continue;
           ids.add(m.id);
           texts.add(norm);
-          add.push({ id: m.id, category: m.category || '기타', content: text, createdAt: m.createdAt || new Date().toISOString() });
+          const source = cleanSource(m.source);
+          const mem: Memory = { id: m.id, category: m.category || '기타', content: text, createdAt: m.createdAt || new Date().toISOString(), ...(source ? { source } : {}) };
+          (m.pending ? ask : add).push(mem);
         }
         let ok = true;
         if (add.length) {
           update('memories', [...cur, ...add]);
           ok = await saved('memories');
+        }
+        if (ask.length) {
+          update('memoryQueue', [...queue, ...ask].slice(-QUEUE_MAX));
+          ok = (await saved('memoryQueue')) && ok;
         }
         if (ok) await clearIncoming(inc.keys);
       }
@@ -623,6 +648,51 @@ function useStoreValue() {
           ok = await saved('styleProfile');
         }
         if (ok) await clearIncomingStyle(st);
+      }
+    }
+    if (!held.current.has('followups')) {
+      // 도로시가 백그라운드에서 찾은 회신 대기·받을 것. 같은 상대(·같은 받을 것)가 이미 열려 있으면 더 쌓지 않는다.
+      const inc = await peekIncoming<Followup>('followups');
+      if (inc.keys.length) {
+        const cur = ref.current.followups;
+        const ids = new Set(cur.map((f) => f.id));
+        const norm = (v: unknown) => String(v ?? '').replace(/\s/g, '').toLowerCase();
+        const add: Followup[] = [];
+        for (const f of inc.items) {
+          if (!String(f.who ?? '').trim() || !String(f.what ?? '').trim() || ids.has(f.id)) continue;
+          const dir = f.direction === 'awaiting' ? 'awaiting' : 'owe';
+          const dup = [...cur, ...add].some(
+            (o) => !o.done && (o.direction ?? 'owe') === dir && norm(o.who) === norm(f.who) && (dir === 'owe' || norm(o.what) === norm(f.what)),
+          );
+          if (dup) continue;
+          ids.add(f.id);
+          add.push({ ...f, direction: dir, done: false, createdAt: f.createdAt || new Date().toISOString(), notificationId: undefined });
+        }
+        let ok = true;
+        if (add.length) {
+          update('followups', [...cur, ...add]);
+          ok = await saved('followups');
+        }
+        if (ok) await clearIncoming(inc.keys);
+      }
+    }
+    if (!held.current.has('chat')) {
+      // 도로시가 먼저 확인해 올린 말(회신 대기·받을 것 묶음). 대화 끝에 붙인다.
+      const inc = await peekIncoming<ChatTurn>('chat');
+      if (inc.keys.length) {
+        const cur = ref.current.chat;
+        const ids = new Set(cur.map((x) => x.id));
+        const add = inc.items
+          .filter((x) => !ids.has(x.id) && typeof x.text === 'string' && x.text.trim())
+          .map((x): ChatTurn => ({ ...x, role: 'assistant', createdAt: x.createdAt || new Date().toISOString(), drafts: Array.isArray(x.drafts) ? x.drafts : undefined }))
+          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+        let ok = true;
+        if (add.length) {
+          update('chat', [...cur, ...add]);
+          ok = await saved('chat');
+          trimChat();
+        }
+        if (ok) await clearIncoming(inc.keys);
       }
     }
   };
@@ -796,10 +866,56 @@ function useStoreValue() {
         return true;
       },
 
-      addMemory(category: string, content: string): Memory {
-        const memory: Memory = { id: newId(), category, content, createdAt: new Date().toISOString() };
+      addMemory(category: string, content: string, source?: MemorySource): Memory {
+        const memory: Memory = { id: newId(), category, content, createdAt: new Date().toISOString(), ...(source ? { source } : {}) };
         update('memories', [...ref.current.memories, memory]);
         return memory;
+      },
+      /** 지금 기억 전체(대화 도중 바뀐 것까지). */
+      getMemories: (): Memory[] => ref.current.memories,
+      /** 지운 기억을 되살린다(같은 id·출처 그대로, 가능하면 원래 자리에). 이미 있으면 그대로. */
+      restoreMemory(m: Memory, index?: number): void {
+        const cur = ref.current.memories;
+        if (!m || cur.some((x) => x.id === m.id)) return;
+        const at = typeof index === 'number' && index >= 0 && index <= cur.length ? index : cur.length;
+        update('memories', [...cur.slice(0, at), m, ...cur.slice(at)]);
+      },
+      /** '확인할 기억'에 넣는다(바로 기억하지 않음). 이미 기억·줄에 있거나 비면 건너뛴다. 넣은 것을 돌려준다. */
+      queueMemories(list: { category: string; content: string; source?: MemorySource }[]): Memory[] {
+        const queue = ref.current.memoryQueue ?? [];
+        const known = new Set([...ref.current.memories, ...queue].map((m) => memoryKey(m.content ?? '')));
+        const fresh: Memory[] = [];
+        for (const f of list) {
+          const content = String(f.content ?? '').trim();
+          const k = memoryKey(content);
+          if (!k || known.has(k)) continue;
+          known.add(k);
+          const at = new Date().toISOString();
+          fresh.push({ id: newId(), category: f.category?.trim() || '기타', content, createdAt: at, source: f.source ?? { kind: 'inferred', at } });
+        }
+        if (fresh.length) update('memoryQueue', [...queue, ...fresh].slice(-QUEUE_MAX));
+        return fresh;
+      },
+      /** 확인할 기억을 '맞아요'로 기억에 넣는다(고쳐서 넣을 수도). 넣은 기억을 돌려준다. */
+      approveQueuedMemory(id: string, patch?: { category?: string; content?: string }): Memory | undefined {
+        const q = (ref.current.memoryQueue ?? []).find((m) => m.id === id);
+        if (!q) return undefined;
+        update('memoryQueue', (ref.current.memoryQueue ?? []).filter((m) => m.id !== id));
+        const content = (patch?.content ?? q.content).trim();
+        if (!content) return undefined;
+        const k = memoryKey(content);
+        const dup = ref.current.memories.find((m) => memoryKey(m.content ?? '') === k);
+        if (dup) return dup;
+        const memory: Memory = { ...q, category: patch?.category?.trim() || q.category || '기타', content, source: q.source ?? { kind: 'inferred', at: q.createdAt } };
+        update('memories', [...ref.current.memories, memory]);
+        return memory;
+      },
+      /** 확인할 기억을 '아니에요'로 버린다(같은 사실을 다시 묻지 않게 적어 둠). remember=false면 적지 않고 줄에서만 뺀다. */
+      dismissQueuedMemory(id: string, remember = true): void {
+        const q = (ref.current.memoryQueue ?? []).find((m) => m.id === id);
+        if (!q) return;
+        update('memoryQueue', (ref.current.memoryQueue ?? []).filter((m) => m.id !== id));
+        if (remember) rememberDismissed([q.content]).catch(() => {});
       },
       deleteMemory(id: string): boolean {
         const exists = ref.current.memories.some((m) => m.id === id);
@@ -955,7 +1071,8 @@ function useStoreValue() {
         const clean = Array.from(new Set(rooms.map((r) => r.trim()).filter(Boolean)));
         update('todoRooms', clean);
         // A removed room's pending candidates are dropped too (spec: 방을 끄면 그 기록도 지움).
-        update('todoCandidates', ref.current.todoCandidates.filter((c) => clean.some((r) => c.room.includes(r) || r.includes(c.room))));
+        // 통화 요약·회의 녹음에서 찾은 후보(source 'call'·'meeting')는 방과 상관없으니 남긴다.
+        update('todoCandidates', ref.current.todoCandidates.filter((c) => !!c.source || clean.some((r) => c.room.includes(r) || r.includes(c.room))));
       },
       /** Adds detected to-dos awaiting approval, skipping ones already pending or clearly duplicated. */
       addTodoCandidates(list: Omit<TodoCandidate, 'id' | 'createdAt'>[]): number {
@@ -982,29 +1099,54 @@ function useStoreValue() {
       async reloadTodoCandidates() {
         await jobs.current.mergeIncoming().catch(() => {});
       },
-      /** Approves a candidate: a task when it has a time, else a 회신 대기 followup. Then removes it. */
-      async approveTodoCandidate(id: string): Promise<void> {
-        const c = ref.current.todoCandidates.find((x) => x.id === id);
-        if (!c) return;
-        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: c.room ? `${c.room}` : undefined });
-        else a.addFollowup({ who: c.who || c.room, what: c.title, source: c.room || '카톡' });
+      /** Approves a candidate: a task when it has a time, else a 회신 대기 followup. Then removes it. patch.title = 사장님이 고친 제목. */
+      async approveTodoCandidate(id: string, patch?: { title?: string }): Promise<void> {
+        const found = ref.current.todoCandidates.find((x) => x.id === id);
+        if (!found) return;
+        const title = patch?.title?.trim();
+        const c = title ? { ...found, title } : found;
+        const from = [c.room, c.shipment].filter(Boolean).join(' · ');
+        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: from || undefined });
+        else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
 
-      addFollowup(input: { who: string; what: string; source?: string }): Followup {
+      addFollowup(input: {
+        who: string;
+        what: string;
+        source?: string;
+        direction?: Followup['direction'];
+        dueAt?: string;
+        dueNote?: string;
+        via?: Followup['via'];
+      }): Followup {
         // Skip an obvious duplicate (same person + same thing still open).
         const dup = ref.current.followups.find((f) => !f.done && f.who === input.who && f.what === input.what);
         if (dup) return dup;
         const followup: Followup = { id: newId(), done: false, createdAt: new Date().toISOString(), ...input };
         update('followups', [...ref.current.followups, followup]);
+        // 기한이 있는 '해 줄 것'은 그 시각에 알림. 받을 것은 기한이 지나면 도로시가 재촉 초안과 함께 알린다(백그라운드).
+        const due = followup.dueAt ? Date.parse(followup.dueAt) : NaN;
+        if (followup.direction !== 'awaiting' && due > Date.now()) {
+          (async () => {
+            const nid = await scheduleReminder(`📮 ${followup.who} · ${followup.what}`, '회신할 시간이에요', new Date(due), { channel: 'todo' }).catch(() => undefined);
+            if (!nid) return;
+            const now = ref.current.followups.find((f) => f.id === followup.id);
+            if (!now || now.done) await cancelReminder(nid);
+            else update('followups', ref.current.followups.map((f) => (f.id === followup.id ? { ...f, notificationId: nid } : f)));
+          })().catch(() => {});
+        }
         return followup;
       },
       completeFollowup(id: string): boolean {
-        const exists = ref.current.followups.some((f) => f.id === id);
-        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true } : f)));
-        return exists;
+        const f0 = ref.current.followups.find((f) => f.id === id);
+        if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
+        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true, notificationId: undefined } : f)));
+        return !!f0;
       },
       deleteFollowup(id: string) {
+        const f0 = ref.current.followups.find((f) => f.id === id);
+        if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
         update('followups', ref.current.followups.filter((f) => f.id !== id));
       },
 
@@ -1020,7 +1162,10 @@ function useStoreValue() {
         const known = new Set(ref.current.memories.map((m) => m.content.trim()));
         const newMemories = (data.memories ?? [])
           .filter((m) => m.content?.trim() && !known.has(m.content.trim()))
-          .map((m) => ({ id: newId(), category: m.category?.trim() || '기타', content: m.content.trim(), createdAt: new Date().toISOString() }));
+          .map((m) => {
+            const at = new Date().toISOString();
+            return { id: newId(), category: m.category?.trim() || '기타', content: m.content.trim(), createdAt: at, source: { kind: 'import' as const, at } };
+          });
         update('memories', [...ref.current.memories, ...newMemories]);
 
         const taskKey = (t: { title: string; dueAt?: string }) => `${t.title.trim()}|${t.dueAt ? new Date(t.dueAt).getTime() : ''}`;
@@ -1174,12 +1319,16 @@ function useStoreValue() {
        * covers is worked out from where that turn is now. If it is gone (대화를 지움), the summary is stale
        * and is dropped.
        */
-      setChatSummary: (summary: string, lastId: string) => {
+      setChatSummary: (summary: string, lastId: string, basedOn?: string) => {
         const at = ref.current.chat.findIndex((t) => t.id === lastId);
         if (at < 0) return;
+        // 요약을 쓰는 사이 사장님이 기억 화면에서 요약을 고쳤으면 덮어쓰지 않는다(다음 접기 때 고친 것에 이어 붙음).
+        if (basedOn !== undefined && (ref.current.chatSummary ?? '') !== basedOn) return;
         update('chatSummary', summary);
         update('chatSummaryUpto', at + 1);
       },
+      /** 기억 화면에서 사장님이 대화 요약을 직접 고칠 때(접은 범위는 그대로). */
+      setChatSummaryText: (text: string) => update('chatSummary', text.trim()),
       clearChat: () => {
         update('chat', []);
         update('chatSummary', '');
@@ -1188,6 +1337,13 @@ function useStoreValue() {
       /** ⏹ 멈춤으로 보낸 말을 되돌릴 때: 그 턴 하나만 대화에서 뺀다(아무 작업도 안 된 경우에만 호출). */
       removeChatTurn: (id: string) => {
         update('chat', ref.current.chat.filter((t) => t.id !== id));
+      },
+      /** 도로시가 먼저 써 둔 초안 카드를 보냈거나 취소했다고 적는다(다시 뜨지 않게). */
+      setChatDraftStatus: (turnId: string, draftId: string, status: 'sent' | 'cancelled') => {
+        update(
+          'chat',
+          ref.current.chat.map((t) => (t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)) } : t)),
+        );
       },
     };
     return a;

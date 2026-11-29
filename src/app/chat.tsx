@@ -8,8 +8,15 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuAction, type MenuAnchor } from '../components/MessageMenu';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
+import { checkImage } from '../lib/imageCheck';
 import { plainText, widestTable } from '../lib/markdown';
+import { useNavReady } from '../lib/useNavReady';
+import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
+import { setCiteHandler, showTurnSnippet } from '../lib/citeLink';
+import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
+import { hasTurnExtras, TurnExtras } from '../layouts/a/TurnExtras';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -40,6 +47,7 @@ import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 
 import { Input } from '../components/ui';
+import { ChoiceSheet } from '../components/ChoiceSheet';
 import { RichMessage } from '../components/RichMessage';
 
 /** 카톡식 답글의 인용 줄: 어떤 말에 답하는지 메시지 안에 작게 보여준다. */
@@ -58,12 +66,12 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
   );
 }
 import { chat, describeError, describeToolRun, executePendingAction, PLAN_REQUEST, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
-import { SendConfirmCard } from '../components/SendConfirmCard';
+import { pendingLabel, SendConfirmCard } from '../components/SendConfirmCard';
 import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
 import { planData } from '../lib/inbox';
-import { MAX_IMAGE_B64, watchShares } from '../lib/sharedIntake';
+import { watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
@@ -71,8 +79,10 @@ import { subscribeDraftHandoff, takePendingDraft, type DraftHandoff } from '../l
 import { getChatScope } from '../lib/chatScope';
 import { logError } from '../lib/errorLog';
 import { readAttachment, type Attached } from '../lib/fileRead';
-import type { ChatTurn } from '../lib/types';
+import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
+import { awaitingFromSend, sameName } from '../lib/waiting';
+import { recordDorothySend } from '../lib/waitingTask';
 import { useTheme } from '../lib/theme';
 import { extractWakeCommand, isSpeaking, setVoiceHints, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceHints, voiceInputAvailable } from '../lib/voice';
 import { acceptRefinement } from '../lib/voiceGuard';
@@ -82,43 +92,8 @@ import { buildVoiceVocab, loadVoiceVocab, peopleNames, recordCorrections, subscr
 type Phase = 'off' | 'wake' | 'command' | 'busy';
 type Img = { uri: string; base64: string; mediaType: string };
 
-/**
- * The real image type from the base64 bytes — the photo picker often reports the wrong mimeType
- * (e.g. "image/png" for a JPEG screenshot), which makes the Claude API reject the upload (400).
- * Null for a format Claude can't read (HEIC, BMP …): labelled image/jpeg it would fail the turn.
- */
-function sniffMedia(b64: string): string | null {
-  if (b64.startsWith('/9j/')) return 'image/jpeg';
-  if (b64.startsWith('iVBORw0KGgo')) return 'image/png';
-  if (b64.startsWith('R0lGOD')) return 'image/gif';
-  if (b64.startsWith('UklGR')) return 'image/webp';
-  return null;
-}
-
-/** HEIC/HEIF(아이폰·일부 갤럭시의 기본 사진 형식)인지: 파일 맨 앞 'ftyp' 상자의 브랜드로 본다. */
-function isHeic(b64: string): boolean {
-  try {
-    const head = atob(b64.slice(0, 16));
-    return head.slice(4, 8) === 'ftyp' && /^(hei|hev|mif1|msf1)/.test(head.slice(8, 12));
-  } catch {
-    return false;
-  }
-}
-
-/** Claude가 받는 사진의 가로·세로 한도(넘으면 요청이 거절된다). */
-const MAX_IMAGE_SIDE = 8000;
-
-/**
- * 사진 한 장을 붙여도 되는지 본다. 크기·형식이 안 맞으면 보내 봐야 그 턴 전체가 실패하므로, 붙이지 않고
- * 사장님께 보일 한 줄 이유만 돌려준다.
- */
-function checkImage(uri: string, base64: string, width?: number, height?: number): { img?: Img; note?: string } {
-  if (base64.length > MAX_IMAGE_B64) return { note: '사진이 너무 커요(5MB 넘음). 화면을 캡처하거나 줄여서 보내 주세요.' };
-  if ((width ?? 0) > MAX_IMAGE_SIDE || (height ?? 0) > MAX_IMAGE_SIDE) return { note: '사진 해상도가 너무 높아요(가로·세로 8000픽셀 넘음). 화면을 캡처하거나 나눠서 보내 주세요.' };
-  const mediaType = sniffMedia(base64);
-  if (!mediaType) return { note: isHeic(base64) ? 'HEIC 사진은 JPG로 바꿔서 보내 주세요' : '이 형식의 사진은 읽을 수 없어요. JPG·PNG로 바꿔서 보내 주세요.' };
-  return { img: { uri, base64, mediaType } };
-}
+/** 도로시가 먼저 써 둔 초안 카드는 이 시간 동안만 띄운다(그 뒤엔 때가 지난 답장). */
+const DRAFT_TTL_MS = 48 * 60 * 60 * 1000;
 
 // '+' 첨부 메뉴는 사진·카메라·파일만 고른다. 미리 써 둔 안내문은 넣지 않는다:
 // 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다(사진만 보내면 send()의 기본 질문이 붙는다).
@@ -132,6 +107,8 @@ const SLIDE_CANCEL_PX = 80;
 const OPEN_DICTATE_IDLE = { afterSpeechMs: 2500, silentMs: 8000 };
 /** 🎤 받아쓰기는 생각할 시간을 넉넉히 두고, 오래 조용하면 마이크를 끈다. */
 const TAP_DICTATE_IDLE = { afterSpeechMs: 20000, silentMs: 20000 };
+/** 내 말 앞에 붙는 첨부 표시(📷·📎). 수정·복사 땐 뺀다. */
+const ATTACH_TAGS = /^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/;
 
 /** 새 대화 첫 화면 인사: 시간대 + 사장님 이름(있으면). 클로드처럼 이름으로 맞아 준다. */
 function greetLine(name: string): string {
@@ -151,6 +128,10 @@ export default function Chat() {
   const [pending, setPending] = useState<PendingAction[]>([]);
   // 방금 한 일 되돌리기(일정 만들기·할 일/기억 삭제). 다음 메시지를 보낼 때까지 남는다.
   const [undos, setUndos] = useState<Undoable[]>([]);
+  // 기억 알림 줄('🧠 기억했어요 · 보기 / 취소'). 다음 메시지를 보낼 때까지 남는다.
+  const [memNotes, setMemNotes] = useState<ShownNote[]>([]);
+  // 출처 링크로 찾아간 말(잠깐 테두리로 표시).
+  const [flashId, setFlashId] = useState<string | null>(null);
   // 지금 진행 중인 요청: ⏹ 멈춤 때 보낸 말을 되돌리거나, 이미 한 일을 알려 주려고 기억해 둔다.
   const inflight = useRef<{ controller: AbortController; turnId?: string; text: string; imgs: Img[]; atts: Attached[]; wrote: string[] } | null>(null);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
@@ -169,6 +150,8 @@ export default function Chat() {
   const [images, setImages] = useState<Img[]>([]);
   // 파일 첨부(PDF·엑셀·워드·텍스트 등). PDF는 Claude가 직접 읽고, 나머지는 내용을 뽑아 전달.
   const [files, setFiles] = useState<Attached[]>([]);
+  // ＋ 첨부 메뉴(사진·카메라·파일·회의 녹음). 안드로이드 알림창은 버튼 3개까지라 작은 고르기 창을 쓴다.
+  const [plusOpen, setPlusOpen] = useState(false);
   // 앞서 보낸 첨부 파일(다음 메시지에도 다시 붙임). 대화를 지우면 함께 놓는다.
   const [carried, setCarried] = useState<Carried[]>([]);
   const carriedLive = state.chat.length ? carried : [];
@@ -177,9 +160,15 @@ export default function Chat() {
     const id = setTimeout(() => setCarried([]), CARRY_MAX_MS);
     return () => clearTimeout(id);
   }, [carried]);
-  // 📋 복사 직후 잠깐 '✓ 복사됨'을 보여줄 메시지 id · '글자 선택' 창에 띄운 글(null이면 닫힘).
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  // '글자 선택' 창에 띄운 글(null이면 닫힘).
   const [selectText, setSelectText] = useState<string | null>(null);
+  // 말풍선을 길게 누르면 뜨는 팝업 메뉴(카톡처럼): 대상 메시지와 말풍선 자리. null이면 닫힘.
+  const [menu, setMenu] = useState<{ item: ChatTurn; anchor: MenuAnchor } | null>(null);
+  // '복사했어요' 같은 짧은 알림(잠깐 떴다 사라짐).
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 목록을 손가락으로 끄는 중·관성으로 미끄러지는 중엔 길게 누르기를 받지 않는다(스크롤하다 메뉴가 뜨지 않게).
+  const scrollGate = useRef({ dragging: false, until: 0 });
   const insets = useSafeAreaInsets();
   // The phone brain streams its reply; show it as it is written.
   const [streaming, setStreaming] = useState('');
@@ -227,6 +216,9 @@ export default function Chat() {
   const abortRef = useRef<AbortController | null>(null);
   const router = useRouter();
   const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string }>();
+  // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
+  // router.setParams가 오류를 낸다. 아래 링크 파라미터 처리는 내비게이터가 준비된 뒤에만 한다.
+  const navReady = useNavReady();
   const canListen = voiceInputAvailable();
 
   // 제안 문구는 저절로 바뀌지 않는다: [적용]을 누르려는 순간 다른 문구로 바뀌면 원치 않는 게 들어가므로.
@@ -475,7 +467,7 @@ export default function Chat() {
   // Opened with ?voice=1 (home mic button, "listen on open") or ?voice=standby: start right away.
   // Kept separate from the blur cleanup above so clearing the param doesn't switch standby back off.
   useEffect(() => {
-    if (!params.voice || !canListen) return;
+    if (!params.voice || !canListen || !navReady) return;
     const requested = params.voice;
     router.setParams({ voice: undefined });
     if (requested === 'standby') {
@@ -485,24 +477,24 @@ export default function Chat() {
       voice.dictateStart({ idle: OPEN_DICTATE_IDLE, quiet: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.voice]);
+  }, [params.voice, navReady]);
 
   // Opened with ?plan=1 (the "내일 할 일" button or the nightly reminder): ask for tomorrow's plan
   // with the day's messages and calls attached to this one turn.
   useEffect(() => {
-    if (!params.plan || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.plan || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ plan: undefined });
     (async () => {
       const data = await planData(getState().model === 'local' ? 2500 : 12000).catch(() => null);
       sendRef.current(PLAN_REQUEST, false, data ?? undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.plan, loaded]);
+  }, [params.plan, loaded, navReady]);
 
   // Opened with ?fill=<글> (e.g. a shipment page button): only puts the text in the input — nothing
   // is sent until the owner edits or taps ↑ (no one-tap canned prompts).
   useEffect(() => {
-    if (!params.fill) return;
+    if (!params.fill || !navReady) return;
     const text = params.fill;
     router.setParams({ fill: undefined });
     // 한 박자 뒤에 넣는다(파라미터를 지우는 렌더와 겹치지 않게). 정리 함수로 취소하지 않는다: 위 setParams가 곧바로 다시 돌린다.
@@ -511,7 +503,7 @@ export default function Chat() {
       inputRef.current?.focus();
     }, 80);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.fill]);
+  }, [params.fill, navReady]);
 
   // 다른 화면(오늘 피드의 줄·아래 고정 입력창)에서 넘긴 것: 글은 입력칸에만 넣고(보내지 않음),
   // 필요하면 키보드를 띄우거나 ＋ 첨부 메뉴를 연다. 매 렌더의 최신 함수를 ref로 부른다(오래된 state를 쓰지 않게).
@@ -545,16 +537,16 @@ export default function Chat() {
 
   // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
   useEffect(() => {
-    if (!params.ask || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.ask || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     const text = params.ask;
     router.setParams({ ask: undefined });
     sendRef.current(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.ask, loaded]);
+  }, [params.ask, loaded, navReady]);
 
   // Opened with ?call=1 after a call recording was transcribed: summarize it and pull out tasks.
   useEffect(() => {
-    if (!params.call || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.call || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ call: undefined });
     (async () => {
       const transcript = await AsyncStorage.getItem('dorothy.pendingCall').catch(() => null);
@@ -564,12 +556,12 @@ export default function Chat() {
       sendRef.current('방금 통화 녹음 내용이에요. 핵심 내용을 짧게 요약하고, 내가 해야 할 일·약속·회신할 사람을 정리해 줘. 확실한 할 일은 등록해 줘.', false, extra);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.call, loaded]);
+  }, [params.call, loaded, navReady]);
 
   // Opened with ?weekly=1 (the weekly-report notification or the settings button): generate the
   // weekly business review and post it into the chat.
   useEffect(() => {
-    if (!params.weekly || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.weekly || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ weekly: undefined });
     (async () => {
       if (busy || abortRef.current) return;
@@ -594,7 +586,7 @@ export default function Chat() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.weekly, loaded]);
+  }, [params.weekly, loaded, navReady]);
 
   // '공유 → 도로시': a photo, message or file shared from KakaoTalk etc. lands in the input as an
   // attachment, with no text added. Dorothy works out what to do from what was sent; nothing is sent
@@ -768,6 +760,7 @@ export default function Chat() {
     // 새 메시지를 보내면 이전 확인 카드·되돌리기는 정리한다(카드는 눌러야만 보내지므로 아무것도 안 보내진다).
     setPending([]);
     setUndos([]);
+    setMemNotes([]);
     setStatus('');
     // Snapshot before appending so the new message is not sent twice.
     const snapshot = getState();
@@ -802,7 +795,8 @@ export default function Chat() {
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
     try {
       // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
-      const scoped = getChatScope()?.context;
+      const scope = getChatScope();
+      const scoped = scope?.context;
       const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
         extra: [extra, scoped].filter(Boolean).join('\n\n') || undefined,
@@ -826,6 +820,12 @@ export default function Chat() {
         },
         // 멈춘 뒤 끝난 작업도 되돌릴 수 있게 항상 남긴다.
         onUndoable: (u) => setUndos((l) => [...l, u]),
+        // 기억 출처(이 말의 턴 id)와 "기억해 / 기억하지 마"는 사장님이 쓴 말로만 본다(인용·첨부 내용 빼고).
+        turnId: sentTurn?.role === 'user' ? sentTurn.id : undefined,
+        ownText: message,
+        // 오늘 메시지·통화 녹음 같은 자료(extra)는 남이 쓴 글이다. '화면 기준' 요약(scoped)은 아니다 — 회의 받아쓰기는 남의 말.
+        outsideText: !!extra || !!scope?.outside,
+        onMemoryNote: (n) => setMemNotes((l) => [...l, { note: n }]),
         onModel: (m) => {
           usedModel = m;
         },
@@ -852,17 +852,77 @@ export default function Chat() {
     }
   };
 
+  /**
+   * 확인 카드로 보낸 뒤: 도로시가 보낸 것으로 적고(그 방은 답한 것으로 본다), 보낸 글이 '보내 달라'는 요청이면
+   * 받을 것으로 넣는다. 넣었으면 확인 줄에 붙일 한 마디를 돌려준다.
+   */
+  const afterSent = (a: PendingAction): string => {
+    // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
+    if (a.kind === 'devRequest') return '';
+    recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
+    const aw = awaitingFromSend(a, getState().sailings, Date.now());
+    // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
+    if (!aw || getState().followups.some((x) => !x.done && x.direction === 'awaiting' && sameName(x.who, aw.who) && x.what === aw.what)) return '';
+    const f = actions.addFollowup(aw);
+    return `\n📥 받을 것에 넣었어요: ${f.who} — ${f.what}${f.dueNote ? ` (${f.dueNote})` : ''}`;
+  };
   /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
   const confirmSend = async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}` });
+    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+  };
+  /** 도로시가 먼저 써 둔 초안(백그라운드 확인) → 확인 카드에 넣을 보낼 것. */
+  const draftAction = (d: ChatDraft): PendingAction =>
+    d.kind === 'gmail'
+      ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId }
+      : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
+  /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
+  const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
+    const res = await executePendingAction(a);
+    if (!res.ok) throw new Error(res.message);
+    actions.setChatDraftStatus(turnId, d.id, 'sent');
+    const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
+    const own = open.find((f) => f.id === d.followupId);
+    if (own) actions.completeFollowup(own.id);
+    else if (d.followupId && d.who) for (const f of open.filter((x) => x.id.startsWith('wr-') && sameName(x.who, d.who!))) actions.completeFollowup(f.id);
+    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+  };
+  const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
+    tap();
+    actions.setChatDraftStatus(turnId, d.id, 'cancelled');
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'kakao' ? d.who || a.room : pendingLabel(a)})` });
+  };
+  /** 바로 답장이 안 돼 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
+  const sharedPrepared = (turnId: string, d: ChatDraft) => () => {
+    actions.setChatDraftStatus(turnId, d.id, 'sent');
+    actions.appendChat({ role: 'assistant', text: '📤 공유 화면을 열었어요 — 방을 고르고 전송을 눌러 주세요.' });
+  };
+  /**
+   * 이 도로시 말에 붙은, 아직 보내거나 취소하지 않은 초안 카드들(48시간 안의 것만). A 화면이 올린 말이면
+   * 아침 인사의 항목 줄·할 일 후보 체크 줄도 함께(TurnExtras).
+   */
+  const draftCards = (item: ChatTurn) => {
+    const extras = hasTurnExtras(item) ? <TurnExtras key="a-extras" item={item} /> : null;
+    const list = Array.isArray(item.drafts) ? item.drafts.filter((d) => d && !d.status) : [];
+    if (!list.length || !(Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS)) return extras;
+    const cards = list.map((d) => (
+      <SendConfirmCard
+        key={d.id}
+        action={draftAction(d)}
+        onSend={sendPrepared(item.id, d)}
+        onCancel={cancelPrepared(item.id, d)}
+        shareVia={d.kind === 'kakao' && (!d.app || d.app === '카카오톡') ? 'kakao' : 'system'}
+        onShared={sharedPrepared(item.id, d)}
+      />
+    ));
+    return extras ? [extras, ...cards] : cards;
   };
   const cancelSend = (a: PendingAction) => {
     tap();
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : `카톡 · ${a.room}`})` });
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${pendingLabel(a)})` });
   };
   /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
   const undo = async (u: Undoable) => {
@@ -874,6 +934,52 @@ export default function Chat() {
       Alert.alert('되돌리지 못했어요', describeError(e));
     }
   };
+
+  /** 🧠 기억 알림의 취소: 방금 저장·수정·삭제한 기억을 되돌리고, 그 줄은 '…했어요'로 바꾼다. */
+  const undoMemory = (n: MemoryNote) => {
+    tap();
+    const done = undoNote(n, actions);
+    setMemNotes((l) => l.map((x) => (x.note.id === n.id ? { ...x, done } : x)));
+  };
+  const openMemory = (n: MemoryNote) => {
+    tap();
+    const id = noteMemoryId(n);
+    router.navigate(id ? { pathname: '/memory', params: { id } } : '/memory');
+  };
+
+  // 출처 링크 [11월 20일 대화](turn:ID): 불러온 대화에 있으면 그 말로 스크롤해 잠깐 표시하고,
+  // 보관함으로 옮겨진 옛 대화면 그 대목을 창으로 보여 준다.
+  const jumpRef = useRef<(id: string) => void>(() => {});
+  const jumpRetries = useRef(0);
+  useEffect(() => {
+    jumpRef.current = (id: string) => {
+      const chat = getState().chat;
+      const idx = chat.findIndex((x) => x.id === id);
+      if (idx < 0) {
+        showTurnSnippet(id, chat).catch(() => {});
+        return;
+      }
+      router.navigate('/chat');
+      const hidden = !showAllHistory && chat.length > COLLAPSE_AFTER ? chat.length - VISIBLE_RECENT : 0;
+      if (idx < hidden) setShowAllHistory(true);
+      const index = idx < hidden ? idx : idx - hidden;
+      atBottom.current = false; // 새 글이 와도 맨 아래로 끌어내리지 않게
+      jumpRetries.current = 0;
+      setFlashId(id);
+      // 펼친 목록이 아직 안 그려졌으면(범위 밖) 한 번 더 기다렸다가. 그래도 안 되면 그 대목을 창으로.
+      const go = (tries: number) => {
+        try {
+          list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.2 });
+        } catch {
+          if (tries > 0) setTimeout(() => go(tries - 1), 400);
+          else showTurnSnippet(id, getState().chat).catch(() => {});
+        }
+      };
+      setTimeout(() => go(2), 250);
+      setTimeout(() => setFlashId((f) => (f === id ? null : f)), 2600);
+    };
+  });
+  useEffect(() => setCiteHandler((id) => jumpRef.current(id)), []);
 
   /** 🖼️ 메시지(견적·표·그래프 포함)를 화면 밖 카드로 그려 PNG로 캡처하고 공유창을 연다. */
   const saveAsImage = (item: ChatTurn) => {
@@ -896,16 +1002,18 @@ export default function Chat() {
 
   const shotWidth = imageTarget && imageTarget.role !== 'user' ? Math.min(720, Math.max(360, widestTable(imageTarget.text, 14) + 36)) : 360;
 
-  /** 📋 복사: 공유창 없이 바로 클립보드로. 잠깐 '✓ 복사됨'으로 바뀐다. */
-  const copyMessage = async (item: ChatTurn, text: string) => {
+  const showToast = (msg: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(msg);
+    toastTimer.current = setTimeout(() => setToast(''), 1600);
+  };
+
+  /** 복사: 공유창 없이 바로 클립보드로. 잠깐 '복사했어요'가 뜬다(클립보드가 없는 옛 빌드면 공유창). */
+  const copyMessage = async (text: string) => {
     tap();
     if (!text) return;
-    if (await copyToClipboard(text)) {
-      setCopiedId(item.id);
-      setTimeout(() => setCopiedId((id) => (id === item.id ? null : id)), 1500);
-    } else {
-      Share.share({ message: text }).catch(() => {});
-    }
+    if (await copyToClipboard(text)) showToast('복사했어요');
+    else Share.share({ message: text }).catch(() => {});
   };
 
   /**
@@ -940,9 +1048,52 @@ export default function Chat() {
   /** ✏️ 수정: 내가 보낸 말을 입력칸으로 가져온다(앞의 📷·📎 표시는 뺀다). 고쳐서 ↑로 다시 보내면 된다. */
   const editMine = (text: string) => {
     tap();
-    setDraft(text.replace(/^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/, ''));
+    setDraft(text.replace(ATTACH_TAGS, ''));
     setTimeout(() => inputRef.current?.focus(), 50);
   };
+
+  /** 말풍선 길게 누르기: 목록이 멈춰 있을 때만 메뉴를 띄운다(가벼운 진동). */
+  const canOpenMenu = () => !scrollGate.current.dragging && Date.now() > scrollGate.current.until;
+  const openMenu = (item: ChatTurn, rect: BubbleRect, touchY: number) => {
+    tap();
+    setMenu({ item, anchor: { rect, touchY, align: item.role === 'user' ? 'right' : 'left' } });
+  };
+  /** 메뉴 항목: 도로시 말 = 복사·글자 선택·답장·공유·이미지로 저장, 내 말 = 복사·글자 선택·수정·답장. 하는 일은 예전 버튼 그대로. */
+  const menuActions = (item: ChatTurn): MenuAction[] => {
+    const mine = item.role === 'user';
+    const text = mine ? item.text : plainText(item.text);
+    const copy: MenuAction = { key: 'copy', label: '복사', icon: 'copy', onPress: () => copyMessage(mine ? item.text.replace(ATTACH_TAGS, '') || item.text : text) };
+    // 글자 선택: 말 전체를 한 덩어리 글로 띄워, 여러 줄·표까지 원하는 만큼 골라 복사.
+    const select: MenuAction = { key: 'select', label: '글자 선택', icon: 'select', onPress: () => { tap(); setSelectText(text || '(고를 글자가 없어요)'); } };
+    // 카톡식 답장: 입력칸 위에 인용을 띄운다.
+    const reply: MenuAction = {
+      key: 'reply',
+      label: '답장',
+      icon: 'reply',
+      onPress: () => { tap(); setReplyTo({ role: item.role, text: (mine ? item.text : text || '(그래프·사진)').replace(/\s+/g, ' ').slice(0, 300) }); },
+    };
+    if (mine) return [copy, select, { key: 'edit', label: '수정', icon: 'edit', onPress: () => editMine(item.text) }, reply];
+    return [
+      copy,
+      select,
+      reply,
+      { key: 'share', label: '공유', icon: 'share', onPress: () => { tap(); shareOut(item.text); } },
+      { key: 'image', label: '이미지로 저장', icon: 'image', onPress: () => saveAsImage(item) },
+    ];
+  };
+  /** 말풍선 하나(목록과 메뉴에 띄우는 사본이 같이 쓴다). */
+  const bubble = (item: ChatTurn, flash = false) =>
+    item.role === 'user' ? (
+      <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }, flash && { borderWidth: 2, borderColor: t.accent }]}>
+        {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
+        <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
+      </View>
+    ) : (
+      <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }, flash && { borderWidth: 2, borderColor: t.accent }]}>
+        {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
+        <RichMessage text={item.text} color={t.text} />
+      </View>
+    );
 
   // 업데이트 뒤 처음 열면 '새로 생긴 기능'을 한 번만 도로시 말로 보여 준다(저장소를 다 읽은 뒤에만 — 덮어쓰기 방지).
   useEffect(() => {
@@ -991,16 +1142,10 @@ export default function Chat() {
     setPtt(false);
   };
 
-  // ＋ 버튼: 사진·카메라·파일 첨부 메뉴(미리 써 둔 문장은 넣지 않는다).
+  // ＋ 버튼: 사진·카메라·파일 첨부 + 회의 녹음 메뉴(미리 써 둔 문장은 넣지 않는다).
   const plusMenu = () => {
     tap();
-    Alert.alert('첨부', '무엇을 보여드릴까요?', [
-      { text: '🖼️ 사진 보여주기', onPress: () => chooseImage() },
-      { text: '📷 카메라로 찍기', onPress: () => router.push('/camera') },
-      { text: '📎 파일 (PDF·엑셀·문서)', onPress: () => pickFile() },
-      { text: '취소', style: 'cancel' },
-      // 안드로이드 알림창은 버튼 3개까지만 보여서 '취소'가 안 보인다: 바깥을 누르거나 뒤로 가기로 닫히게.
-    ], { cancelable: true });
+    setPlusOpen(true);
   };
 
   return (
@@ -1036,7 +1181,25 @@ export default function Chat() {
           atBottom.current = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80;
         }}
         scrollEventThrottle={100}
+        // 끄는 중·관성 스크롤 중엔 말풍선 길게 누르기를 막는다(관성 끝 알림이 안 와도 1.5초 뒤엔 풀림).
+        onScrollBeginDrag={() => { scrollGate.current.dragging = true; }}
+        onScrollEndDrag={() => { scrollGate.current = { dragging: false, until: Date.now() + 150 }; }}
+        onMomentumScrollBegin={() => { scrollGate.current.until = Date.now() + 1500; }}
+        onMomentumScrollEnd={() => { scrollGate.current.until = 0; }}
         onContentSizeChange={() => atBottom.current && list.current?.scrollToEnd({ animated: true })}
+        // 출처 링크로 아직 그려지지 않은 먼 말로 갈 때: 대략 그 자리로 간 뒤 다시 맞춘다.
+        onScrollToIndexFailed={(info) => {
+          if (jumpRetries.current++ > 3) return;
+          list.current?.scrollToOffset({ offset: Math.max(0, info.averageItemLength * info.index), animated: false });
+          setTimeout(() => {
+            try {
+              list.current?.scrollToIndex({ index: info.index, animated: true, viewPosition: 0.2 });
+            } catch {
+              // 목록이 그 사이 바뀜 — 대략 그 자리에 둔다
+            }
+          }, 150);
+        }}
+        extraData={flashId}
         onLayout={() => atBottom.current && list.current?.scrollToEnd({ animated: false })}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
@@ -1049,59 +1212,26 @@ export default function Chat() {
         }
         renderItem={({ item }) => {
           const mine = item.role === 'user';
-          // 말풍선을 길게 누르면 OS가 글자를 선택하게 둔다(원하는 부분만 복사). 따로 답장 가로채기 없음.
-          if (mine) {
-            return (
-              <View style={{ alignSelf: 'flex-end', maxWidth: '86%' }}>
-                <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }]}>
-                  {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
-                  <Text selectable style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
-                </View>
-                {/* 내 말 아래 한 줄: ✏️ 수정(입력칸으로 가져와 고쳐 다시 보내기) · ↩ 답장(카톡식, 길게 누르기는 부분 복사용이라 버튼으로). */}
-                <View style={[styles.actions, { alignSelf: 'flex-end' }]}>
-                  <Pressable onPress={() => editMine(item.text)} hitSlop={6} style={styles.copyBtn}>
-                    <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✏️ 수정</Text>
-                  </Pressable>
-                  <Pressable onPress={() => { tap(); setReplyTo({ role: 'user', text: item.text.replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
-                    <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          }
-          return (
-            <View style={{ alignSelf: 'flex-start', maxWidth: '92%' }}>
-              <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
-                {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
-                <RichMessage text={item.text} color={t.text} />
-              </View>
-              <View style={styles.actions}>
-                <Pressable onPress={() => copyMessage(item, plainText(item.text))} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: copiedId === item.id ? t.accent : t.subtext, fontSize: 12, fontWeight: '600' }}>{copiedId === item.id ? '✓ 복사됨' : '📋 복사'}</Text>
-                </Pressable>
-                {/* 글자 선택: 답 전체를 한 덩어리 글로 띄워, 여러 줄·표까지 원하는 만큼 골라 복사. */}
-                <Pressable onPress={() => { tap(); setSelectText(plainText(item.text) || '(고를 글자가 없어요)'); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✂️ 글자 선택</Text>
-                </Pressable>
-                <Pressable onPress={() => { tap(); shareOut(item.text); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>📤 공유</Text>
-                </Pressable>
-                <Pressable onPress={() => saveAsImage(item)} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>🖼️ 이미지</Text>
-                </Pressable>
-                {/* 카톡식 답장: 말풍선 길게 누르기는 '부분 복사'에 양보했으니 버튼으로 연다. */}
-                <Pressable onPress={() => { tap(); setReplyTo({ role: 'assistant', text: (plainText(item.text) || '(그래프·사진)').replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
-                </Pressable>
-              </View>
+          // 말풍선 아래 버튼 줄은 없다: 말풍선을 길게 누르면(카톡처럼) 복사·글자 선택·답장… 팝업 메뉴가 뜬다.
+          // 도로시가 먼저 써 둔 답장·재촉 초안(cards)은 말풍선 아래 화면 폭으로(보내기는 사장님이 눌러야만).
+          const cards = mine ? null : draftCards(item);
+          const node = (
+            <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: mine ? '86%' : '92%' }}>
+              <LongPressBubble onOpen={(rect, touchY) => openMenu(item, rect, touchY)} canOpen={canOpenMenu}>
+                {bubble(item, flashId === item.id)}
+              </LongPressBubble>
             </View>
           );
+          return cards ? <View style={{ gap: 6 }}>{node}{cards}</View> : node;
         }}
         ListFooterComponent={
           <View style={{ gap: 8 }}>
             {streaming ? (
+              // 흘러나오는 중인 답은 길게 눌러도 메뉴가 없다(다 쓰면 메뉴가 생김). 글자 선택도 끈다.
               <View style={[styles.bubble, { alignSelf: 'flex-start', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
-                <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
+                <InBubble>
+                  <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
+                </InBubble>
               </View>
             ) : null}
             {busy && (!streaming || status) ? (
@@ -1113,6 +1243,7 @@ export default function Chat() {
             {pending.map((a) => (
               <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
             ))}
+            {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
             {!busy && undos.length > 0 ? (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {undos.map((u) => (
@@ -1142,6 +1273,10 @@ export default function Chat() {
           </View>
         </View>
       )}
+      {/* 말풍선 길게 누르기 메뉴: 화면을 어둡게 하고 누른 말풍선을 띄워, 그 위나 아래에 메뉴를 보여 준다. */}
+      <MessageMenu anchor={menu?.anchor ?? null} actions={menu ? menuActions(menu.item) : []} onClose={() => setMenu(null)}>
+        {menu ? bubble(menu.item) : null}
+      </MessageMenu>
       {/* ✂️ 글자 선택: 답 전체를 한 덩어리 글로 — 길게 눌러 여러 줄도 원하는 만큼 골라 복사. */}
       <Modal visible={selectText !== null} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSelectText(null)}>
         <View style={styles.sheetWrap}>
@@ -1381,6 +1516,11 @@ export default function Chat() {
           )}
         </View>
       </View>
+      {toast ? (
+        <View pointerEvents="none" style={[styles.toast, { backgroundColor: t.text }]}>
+          <Text style={{ color: t.bg, fontSize: 14, fontWeight: '700' }}>✓ {toast}</Text>
+        </View>
+      ) : null}
       {state.chat.length > 0 && (
         <Pressable
           onPress={() => Alert.alert('대화 지우기', '대화 기록만 지워요. 기억과 할 일은 그대로 남아요.', [{ text: '취소' }, { text: '지우기', style: 'destructive', onPress: actions.clearChat }])}
@@ -1389,6 +1529,18 @@ export default function Chat() {
           <Text style={{ color: t.subtext, fontSize: 12 }}>대화 지우기</Text>
         </Pressable>
       )}
+      <ChoiceSheet
+        visible={plusOpen}
+        title="첨부"
+        message="무엇을 보여드릴까요?"
+        onClose={() => setPlusOpen(false)}
+        choices={[
+          { icon: '🖼️', label: '사진 보여주기', onPress: () => chooseImage() },
+          { icon: '📷', label: '카메라로 찍기', onPress: () => router.push('/camera') },
+          { icon: '📎', label: '파일 (PDF·엑셀·문서)', onPress: () => pickFile() },
+          { icon: '🎙️', label: '회의 녹음', hint: '녹음하면 받아쓰고 결정 사항·할 일을 정리해요', onPress: () => router.push('/meeting') },
+        ]}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1400,8 +1552,6 @@ const styles = StyleSheet.create({
   emptySub: { fontSize: 16, fontWeight: '600', marginTop: -2, marginBottom: 2 },
   chip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
   bubble: { maxWidth: '86%', borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
-  copyBtn: { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: 5, marginTop: 3 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap' },
   carryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth },
   sheetWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: { maxHeight: '80%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 14 },
@@ -1428,4 +1578,5 @@ const styles = StyleSheet.create({
   undoChip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, maxWidth: '100%' },
   stopTalk: { alignSelf: 'center', minWidth: 160, alignItems: 'center', borderRadius: 26, paddingHorizontal: 28, paddingVertical: 12, marginTop: 8, marginBottom: 2 },
   clear: { position: 'absolute', top: 6, right: 12 },
+  toast: { position: 'absolute', top: 14, alignSelf: 'center', borderRadius: 18, paddingHorizontal: 16, paddingVertical: 9 },
 });

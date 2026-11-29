@@ -15,6 +15,9 @@ let chain: Promise<void> = Promise.resolve();
 function redact(s: string): string {
   return s
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, 'sk-ant-***')
+    // GitHub 토큰(개발 요청 연결): 오류 기록은 개발 요청 글에 실려 GitHub에 올라갈 수 있다.
+    .replace(/github_pat_[A-Za-z0-9_]+/g, 'github_pat_***')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, 'gh*_***')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***')
     .replace(/([?&](?:key|token|access_token|refresh_token)=)[^&\s]+/gi, '$1***')
     .replace(/ya29\.[A-Za-z0-9._-]+/g, 'ya29.***');

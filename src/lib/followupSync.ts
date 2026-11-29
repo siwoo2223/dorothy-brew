@@ -103,7 +103,9 @@ export type Cleared = { id: string; who: string; reason: 'kakao' | 'call' | 'sms
  * Finds the open follow-ups that signals say are already handled. Pure: it does not change anything —
  * the caller completes the returned ids. `windowMs` bounds how far back signals are read.
  */
-export async function findHandledFollowups(open: Followup[], windowMs = 14 * 24 * 60 * 60 * 1000): Promise<Cleared[]> {
+export async function findHandledFollowups(all: Followup[], windowMs = 14 * 24 * 60 * 60 * 1000): Promise<Cleared[]> {
+  // '받을 것'(상대가 줄 것)은 사장님이 보낸 걸로 정리되지 않는다 — 상대가 답해야 빠진다(waitingTask.findAnsweredAwaiting).
+  const open = all.filter((f) => f.direction !== 'awaiting');
   if (open.length === 0) return [];
   const startOf = (f: Followup, floor: number) => (f.createdAt ? Date.parse(f.createdAt) || floor : floor);
   // Read signals only from the oldest open follow-up on (and never more than windowMs back).
