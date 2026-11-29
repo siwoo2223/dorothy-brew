@@ -1071,8 +1071,8 @@ function useStoreValue() {
         const clean = Array.from(new Set(rooms.map((r) => r.trim()).filter(Boolean)));
         update('todoRooms', clean);
         // A removed room's pending candidates are dropped too (spec: 방을 끄면 그 기록도 지움).
-        // 통화 요약에서 찾은 후보(source 'call')는 방과 상관없으니 남긴다.
-        update('todoCandidates', ref.current.todoCandidates.filter((c) => c.source === 'call' || clean.some((r) => c.room.includes(r) || r.includes(c.room))));
+        // 통화 요약·회의 녹음에서 찾은 후보(source 'call'·'meeting')는 방과 상관없으니 남긴다.
+        update('todoCandidates', ref.current.todoCandidates.filter((c) => !!c.source || clean.some((r) => c.room.includes(r) || r.includes(c.room))));
       },
       /** Adds detected to-dos awaiting approval, skipping ones already pending or clearly duplicated. */
       addTodoCandidates(list: Omit<TodoCandidate, 'id' | 'createdAt'>[]): number {

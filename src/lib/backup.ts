@@ -6,6 +6,7 @@ import { logError } from './errorLog';
 import * as google from './google';
 import { peekIncoming, peekIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
+import * as meetings from './meetings';
 import type { AppState } from './store';
 
 /**
@@ -73,6 +74,8 @@ export type Backup = {
   calls?: callStore.CallData;
   /** 이 폰에만 있던 작은 설정(비밀 아님): 업무 패턴의 '내 이름', 받아쓰기로 배운 단어장. */
   device?: { companyOwner?: string; voiceVocab?: unknown };
+  /** 회의 녹음 기록(제목·요약·받아쓰기 — 녹음 파일은 크기 때문에 빼고). */
+  meetings?: meetings.MeetingsBackup;
 };
 
 /** 저장소 밖에서 따로 저장하는 작은 설정 칸(store.tsx KEYS에 없음). */
@@ -263,7 +266,11 @@ export async function backupStatus(): Promise<BackupStatus> {
 export async function backupToDrive(s?: AppState): Promise<{ name: string; size: number; account: string }> {
   const account = await google.driveAccountEmail();
   const state = s ?? (await readStoredState());
-  const json = JSON.stringify({ ...buildBackup(state, await callStore.exportCallData()), device: await readDeviceSettings() });
+  const json = JSON.stringify({
+    ...buildBackup(state, await callStore.exportCallData()),
+    device: await readDeviceSettings(),
+    meetings: (await meetings.exportMeetings()) ?? undefined,
+  });
   // 파일 이름 시각은 마닐라 기준(정렬용).
   const m = new Date(Date.now() + 8 * 3600_000);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -404,4 +411,9 @@ export async function restoreFromDrive(): Promise<Backup | null> {
 /** 백업 안의 통화 요약·처리 기록을 되살린다(앱 저장소 밖 파일이라 따로). 새로 생긴 요약 수. */
 export async function restoreCallData(b: Backup): Promise<number> {
   return b.calls ? callStore.importCallData(b.calls) : 0;
+}
+
+/** 백업 안의 회의 기록을 되살린다(앱 저장소 밖 파일이라 따로). 새로 생긴 회의 수. */
+export async function restoreMeetings(b: Backup): Promise<number> {
+  return b.meetings ? meetings.importMeetings(b.meetings) : 0;
 }

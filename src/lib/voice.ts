@@ -214,6 +214,20 @@ export function micBusy(): boolean {
   try { return o.alive(); } catch { return false; }
 }
 
+// 회의 녹음(meeting.tsx) 중에는 음성 인식을 쉰다: 마이크를 둘이 같이 쓰면 한쪽 녹음이 소리 없이 비어 버린다.
+let recorderHold = false;
+/** 회의 녹음을 시작할 때 true(지금 듣는 것도 멈춤), 끝나면 false. */
+export function holdMicForRecording(on: boolean): void {
+  recorderHold = on;
+  if (!on) return;
+  const o = owner;
+  if (o && o.kind !== 'file') {
+    owner = null;
+    try { o.preempt?.(); } catch { /* noop */ }
+    try { recognizer?.abort(); } catch { /* noop */ }
+  }
+}
+
 const BUSY_ERROR = 'RecognizerBusy';
 function busyError(): Error {
   const e = new Error('마이크를 쓰는 중이라 녹음을 글로 바꾸지 못했어요. 잠시 후 다시 해 주세요.');
@@ -609,6 +623,13 @@ export function useVoiceInput(
    */
   const start = useCallback(async (opts: { continuous?: boolean; quiet?: boolean; record?: boolean; pushToTalk?: boolean; dictate?: boolean; idle?: IdleStop } = {}) => {
     if (!recognizer) return;
+    if (recorderHold) {
+      if (!opts.quiet) {
+        setError('회의 녹음 중이라 지금은 음성 입력을 쓸 수 없어요.');
+        setState('error');
+      }
+      return;
+    }
     stopSpeaking();
     const userEnds = !!opts.pushToTalk || !!opts.dictate;
     // In standby a failed restart is handled by the caller; don't flash an error for every retry.

@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { Body, Button, Card, Title } from './ui';
-import { backupReady, backupStatus, backupToDrive, latestBackup, restoreCallData, restoreDeviceSettings, restoreFromDrive, type BackupStatus } from '../lib/backup';
+import { backupReady, backupStatus, backupToDrive, latestBackup, restoreCallData, restoreDeviceSettings, restoreFromDrive, restoreMeetings, type BackupStatus } from '../lib/backup';
 import { chosenDriveAccount, connectedEmails, driveAccountEmail, setDriveAccount } from '../lib/google';
 import { formatManila } from '../lib/manilaTime';
 import { useStore } from '../lib/store';
@@ -96,6 +96,7 @@ export function BackupCard() {
             if (!b) { Alert.alert('백업 없음', '드라이브에 복구할 백업이 없어요. 먼저 백업을 만들어 주세요.'); return; }
             const res = await actions.applyBackup(b);
             const calls = await restoreCallData(b).catch(() => 0);
+            const meetingCount = await restoreMeetings(b).catch(() => 0);
             await restoreDeviceSettings(b).catch(() => {}); // 업무 패턴 '내 이름'·받아쓰기 단어장
             const parts = [
               `기억 ${res.memories}개`,
@@ -105,6 +106,7 @@ export function BackupCard() {
               res.journal ? `일지 ${res.journal}개` : '',
               res.chat ? `대화 ${res.chat}개` : '',
               calls ? `통화 요약 ${calls}개` : '',
+              meetingCount ? `회의 기록 ${meetingCount}개` : '',
             ].filter(Boolean);
             Alert.alert('복구 완료', `${parts.join(', ')}를 되살렸어요(이미 있던 건 유지).`);
           } catch (e) {
@@ -121,7 +123,7 @@ export function BackupCard() {
     <Card>
       <Title>☁️ 백업 (구글 드라이브)</Title>
       <Body muted>
-        기억·할 일·회신·설정·견적 보관함·단가·일지·최근 대화·통화 요약을 드라이브 &apos;도로시 백업&apos;에 하루 한 번 저장해요. 카톡·문자 알림 기록도 같은 폴더에 따로 올려요. (API 키·회사 토큰은 보안상 넣지 않아요.)
+        기억·할 일·회신·설정·견적 보관함·단가·일지·최근 대화·통화 요약·회의 기록을 드라이브 &apos;도로시 백업&apos;에 하루 한 번 저장해요. 카톡·문자 알림 기록도 같은 폴더에 따로 올려요. (API 키·회사 토큰은 보안상 넣지 않아요.)
       </Body>
       {!!account && <Body muted>백업 계정: {account}</Body>}
       {!!problem && <Body muted>⚠️ {problem}</Body>}

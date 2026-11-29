@@ -47,6 +47,8 @@ const GROUPS: { title: string; items: Item[] }[] = [
     items: [
       { icon: '✅', label: '할 일', href: '/tasks', count: (s) => s.tasks.filter((x) => !x.done).length },
       { icon: '🧠', label: '기억', href: '/memory', count: (s) => s.memories.length },
+      { icon: '🎙️', label: '회의 녹음', href: '/meeting' },
+      { icon: '📝', label: '회의 기록', href: '/meetings' },
       { icon: '📔', label: '여행 일지', href: '/journal' },
       { icon: '📄', label: '내 견적·인보이스', href: '/documents' },
       { icon: '🧾', label: '내 지출', href: '/expenses' },

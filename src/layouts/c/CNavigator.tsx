@@ -36,8 +36,8 @@ const OWNER: Record<string, TabKey> = {
   receivables: 'money',
   schedule: 'agenda',
 };
-/** 아래 탭을 숨기는 화면: 대화(시트처럼 전체), 카메라. */
-const NO_TABBAR = new Set(['chat', 'camera']);
+/** 아래 탭을 숨기는 화면: 대화(시트처럼 전체), 카메라, 회의 녹음(전체 화면). */
+const NO_TABBAR = new Set(['chat', 'camera', 'meeting']);
 const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
 function CTabBar({ state }: BottomTabBarProps) {
@@ -211,6 +211,8 @@ export function CNavigator() {
         options={{ title: '도로시', lazy: false, header: () => <ChatSheetHeader />, sceneStyle: { backgroundColor: theme.bg, paddingBottom: insets.bottom } }}
       />
       <Tabs.Screen name="camera" options={{ headerShown: false }} />
+      <Tabs.Screen name="meeting" options={{ headerShown: false }} />
+      <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
       <Tabs.Screen name="shipments" options={{ title: '화물 목록' }} />
       <Tabs.Screen name="shipment" options={{ title: '화물 상세' }} />
       <Tabs.Screen name="finance" options={{ title: '자금 · 손익' }} />

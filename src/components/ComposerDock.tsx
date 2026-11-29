@@ -11,8 +11,8 @@ import { useTheme } from '../lib/theme';
 import { setVoiceHints, useVoiceInput, voiceInputAvailable } from '../lib/voice';
 import { buildVoiceVocab, loadVoiceVocab, peopleNames } from '../lib/voiceVocab';
 
-/** 이 화면들에서는 입력창을 띄우지 않는다(대화는 자기 입력창이 있고, 카메라는 전체 화면). */
-const NO_DOCK = new Set(['chat', 'camera']);
+/** 이 화면들에서는 입력창을 띄우지 않는다(대화는 자기 입력창이 있고, 카메라·회의 녹음은 전체 화면). */
+const NO_DOCK = new Set(['chat', 'camera', 'meeting']);
 /** 누른 채 왼쪽으로 이만큼 밀면 듣기를 취소한다(대화 입력칸과 같은 값). */
 const SLIDE_CANCEL_PX = 80;
 /** 손잡이·입력칸을 위로 이만큼 밀면 대화가 열린다. */
@@ -128,7 +128,7 @@ export function ComposerDock({ state, insets }: BottomTabBarProps) {
     voice.pushStart();
   };
 
-  if (route === 'camera' || keyboard) return null;
+  if (route === 'camera' || route === 'meeting' || keyboard) return null;
   if (hidden) return <View style={{ height: insets.bottom, backgroundColor: t.bg }} />;
 
   const hint = errShown
