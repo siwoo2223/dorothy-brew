@@ -9,6 +9,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
 import { CompanyCard } from '../components/CompanyCard';
+import { TelegramCard } from '../components/TelegramCard';
 import { WeeklyReportCard } from '../components/WeeklyReportCard';
 import { GoogleCard } from '../components/GoogleCard';
 import { BackupCard } from '../components/BackupCard';
@@ -107,6 +108,7 @@ export default function Settings() {
         <BackupCard />
         <SheetsCard />
         <CompanyCard />
+        <TelegramCard />
         <PricingCard />
         <WeeklyReportCard />
       </Section>
