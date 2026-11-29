@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '../lib/theme';
+import { LONG_PRESS_MS, MessagePressContext } from './MessageMenu';
 
 /** Parses the JSON inside a ```image block; returns the list of URLs (+ optional caption). */
 export function parseImageSpec(raw: string): { urls: string[]; caption?: string } | null {
@@ -20,12 +21,14 @@ export function parseImageSpec(raw: string): { urls: string[]; caption?: string 
 export function ImageBlock({ urls, caption }: { urls: string[]; caption?: string }) {
   const t = useTheme();
   const [open, setOpen] = useState<string | null>(null);
+  // 대화 말풍선 안이면 사진을 길게 눌러도 그 말풍선 메뉴가 열린다(손을 떼도 사진은 안 열림).
+  const press = useContext(MessagePressContext);
   return (
     <View style={{ gap: 6 }}>
       {caption ? <Text style={{ color: t.subtext, fontSize: 13 }}>🖼️ {caption}</Text> : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
         {urls.map((u, i) => (
-          <Pressable key={i} onPress={() => setOpen(u)}>
+          <Pressable key={i} onPress={() => setOpen(u)} onLongPress={press?.onLongPress} delayLongPress={press?.onLongPress ? LONG_PRESS_MS : undefined}>
             <Image source={{ uri: u }} style={[styles.thumb, { borderColor: t.border }]} />
           </Pressable>
         ))}
