@@ -38,10 +38,11 @@ for (const t of ['web_search', 'web_fetch']) tools.add(t);
 // Parameter names (input_schema keys like `due_at: { type: ... }`) are fine to mention too.
 const params = new Set([...src.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s*:\s*\{\s*type:/g)].map((m) => m[1]));
 // Not tools, but identifiers the prompt legitimately mentions: fields in tool results (tracking_no,
-// weight_kg, has_more), a Gmail search operator (newer_than) and a map-link URL parameter (dir_action).
-const ALLOWED = new Set(['tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action']);
+// weight_kg, has_more), a Gmail search operator (newer_than), a map-link URL parameter (dir_action)
+// and company DB column names given as examples to company_aggregate (txn_date, txn_type, customer_id).
+const ALLOWED = new Set(['tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action', 'txn_date', 'txn_type', 'customer_id']);
 // Tools other work lanes add (they land when those branches merge). Mentioned in PERSONA on purpose.
-const PENDING = new Set(['company_finance', 'company_receivables', 'company_aggregate']);
+const PENDING = new Set([]);
 
 const mentioned = (text) => new Set([...text.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/g)].map((m) => m[1]));
 
