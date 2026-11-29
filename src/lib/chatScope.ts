@@ -11,6 +11,8 @@ export type ChatScope = {
   label: string;
   /** 숨은 자료 블록(<화면_기준> … </화면_기준>). */
   context: string;
+  /** 자료에 남이 한 말이 들어 있다(예: 회의 받아쓰기) → 그 턴의 새 기억은 '확인할 기억'으로. */
+  outside?: boolean;
 };
 
 let current: ChatScope | null = null;

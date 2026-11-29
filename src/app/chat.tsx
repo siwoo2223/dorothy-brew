@@ -794,7 +794,8 @@ export default function Chat() {
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
     try {
       // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
-      const scoped = getChatScope()?.context;
+      const scope = getChatScope();
+      const scoped = scope?.context;
       const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
         extra: [extra, scoped].filter(Boolean).join('\n\n') || undefined,
@@ -821,8 +822,8 @@ export default function Chat() {
         // 기억 출처(이 말의 턴 id)와 "기억해 / 기억하지 마"는 사장님이 쓴 말로만 본다(인용·첨부 내용 빼고).
         turnId: sentTurn?.role === 'user' ? sentTurn.id : undefined,
         ownText: message,
-        // 오늘 메시지·통화 녹음 같은 자료(extra)는 남이 쓴 글이다. '화면 기준' 요약(scoped)은 아니다.
-        outsideText: !!extra,
+        // 오늘 메시지·통화 녹음 같은 자료(extra)는 남이 쓴 글이다. '화면 기준' 요약(scoped)은 아니다 — 회의 받아쓰기는 남의 말.
+        outsideText: !!extra || !!scope?.outside,
         onMemoryNote: (n) => setMemNotes((l) => [...l, { note: n }]),
         onModel: (m) => {
           usedModel = m;

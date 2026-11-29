@@ -227,7 +227,7 @@ function MeetingDetail({ id, list }: { id: string; list: Meeting[] | null }) {
   };
 
   const ask = () => {
-    setChatScope({ label: `🎙️ 회의 기준 · ${meetingTitle(m)}`, context: buildMeetingContext(m, formatManila(m.startedAt)) });
+    setChatScope({ label: `🎙️ 회의 기준 · ${meetingTitle(m)}`, context: buildMeetingContext(m, formatManila(m.startedAt)), outside: true });
     handOffToChat({ focus: true }); // 입력칸에 키보드만 — 보내기는 사장님이 직접
     router.navigate('/chat');
   };
