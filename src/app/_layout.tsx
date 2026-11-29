@@ -13,6 +13,8 @@ import { ensureProactiveRegistered } from '../lib/proactive';
 import { NotificationRouter } from '../components/NotificationRouter';
 import { VoiceLauncher } from '../components/VoiceLauncher';
 import { FollowupSync } from '../components/FollowupSync';
+import { TaskReconciler } from '../components/TaskReconciler';
+import { WidgetSync } from '../components/WidgetSync';
 import { StoreProvider } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
@@ -64,6 +66,8 @@ export default function RootLayout() {
           <VoiceLauncher />
           <NotificationRouter />
           <FollowupSync />
+          <TaskReconciler />
+          <WidgetSync />
           <Tabs
             screenOptions={{
               headerStyle: { backgroundColor: theme.bg },

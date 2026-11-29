@@ -1,8 +1,9 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
+import { canOpenPhoneApps, openDialer, openSmsDraft, resolvePhone, type PhoneMatch } from '../lib/contacts';
 import { useStore } from '../lib/store';
 import type { Followup, Routine, Task, TodoCandidate } from '../lib/types';
 import { useTheme } from '../lib/theme';
@@ -215,8 +216,38 @@ function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; onApprove
   );
 }
 
+/** 번호가 하나면 바로, 둘 이상이면 고르게 한 뒤 act(번호)를 부른다. 전화·문자 앱을 띄우기만 한다. */
+function pickPhone(phones: PhoneMatch[], act: (number: string) => Promise<boolean>) {
+  const run = (n: string) => {
+    act(n).then((ok) => {
+      if (!ok) Alert.alert('열지 못했어요', '전화·문자 앱을 열 수 없어요.');
+    });
+  };
+  if (phones.length === 1) return run(phones[0].number);
+  const two = phones.slice(0, 2);
+  Alert.alert(
+    '어느 번호로 할까요?',
+    phones.length > 2 ? `번호가 ${phones.length}개예요. 다른 번호는 연락처에서 확인해 주세요.` : undefined,
+    [...two.map((p) => ({ text: `${p.name ? p.name + ' ' : ''}${p.number}`, onPress: () => run(p.number) })), { text: '취소', style: 'cancel' as const }],
+  );
+}
+
 function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followup: Followup; onToggle: () => void; onDelete: () => void; onDraft: () => void }) {
   const t = useTheme();
+  // 이 사람 번호를 알면(번호가 적혀 있거나 연락처에 있으면) 📞·💬 버튼을 보여 준다. 누르면 앱만 열리고, 걸기·보내기는 사장님이 누른다.
+  const [phones, setPhones] = useState<PhoneMatch[]>([]);
+  useEffect(() => {
+    if (!canOpenPhoneApps()) return;
+    let alive = true;
+    resolvePhone(followup.who)
+      .then((r) => {
+        if (alive) setPhones(r.matches);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [followup.who]);
   return (
     <View style={[styles.row, { backgroundColor: t.card, borderColor: t.border }]}>
       <Pressable onPress={onToggle} hitSlop={8} style={[styles.check, { borderColor: t.accent, backgroundColor: 'transparent' }]} />
@@ -224,6 +255,16 @@ function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followup: Foll
         <Text style={{ color: t.text, fontSize: 15 }}>{followup.who}</Text>
         <Text style={{ color: t.subtext, fontSize: 12 }}>{followup.what}{followup.source ? ` · ${followup.source}` : ''}</Text>
       </View>
+      {phones.length > 0 && (
+        <>
+          <Pressable onPress={() => pickPhone(phones, openDialer)} hitSlop={6} accessibilityLabel="전화 앱 열기" style={[styles.iconBtn, { borderColor: t.border }]}>
+            <Text style={{ fontSize: 15 }}>📞</Text>
+          </Pressable>
+          <Pressable onPress={() => pickPhone(phones, (n) => openSmsDraft(n))} hitSlop={6} accessibilityLabel="문자 앱 열기" style={[styles.iconBtn, { borderColor: t.border }]}>
+            <Text style={{ fontSize: 15 }}>💬</Text>
+          </Pressable>
+        </>
+      )}
       <Pressable onPress={onDraft} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent }]}>
         <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>답장 문구</Text>
       </Pressable>
@@ -241,4 +282,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
   check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   draftBtn: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6 },
+  iconBtn: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
 });

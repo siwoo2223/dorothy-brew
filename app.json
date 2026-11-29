@@ -101,7 +101,7 @@
               "minHeight": "110dp",
               "targetCellWidth": 4,
               "targetCellHeight": 2,
-              "description": "회사 현황(미수금·출항 등)",
+              "description": "이번 달 매출·지출과 이번 주 출항·입항",
               "updatePeriodMillis": 1800000
             },
             {
@@ -112,6 +112,16 @@
               "targetCellWidth": 3,
               "targetCellHeight": 1,
               "description": "오늘 환율 KRW↔PHP",
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "Calendar",
+              "label": "도로시 · 일정",
+              "minWidth": "180dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "description": "구글 캘린더 다가오는 일정",
               "updatePeriodMillis": 1800000
             }
           ]

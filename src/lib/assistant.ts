@@ -8,7 +8,8 @@ import * as fx from './fx';
 import * as google from './google';
 import * as inbox from './inbox';
 import { syncCarrierSchedule } from './sailingSync';
-import { planShipment } from './schedulePlan';
+import { manilaToday, planContext, planShipment } from './schedulePlan';
+import { refreshCalendarSoon, rememberCalendarEvents } from '../widgets/refresh';
 import * as location from './location';
 import * as recordings from './recordings';
 import * as sheets from './sheets';
@@ -415,18 +416,21 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: 'plan_shipment_schedule',
     description:
-      '출항일(ETD) 또는 마감일에서 거꾸로, 주말·한국 공휴일을 빼고 "언제까지 작업·반입·서류를 해야 하는지"를 영업일로 역산해 안내한다. 사장이 "12월 2일 마감, 3일 작업", "7일 출항인데 언제까지 작업해야 돼", "이 항차 작업 일정 잡아줘"처럼 물으면 쓴다. 냉동(리퍼)/드라이 컨테이너 여부도 넣으면 함께 안내한다. ' +
-      '날짜는 YYYY-MM-DD로 변환해 넣고(사장이 "12월 7일"이라 하면 올해/가까운 미래 연도로), 결과를 그대로 보여준 뒤 필요하면 할 일/알림으로 등록할지 묻는다. 결과에 "건너뛴 공휴일"이 보이면 사장이 확인하도록 한 줄 덧붙인다.',
+      '출항일(ETD) 또는 마감일에서 거꾸로, 주말·한국 공휴일을 빼고 "언제까지 작업·반입·서류를 해야 하는지"를 영업일로 역산해 안내한다. 사장이 "12월 2일 마감, 3일 작업", "7일 출항인데 언제까지 작업해야 돼", "이 항차 작업 일정 잡아줘", "3일 작업이면 제일 빠른 배 뭐야"처럼 물으면 쓴다. ' +
+      '출항일을 모르면(마감일이나 작업 시작일만 알거나 아무 날짜도 없으면) 폰에 저장된 선사 스케줄과 KF 항차에서 그 작업을 마치고 실을 수 있는 제일 빠른 배(선사·선박·출항일·직항/환적)를 골라 준다. KF 항차는 FROZEN=냉동(리퍼), DRY=드라이로 컨테이너도 알려 준다. ' +
+      '날짜는 YYYY-MM-DD로 변환해 넣고(사장이 "12월 7일"이라 하면 올해/가까운 미래 연도로), 결과를 그대로 보여준 뒤 필요하면 할 일/알림으로 등록할지 묻는다. 결과에 "건너뛴 공휴일"이나 "공휴일 정보 없음"이 보이면 사장이 확인하도록 한 줄 덧붙인다. 결과에 없는 배·날짜는 지어내지 않는다.',
     input_schema: {
       type: 'object',
       properties: {
-        etd: { type: ['string', 'null'], description: '출항일 YYYY-MM-DD. 마감만 알면 null.' },
-        cutoff: { type: ['string', 'null'], description: '마감일(반입/작업) YYYY-MM-DD. 출항일만 알면 null.' },
+        etd: { type: ['string', 'null'], description: '출항일 YYYY-MM-DD. 모르면 null.' },
+        cutoff: { type: ['string', 'null'], description: '마감일(작업·반입이 끝나야 하는 날) YYYY-MM-DD. 출항일만 알거나 모르면 null.' },
+        start: { type: ['string', 'null'], description: '작업을 시작할 수 있는 날 YYYY-MM-DD("다음 주 월요일부터 작업"). 모르면 null(출항·마감도 없으면 오늘부터로 계산).' },
         work_days: { type: ['integer', 'null'], description: '작업에 걸리는 영업일 수(기본 1).' },
         container: { type: ['string', 'null'], enum: ['reefer', 'dry', null], description: 'reefer=냉동(리퍼), dry=드라이. 모르면 null.' },
+        port: { type: ['string', 'null'], description: '출발항(예: "부산", "인천")을 사장이 정했으면. 아니면 null.' },
         extra_holidays: { type: ['array', 'null'], items: { type: 'string' }, description: '추가로 쉬는 날(YYYY-MM-DD)들. 사장이 "그날도 쉬어"라고 하면. 아니면 null.' },
       },
-      required: ['etd', 'cutoff', 'work_days', 'container', 'extra_holidays'],
+      required: ['etd', 'cutoff', 'start', 'work_days', 'container', 'port', 'extra_holidays'],
       additionalProperties: false,
     },
   },
@@ -862,6 +866,54 @@ const CONTACTS_TOOL: Anthropic.Beta.BetaToolUnion = {
   },
 };
 
+/** 휴대폰에서만. 전화·문자를 직접 하지 않고, 번호·내용을 채운 전화/문자 앱을 띄우기만 한다(누르는 건 사장). */
+const PHONE_ACTION_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
+  {
+    name: 'call_phone',
+    description:
+      '사장이 "○○한테 전화해줘", "김부장 전화 걸어줘", "이 번호로 전화"처럼 말하면 전화 앱을 그 번호가 입력된 상태로 연다. 전화를 직접 걸지는 않고, 통화 버튼은 사장이 누른다. ' +
+      'who에 이름이나 번호를 넣으면 연락처에서 번호를 찾는다. 같은 이름이 여러 명·여러 번호면 앱을 열지 않고 후보를 돌려주니, 누구인지 사장에게 물어본 뒤 번호로 다시 부른다.',
+    input_schema: {
+      type: 'object',
+      properties: { who: { type: 'string', description: '이름(연락처에 저장된 이름 일부) 또는 전화번호.' } },
+      required: ['who'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'sms_draft',
+    description:
+      '사장이 "○○한테 문자로 ~라고 보내줘", "문자 써줘"처럼 일반 문자(SMS)를 원하면, 문자 앱을 받는 사람과 내용이 채워진 상태로 연다. 직접 보내지 않고, 보내기는 사장이 문자 앱에서 누른다(카카오톡이 아님). ' +
+      'text는 사장 말투로 완성된 문장으로 쓴다. 같은 이름이 여러 명·여러 번호면 앱을 열지 않고 후보를 돌려주니, 사장에게 물어본 뒤 번호로 다시 부른다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: '받는 사람 이름(연락처 이름 일부) 또는 전화번호.' },
+        text: { type: 'string', description: '문자 내용(완성된 문장).' },
+      },
+      required: ['to', 'text'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const JOURNAL_SEARCH_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'search_journal',
+  description:
+    '여행·생활 일지를 기간과 키워드로 찾는다. "작년 이맘때 뭐 했지?", "작년 12월 세부 여행 때", "타가이타이 언제 갔었지?"처럼 지난 일을 물으면 쓴다(대화 맥락에는 최근 몇 건만 있음). ' +
+    'from/to는 필리핀 날짜 YYYY-MM-DD, keyword는 제목·장소·메모에서 찾을 말. "작년 이맘때"는 작년 오늘 ±7일로 찾고, 구글 캘린더가 연결돼 있으면 같은 기간을 calendar_list_events로도 함께 본다. 결과에 없는 일은 지어내지 않는다.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      from: { type: ['string', 'null'], description: '시작 날짜 YYYY-MM-DD. 없으면 null(처음부터).' },
+      to: { type: ['string', 'null'], description: '끝 날짜 YYYY-MM-DD(포함). 없으면 null(지금까지).' },
+      keyword: { type: ['string', 'null'], description: '찾을 말(장소·제목 등). 없으면 null.' },
+    },
+    required: ['from', 'to', 'keyword'],
+    additionalProperties: false,
+  },
+};
+
 const hoursAgo = (v: unknown) => Date.now() - Math.min(Math.max(Number(v) || 24, 1), 336) * 60 * 60 * 1000;
 
 /** The request behind the "내일 할 일" button and the nightly reminder. */
@@ -1073,7 +1125,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
         const nr = await fx.naverPhpKrw();
         if (nr) {
           rate = from === 'PHP' ? nr.krwPerPhp : 1 / nr.krwPerPhp;
-          source = nr.source === 'naver' ? '네이버 환율' : '시장 환율';
+          source = nr.source === 'naver' ? '네이버 실시간' : `일일 기준 환율, ${nr.provider ?? '공개 환율'}`;
         }
       }
       if (rate == null) {
@@ -1094,13 +1146,18 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     }
     case 'plan_shipment_schedule': {
       const extra = Array.isArray(input.extra_holidays) ? (input.extra_holidays as unknown[]).map(String) : undefined;
-      return planShipment({
-        etd: typeof input.etd === 'string' ? input.etd : undefined,
-        cutoff: typeof input.cutoff === 'string' ? input.cutoff : undefined,
-        workDays: input.work_days != null ? Number(input.work_days) : undefined,
-        container: input.container === 'reefer' || input.container === 'dry' ? input.container : null,
-        extraHolidays: extra,
-      });
+      return planShipment(
+        {
+          etd: typeof input.etd === 'string' ? input.etd : undefined,
+          cutoff: typeof input.cutoff === 'string' ? input.cutoff : undefined,
+          start: typeof input.start === 'string' ? input.start : undefined,
+          workDays: input.work_days != null ? Number(input.work_days) : undefined,
+          container: input.container === 'reefer' || input.container === 'dry' ? input.container : null,
+          port: typeof input.port === 'string' ? input.port : undefined,
+          extraHolidays: extra,
+        },
+        await planContext(),
+      );
     }
     case 'quick_quote': {
       const p = actions.getPricing();
@@ -1232,8 +1289,10 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     }
     case 'read_sheet':
       return await sheets.readForAssistant(str(input.name), str(input.tab));
-    case 'calendar_list_events':
-      return json(await google.listEvents(new Date(String(input.start)), new Date(String(input.end))));
+    case 'calendar_list_events': {
+      const [calStart, calEnd] = [new Date(String(input.start)), new Date(String(input.end))];
+      return json(rememberCalendarEvents(calStart, calEnd, await google.listEvents(calStart, calEnd))); // 일정 위젯 캐시도 갱신
+    }
     case 'calendar_create_event': {
       const e = await google.createEvent({
         title: String(input.title),
@@ -1242,6 +1301,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
         location: str(input.location),
         description: str(input.description),
       });
+      refreshCalendarSoon(); // 일정 위젯에 바로 반영
       return `일정 생성됨 (id ${e.id})`;
     }
     case 'gmail_search':
@@ -1293,6 +1353,32 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     case 'read_contacts': {
       const found = await contacts.searchContacts(str(input.query) ?? '', 25);
       return found.length ? `<contacts>\n${contacts.formatContacts(found)}\n</contacts>` : '맞는 연락처가 없음';
+    }
+    case 'call_phone':
+    case 'sms_draft': {
+      const who = String((name === 'call_phone' ? input.who : input.to) ?? '').trim();
+      const text = name === 'sms_draft' ? String(input.text ?? '').trim() : '';
+      if (!who) return '누구에게 할지 이름이나 번호가 비어 있어요.';
+      if (name === 'sms_draft' && !text) return '문자 내용이 비어 있어요.';
+      const r = await contacts.resolvePhone(who);
+      if (!r.matches.length) {
+        return r.contactsOff
+          ? '연락처 권한이 없어 이름으로 번호를 못 찾아요. 사장에게 번호를 물어보거나, 설정 → 내 폰 연결에서 연락처를 허용하면 된다고 안내하세요.'
+          : `연락처에서 "${who}" 번호를 못 찾았어요. 사장에게 번호를 물어보세요.`;
+      }
+      if (r.matches.length > 1) {
+        return `"${who}"에 맞는 번호가 여러 개예요. 앱은 열지 않았어요. 사장에게 어느 번호인지 물어본 뒤 번호로 다시 부르세요:\n${r.matches.map((m) => `- ${m.name || '이름 없음'}: ${m.number}`).join('\n')}`;
+      }
+      const m = r.matches[0];
+      const label = `${m.name ? `${m.name} ` : ''}${m.number}`;
+      if (name === 'call_phone') {
+        return (await contacts.openDialer(m.number))
+          ? `전화 앱에 ${label}을(를) 띄웠어요. 아직 걸지 않았고, 통화 버튼은 사장님이 누르셔야 해요.`
+          : '전화 앱을 열지 못했어요. 번호를 알려 드릴 테니 직접 걸어 주세요: ' + m.number;
+      }
+      return (await contacts.openSmsDraft(m.number, text))
+        ? `문자 앱에 받는 사람(${label})과 내용을 채워 띄웠어요. 아직 안 보냈고, 보내기는 사장님이 누르셔야 해요.`
+        : '문자 앱을 열지 못했어요. 번호와 내용을 드릴 테니 직접 보내 주세요: ' + m.number;
     }
     case 'company_report':
       return await company.fetchCompanyReport('report');
@@ -1360,12 +1446,30 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     }
     case 'add_journal': {
       const e = actions.addJournalEntry({
-        date: str(input.date) || undefined,
+        date: str(input.date) || manilaToday(), // 날짜를 안 주면 필리핀 오늘(UTC 날짜 아님)
         title: String(input.title ?? '').trim() || '기록',
         place: str(input.place) || undefined,
         note: str(input.note) || undefined,
       });
       return `일지에 저장됨: ${e.date} · ${e.title}${e.place ? ` (${e.place})` : ''}. "작년 오늘"에 되살려 드릴게요.`;
+    }
+    case 'search_journal': {
+      const all = actions.getJournal() ?? [];
+      const ymdOk = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
+      const from = ymdOk(input.from);
+      const to = ymdOk(input.to);
+      const kw = (str(input.keyword) ?? '').trim().toLowerCase();
+      const hit = all
+        .filter((j) => j && typeof j.date === 'string')
+        .filter((j) => (!from || j.date >= from) && (!to || j.date <= to))
+        .filter((j) => !kw || `${j.title ?? ''} ${j.place ?? ''} ${j.note ?? ''}`.toLowerCase().includes(kw))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      if (!hit.length) return `조건에 맞는 일지가 없어요(전체 일지 ${all.length}건). 일지에 없는 일은 지어내지 마세요.`;
+      const shown = hit.slice(-60);
+      return (
+        (hit.length > shown.length ? `(${hit.length}건 중 최근 ${shown.length}건)\n` : '') +
+        shown.map((j) => `- ${j.date}${j.place ? ` · ${j.place}` : ''}: ${j.title}${j.note ? ` — ${j.note}` : ''}`).join('\n')
+      );
     }
     case 'my_location': {
       // 권한이 없으면 한 번 요청(OS 팝업)하고 다시 시도. 위치는 저장하지 않는다.
@@ -1498,6 +1602,8 @@ export async function chat(
     ...(phone.calls ? [CALL_TOOL, CALL_HISTORY_TOOL] : []),
     ...(phone.sms ? [SMS_TOOL] : []),
     ...(contactsOn ? [CONTACTS_TOOL] : []),
+    JOURNAL_SEARCH_TOOL,
+    ...(contacts.canOpenPhoneApps() ? PHONE_ACTION_TOOLS : []),
     ...(company.companyConfigured() ? [COMPANY_TOOL, COMPANY_ATTENTION_TOOL, COMPANY_SCHEDULE_TOOL, SYNC_SAILINGS_TOOL, COMPANY_LOOKUP_TOOL, COMPANY_QUOTE_TOOL, COMPANY_SHIPMENTS_TOOL, COMPANY_PATTERN_TOOL, COMPANY_TABLES_TOOL, COMPANY_COLUMNS_TOOL, COMPANY_ROWS_TOOL, COMPANY_PHOTOS_TOOL, GENERATE_IMAGE_TOOL] : []),
     CALL_SUMMARY_TOOL,
   ];

@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { Body, Card, Title } from '../components/ui';
 import { Chart } from '../components/Chart';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
-import { chatAverageRate, ChatRate, naverPhpKrw, NaverRate } from '../lib/fx';
+import { chatAverageRate, ChatRate, naverPhpKrw, NaverRate, rateSourceLabel } from '../lib/fx';
 import { companyFinance, Finance, money, Money } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
@@ -64,10 +64,12 @@ export default function FinanceScreen() {
     }, [load]),
   );
 
-  // 환산에 쓸 환율: 실시간(네이버→시장 백업) 우선, 없으면 회사 서버 기준 환율(수동).
+  // 환산에 쓸 환율: 네이버 실시간 우선, 안 되면 일일 기준 환율(공개 API), 그것도 없으면 회사 서버 기준 환율(수동).
   const convRate = naver?.krwPerPhp && naver.krwPerPhp > 0 ? naver.krwPerPhp : fin?.fx ?? 0;
-  const liveLabel = naver?.source === 'naver' ? '네이버 실시간' : '실시간 시장환율';
+  const liveLabel = rateSourceLabel(naver) || '실시간 환율';
   const rateLabel = naver?.krwPerPhp ? liveLabel : '회사 기준(수동)';
+  // 네이버가 아닐 때는 어디서 받은 값인지, 언제 받은 값인지 같이 보여 준다(하루 한 번 갱신되는 값).
+  const sourceNote = naver && naver.source !== 'naver' ? `네이버를 못 불러와 ${naver.provider ?? '공개 환율'} 값을 보여드려요(하루 한 번 갱신)` : '';
 
   const moneyRow = (list: Money[]) => (list.length ? list.map(money).join('  ·  ') : '—');
 
@@ -116,7 +118,10 @@ export default function FinanceScreen() {
           {/* 환율: 네이버 실시간 + 단톡방 평균 (따로) */}
           <View style={[styles.listCard, { backgroundColor: t.card, borderColor: t.border }]}>
             <View style={styles.rateRow}>
-              <Text style={{ color: t.subtext, fontSize: 14, flex: 1 }}>🟢 {naver ? liveLabel : '실시간 환율'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: t.subtext, fontSize: 14 }}>{naver?.source === 'naver' ? '🟢' : '🟡'} {liveLabel}</Text>
+                {sourceNote ? <Text style={{ color: t.subtext, fontSize: 11 }}>{sourceNote}</Text> : null}
+              </View>
               <Text style={{ color: t.text, fontSize: 15, fontWeight: '800' }}>
                 {naver ? `₩${naver.krwPerPhp.toFixed(2)} / ₱1` : '못 가져옴'}
               </Text>
