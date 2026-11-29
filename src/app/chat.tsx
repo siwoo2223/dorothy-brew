@@ -8,6 +8,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuAction, type MenuAnchor } from '../components/MessageMenu';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { plainText, widestTable } from '../lib/markdown';
 
@@ -132,6 +133,8 @@ const SLIDE_CANCEL_PX = 80;
 const OPEN_DICTATE_IDLE = { afterSpeechMs: 2500, silentMs: 8000 };
 /** 🎤 받아쓰기는 생각할 시간을 넉넉히 두고, 오래 조용하면 마이크를 끈다. */
 const TAP_DICTATE_IDLE = { afterSpeechMs: 20000, silentMs: 20000 };
+/** 내 말 앞에 붙는 첨부 표시(📷·📎). 수정·복사 땐 뺀다. */
+const ATTACH_TAGS = /^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/;
 
 /** 새 대화 첫 화면 인사: 시간대 + 사장님 이름(있으면). 클로드처럼 이름으로 맞아 준다. */
 function greetLine(name: string): string {
@@ -177,9 +180,15 @@ export default function Chat() {
     const id = setTimeout(() => setCarried([]), CARRY_MAX_MS);
     return () => clearTimeout(id);
   }, [carried]);
-  // 📋 복사 직후 잠깐 '✓ 복사됨'을 보여줄 메시지 id · '글자 선택' 창에 띄운 글(null이면 닫힘).
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  // '글자 선택' 창에 띄운 글(null이면 닫힘).
   const [selectText, setSelectText] = useState<string | null>(null);
+  // 말풍선을 길게 누르면 뜨는 팝업 메뉴(카톡처럼): 대상 메시지와 말풍선 자리. null이면 닫힘.
+  const [menu, setMenu] = useState<{ item: ChatTurn; anchor: MenuAnchor } | null>(null);
+  // '복사했어요' 같은 짧은 알림(잠깐 떴다 사라짐).
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 목록을 손가락으로 끄는 중·관성으로 미끄러지는 중엔 길게 누르기를 받지 않는다(스크롤하다 메뉴가 뜨지 않게).
+  const scrollGate = useRef({ dragging: false, until: 0 });
   const insets = useSafeAreaInsets();
   // The phone brain streams its reply; show it as it is written.
   const [streaming, setStreaming] = useState('');
@@ -896,16 +905,18 @@ export default function Chat() {
 
   const shotWidth = imageTarget && imageTarget.role !== 'user' ? Math.min(720, Math.max(360, widestTable(imageTarget.text, 14) + 36)) : 360;
 
-  /** 📋 복사: 공유창 없이 바로 클립보드로. 잠깐 '✓ 복사됨'으로 바뀐다. */
-  const copyMessage = async (item: ChatTurn, text: string) => {
+  const showToast = (msg: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(msg);
+    toastTimer.current = setTimeout(() => setToast(''), 1600);
+  };
+
+  /** 복사: 공유창 없이 바로 클립보드로. 잠깐 '복사했어요'가 뜬다(클립보드가 없는 옛 빌드면 공유창). */
+  const copyMessage = async (text: string) => {
     tap();
     if (!text) return;
-    if (await copyToClipboard(text)) {
-      setCopiedId(item.id);
-      setTimeout(() => setCopiedId((id) => (id === item.id ? null : id)), 1500);
-    } else {
-      Share.share({ message: text }).catch(() => {});
-    }
+    if (await copyToClipboard(text)) showToast('복사했어요');
+    else Share.share({ message: text }).catch(() => {});
   };
 
   /**
@@ -940,9 +951,52 @@ export default function Chat() {
   /** ✏️ 수정: 내가 보낸 말을 입력칸으로 가져온다(앞의 📷·📎 표시는 뺀다). 고쳐서 ↑로 다시 보내면 된다. */
   const editMine = (text: string) => {
     tap();
-    setDraft(text.replace(/^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/, ''));
+    setDraft(text.replace(ATTACH_TAGS, ''));
     setTimeout(() => inputRef.current?.focus(), 50);
   };
+
+  /** 말풍선 길게 누르기: 목록이 멈춰 있을 때만 메뉴를 띄운다(가벼운 진동). */
+  const canOpenMenu = () => !scrollGate.current.dragging && Date.now() > scrollGate.current.until;
+  const openMenu = (item: ChatTurn, rect: BubbleRect, touchY: number) => {
+    tap();
+    setMenu({ item, anchor: { rect, touchY, align: item.role === 'user' ? 'right' : 'left' } });
+  };
+  /** 메뉴 항목: 도로시 말 = 복사·글자 선택·답장·공유·이미지로 저장, 내 말 = 복사·글자 선택·수정·답장. 하는 일은 예전 버튼 그대로. */
+  const menuActions = (item: ChatTurn): MenuAction[] => {
+    const mine = item.role === 'user';
+    const text = mine ? item.text : plainText(item.text);
+    const copy: MenuAction = { key: 'copy', label: '복사', icon: 'copy', onPress: () => copyMessage(mine ? item.text.replace(ATTACH_TAGS, '') || item.text : text) };
+    // 글자 선택: 말 전체를 한 덩어리 글로 띄워, 여러 줄·표까지 원하는 만큼 골라 복사.
+    const select: MenuAction = { key: 'select', label: '글자 선택', icon: 'select', onPress: () => { tap(); setSelectText(text || '(고를 글자가 없어요)'); } };
+    // 카톡식 답장: 입력칸 위에 인용을 띄운다.
+    const reply: MenuAction = {
+      key: 'reply',
+      label: '답장',
+      icon: 'reply',
+      onPress: () => { tap(); setReplyTo({ role: item.role, text: (mine ? item.text : text || '(그래프·사진)').replace(/\s+/g, ' ').slice(0, 300) }); },
+    };
+    if (mine) return [copy, select, { key: 'edit', label: '수정', icon: 'edit', onPress: () => editMine(item.text) }, reply];
+    return [
+      copy,
+      select,
+      reply,
+      { key: 'share', label: '공유', icon: 'share', onPress: () => { tap(); shareOut(item.text); } },
+      { key: 'image', label: '이미지로 저장', icon: 'image', onPress: () => saveAsImage(item) },
+    ];
+  };
+  /** 말풍선 하나(목록과 메뉴에 띄우는 사본이 같이 쓴다). */
+  const bubble = (item: ChatTurn) =>
+    item.role === 'user' ? (
+      <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }]}>
+        {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
+        <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
+      </View>
+    ) : (
+      <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
+        {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
+        <RichMessage text={item.text} color={t.text} />
+      </View>
+    );
 
   // 업데이트 뒤 처음 열면 '새로 생긴 기능'을 한 번만 도로시 말로 보여 준다(저장소를 다 읽은 뒤에만 — 덮어쓰기 방지).
   useEffect(() => {
@@ -1036,6 +1090,11 @@ export default function Chat() {
           atBottom.current = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80;
         }}
         scrollEventThrottle={100}
+        // 끄는 중·관성 스크롤 중엔 말풍선 길게 누르기를 막는다(관성 끝 알림이 안 와도 1.5초 뒤엔 풀림).
+        onScrollBeginDrag={() => { scrollGate.current.dragging = true; }}
+        onScrollEndDrag={() => { scrollGate.current = { dragging: false, until: Date.now() + 150 }; }}
+        onMomentumScrollBegin={() => { scrollGate.current.until = Date.now() + 1500; }}
+        onMomentumScrollEnd={() => { scrollGate.current.until = 0; }}
         onContentSizeChange={() => atBottom.current && list.current?.scrollToEnd({ animated: true })}
         onLayout={() => atBottom.current && list.current?.scrollToEnd({ animated: false })}
         keyboardShouldPersistTaps="handled"
@@ -1049,59 +1108,23 @@ export default function Chat() {
         }
         renderItem={({ item }) => {
           const mine = item.role === 'user';
-          // 말풍선을 길게 누르면 OS가 글자를 선택하게 둔다(원하는 부분만 복사). 따로 답장 가로채기 없음.
-          if (mine) {
-            return (
-              <View style={{ alignSelf: 'flex-end', maxWidth: '86%' }}>
-                <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }]}>
-                  {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
-                  <Text selectable style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
-                </View>
-                {/* 내 말 아래 한 줄: ✏️ 수정(입력칸으로 가져와 고쳐 다시 보내기) · ↩ 답장(카톡식, 길게 누르기는 부분 복사용이라 버튼으로). */}
-                <View style={[styles.actions, { alignSelf: 'flex-end' }]}>
-                  <Pressable onPress={() => editMine(item.text)} hitSlop={6} style={styles.copyBtn}>
-                    <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✏️ 수정</Text>
-                  </Pressable>
-                  <Pressable onPress={() => { tap(); setReplyTo({ role: 'user', text: item.text.replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
-                    <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          }
+          // 말풍선 아래 버튼 줄은 없다: 말풍선을 길게 누르면(카톡처럼) 복사·글자 선택·답장… 팝업 메뉴가 뜬다.
           return (
-            <View style={{ alignSelf: 'flex-start', maxWidth: '92%' }}>
-              <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
-                {item.replyTo ? <QuoteBar reply={item.replyTo} /> : null}
-                <RichMessage text={item.text} color={t.text} />
-              </View>
-              <View style={styles.actions}>
-                <Pressable onPress={() => copyMessage(item, plainText(item.text))} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: copiedId === item.id ? t.accent : t.subtext, fontSize: 12, fontWeight: '600' }}>{copiedId === item.id ? '✓ 복사됨' : '📋 복사'}</Text>
-                </Pressable>
-                {/* 글자 선택: 답 전체를 한 덩어리 글로 띄워, 여러 줄·표까지 원하는 만큼 골라 복사. */}
-                <Pressable onPress={() => { tap(); setSelectText(plainText(item.text) || '(고를 글자가 없어요)'); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>✂️ 글자 선택</Text>
-                </Pressable>
-                <Pressable onPress={() => { tap(); shareOut(item.text); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>📤 공유</Text>
-                </Pressable>
-                <Pressable onPress={() => saveAsImage(item)} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>🖼️ 이미지</Text>
-                </Pressable>
-                {/* 카톡식 답장: 말풍선 길게 누르기는 '부분 복사'에 양보했으니 버튼으로 연다. */}
-                <Pressable onPress={() => { tap(); setReplyTo({ role: 'assistant', text: (plainText(item.text) || '(그래프·사진)').replace(/\s+/g, ' ').slice(0, 300) }); }} hitSlop={6} style={styles.copyBtn}>
-                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '600' }}>↩ 답장</Text>
-                </Pressable>
-              </View>
+            <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: mine ? '86%' : '92%' }}>
+              <LongPressBubble onOpen={(rect, touchY) => openMenu(item, rect, touchY)} canOpen={canOpenMenu}>
+                {bubble(item)}
+              </LongPressBubble>
             </View>
           );
         }}
         ListFooterComponent={
           <View style={{ gap: 8 }}>
             {streaming ? (
+              // 흘러나오는 중인 답은 길게 눌러도 메뉴가 없다(다 쓰면 메뉴가 생김). 글자 선택도 끈다.
               <View style={[styles.bubble, { alignSelf: 'flex-start', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
-                <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
+                <InBubble>
+                  <RichMessage text={`${streaming} ▍`} color={t.text} streaming />
+                </InBubble>
               </View>
             ) : null}
             {busy && (!streaming || status) ? (
@@ -1142,6 +1165,10 @@ export default function Chat() {
           </View>
         </View>
       )}
+      {/* 말풍선 길게 누르기 메뉴: 화면을 어둡게 하고 누른 말풍선을 띄워, 그 위나 아래에 메뉴를 보여 준다. */}
+      <MessageMenu anchor={menu?.anchor ?? null} actions={menu ? menuActions(menu.item) : []} onClose={() => setMenu(null)}>
+        {menu ? bubble(menu.item) : null}
+      </MessageMenu>
       {/* ✂️ 글자 선택: 답 전체를 한 덩어리 글로 — 길게 눌러 여러 줄도 원하는 만큼 골라 복사. */}
       <Modal visible={selectText !== null} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSelectText(null)}>
         <View style={styles.sheetWrap}>
@@ -1381,6 +1408,11 @@ export default function Chat() {
           )}
         </View>
       </View>
+      {toast ? (
+        <View pointerEvents="none" style={[styles.toast, { backgroundColor: t.text }]}>
+          <Text style={{ color: t.bg, fontSize: 14, fontWeight: '700' }}>✓ {toast}</Text>
+        </View>
+      ) : null}
       {state.chat.length > 0 && (
         <Pressable
           onPress={() => Alert.alert('대화 지우기', '대화 기록만 지워요. 기억과 할 일은 그대로 남아요.', [{ text: '취소' }, { text: '지우기', style: 'destructive', onPress: actions.clearChat }])}
@@ -1400,8 +1432,6 @@ const styles = StyleSheet.create({
   emptySub: { fontSize: 16, fontWeight: '600', marginTop: -2, marginBottom: 2 },
   chip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
   bubble: { maxWidth: '86%', borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
-  copyBtn: { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: 5, marginTop: 3 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap' },
   carryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth },
   sheetWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: { maxHeight: '80%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 14 },
@@ -1428,4 +1458,5 @@ const styles = StyleSheet.create({
   undoChip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, maxWidth: '100%' },
   stopTalk: { alignSelf: 'center', minWidth: 160, alignItems: 'center', borderRadius: 26, paddingHorizontal: 28, paddingVertical: 12, marginTop: 8, marginBottom: 2 },
   clear: { position: 'absolute', top: 6, right: 12 },
+  toast: { position: 'absolute', top: 14, alignSelf: 'center', borderRadius: 18, paddingHorizontal: 16, paddingVertical: 9 },
 });
