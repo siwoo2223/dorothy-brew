@@ -226,7 +226,7 @@ export function CNavigator() {
       <Tabs.Screen name="settings" options={{ title: '설정' }} />
       <Tabs.Screen name="expenses" options={{ title: '내 지출 기록' }} />
       <Tabs.Screen name="documents" options={{ title: '내 견적·인보이스' }} />
-      <Tabs.Screen name="feedback" options={{ title: '건의 · 버그 신고' }} />
+      <Tabs.Screen name="feedback" options={{ title: '개발 요청 · 건의' }} />
     </Tabs>
   );
 }

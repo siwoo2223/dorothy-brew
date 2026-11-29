@@ -58,7 +58,7 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
   );
 }
 import { chat, describeError, describeToolRun, executePendingAction, PLAN_REQUEST, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
-import { SendConfirmCard } from '../components/SendConfirmCard';
+import { pendingLabel, SendConfirmCard } from '../components/SendConfirmCard';
 import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
@@ -862,7 +862,7 @@ export default function Chat() {
   const cancelSend = (a: PendingAction) => {
     tap();
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'gmail' ? `메일 · ${a.to}` : `카톡 · ${a.room}`})` });
+    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${pendingLabel(a)})` });
   };
   /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
   const undo = async (u: Undoable) => {

@@ -33,6 +33,7 @@ import { VoiceCard } from '../components/VoiceCard';
 import { VoicePickerCard } from '../components/VoicePickerCard';
 import { ElevenLabsCard } from '../components/ElevenLabsCard';
 import { VoiceMatchCard } from '../components/VoiceMatchCard';
+import { DevRequestCard } from '../components/DevRequestCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
@@ -153,11 +154,8 @@ export default function Settings() {
         </Card>
       </Section>
 
-      <Card>
-        <Title>🛠️ 건의 · 버그 신고</Title>
-        <Body muted>도로시 쓰다가 안 되는 것·불편한 것·바라는 것을 적어 주세요. 버전 정보까지 묶어 공유하면, 클로드가 고쳐서 새 빌드로 드려요.</Body>
-        <Button label="🛠️ 건의 · 버그 신고하기" onPress={() => router.navigate('/feedback')} />
-      </Card>
+      {/* 개발 요청 연결(GitHub 토큰) + '내 요청'·건의 화면으로. 연결 전에도 건의는 공유로 보낼 수 있다. */}
+      <DevRequestCard />
     </ScrollView>
   );
 }
