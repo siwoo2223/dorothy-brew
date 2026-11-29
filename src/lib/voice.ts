@@ -180,7 +180,8 @@ export function extractWakeCommand(text: string): string | null {
 export type SessionEnd = { error?: string; durationMs: number; heardSpeech: boolean };
 
 export function useVoiceInput(
-  onFinal: (text: string, audioUri?: string | null, dictation?: boolean) => void,
+  /** mode: 채팅 입력으로 말한 경우 'hold'(입력칸 길게 누르기) 또는 'dictate'(🎤 받아쓰기). 대기 모드 음성은 없음. */
+  onFinal: (text: string, audioUri?: string | null, mode?: 'dictate' | 'hold') => void,
   onEnd?: (info: SessionEnd) => void,
   // When set and a session is started with { record: true }, the finished sentence is delivered
   // only if this returns true — used in standby to accept the owner's voice and ignore others.
@@ -239,10 +240,10 @@ export function useVoiceInput(
           const uri = current.audioUri;
           current.delivered = true;
           setTranscript('');
-          if (current.dictate) {
-            if (text) onFinalRef.current(text, null, true);
-          } else if (text || uri) onFinalRef.current(text, uri);
-          else if (!current.quiet) setError('잘 못 들었어요. 🎤를 눌러 다시 말해 주세요.');
+          // 폰이 아무 말도 못 들었으면 녹음 파일만으로는 절대 넘기지 않는다: 소리 없는 녹음을 서버로 보내면
+          // Gemini가 용어 목록으로 문장을 지어냈고, 그게 사장님 메시지로 전송됐었다.
+          if (text) onFinalRef.current(text, uri, current.dictate ? 'dictate' : 'hold');
+          else if (!current.quiet) setError('잘 못 들었어요. 다시 말해 주세요.');
           finish();
           return;
         }
@@ -341,15 +342,23 @@ export function useVoiceInput(
     // In standby a failed restart is handled by the caller; don't flash an error for every retry.
     if (!opts.quiet) setError('');
     setTranscript('');
-    const record = !!opts.record || !!opts.pushToTalk; // 꾹 눌러 말하기는 서버 받아쓰기용으로 녹음(받아쓰기는 녹음 안 함 → 더 빠름).
+    // 꾹 눌러 말하기·받아쓰기는 녹음도 해 둔다: 폰 결과를 바로 쓰고, 서버가 뒤에서 더 정확히 다듬을 수 있게.
+    const record = !!opts.record || !!opts.pushToTalk || !!opts.dictate;
     session.current = newSession(!!opts.quiet, Date.now(), record, !!opts.pushToTalk, !!opts.dictate);
     session.current.started = true;
     if (opts.pushToTalk || opts.dictate) session.current.holding = true;
+    const mine = session.current;
     const permission = await recognizer.requestPermissionsAsync();
     if (!permission.granted) {
-      session.current.started = false;
+      mine.started = false;
       setError('마이크와 음성 인식 권한을 허용해 주세요.');
       setState('error');
+      return;
+    }
+    // 권한을 묻는 사이에 손을 뗐거나(꾹 누르기) 다른 세션이 시작됐으면, 듣기를 시작하지 않는다.
+    // (그대로 시작하면 아무도 멈추지 않는 듣기가 남는다.)
+    if (session.current !== mine || ((mine.pushToTalk || mine.dictate) && !mine.holding)) {
+      mine.started = false;
       return;
     }
     const sro = {

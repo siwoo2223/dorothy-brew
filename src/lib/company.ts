@@ -109,7 +109,11 @@ export const VOICE_VOCAB =
   '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 기나글로벌, 기나, 손팀장, 양대리, 마진석부장, 한국지사, 윤사장님, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
 
 /** 회사 서버 Gemini로 음성(오디오 파일)을 정확히 받아쓴다. 실패하면 '' 반환(호출측이 폰 인식으로 대체). vocab은 자주 쓰는 용어 힌트. */
-export async function transcribeAudio(audioUri: string, vocab?: string): Promise<string> {
+/**
+ * hint: 폰이 실시간으로 받아쓴 초안. 서버가 '오디오에 실제로 있는 말'만 고치도록 기준으로 쓴다
+ * (소리가 거의 없을 때 용어 목록으로 문장을 지어내던 문제 방지). 앱 쪽 voiceGuard도 한 번 더 거른다.
+ */
+export async function transcribeAudio(audioUri: string, vocab?: string, hint?: string): Promise<string> {
   if (!endpointUrl || !token || !audioUri) return '';
   const url = endpointUrl.includes('dorothy_report.php')
     ? endpointUrl.replace('dorothy_report.php', 'dorothy_transcribe.php')
@@ -124,7 +128,12 @@ export async function transcribeAudio(audioUri: string, vocab?: string): Promise
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'X-Dorothy-Token': token, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ audio_base64: base64, mime: 'audio/wav', ...(vocab ? { vocab: vocab.slice(0, 2000) } : {}) }),
+      body: JSON.stringify({
+        audio_base64: base64,
+        mime: 'audio/wav',
+        ...(vocab ? { vocab: vocab.slice(0, 2000) } : {}),
+        ...(hint ? { hint: hint.slice(0, 1000) } : {}),
+      }),
       signal: ctrl.signal,
     }).finally(() => clearTimeout(timer));
     if (!res.ok) return '';
