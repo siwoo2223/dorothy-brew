@@ -68,6 +68,7 @@ import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
 import { subscribeDraftHandoff, takePendingDraft, type DraftHandoff } from '../lib/draftHandoff';
+import { getChatScope } from '../lib/chatScope';
 import { logError } from '../lib/errorLog';
 import { readAttachment, type Attached } from '../lib/fileRead';
 import type { ChatTurn } from '../lib/types';
@@ -796,9 +797,11 @@ export default function Chat() {
     const docs = [...pdfFiles.map((p) => ({ name: p.name, base64: p.base64 })), ...carry.docs];
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
     try {
+      // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
+      const scoped = getChatScope()?.context;
       const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
-        extra,
+        extra: [extra, scoped].filter(Boolean).join('\n\n') || undefined,
         images: imgs.length ? imgs.map((i) => ({ base64: i.base64, mediaType: i.mediaType })) : undefined,
         documents: docs.length ? docs : undefined,
         // 이번에 새로 붙인 것만 고급 두뇌로 올린다(앞서 올린 파일을 다시 붙이는 후속 말마다 Opus가 되지 않게).

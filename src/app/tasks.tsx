@@ -150,7 +150,7 @@ export default function Tasks() {
   );
 }
 
-function TaskRow({ task, onToggle, onDelete }: { task: Task; onToggle: () => void; onDelete: () => void }) {
+export function TaskRow({ task, onToggle, onDelete }: { task: Task; onToggle: () => void; onDelete: () => void }) {
   const t = useTheme();
   const overdue = !task.done && task.dueAt && new Date(task.dueAt) < new Date();
   return (
@@ -195,7 +195,7 @@ function RoutineRow({ routine, onDelete }: { routine: Routine; onDelete: () => v
   );
 }
 
-function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; onApprove: () => void; onDismiss: () => void }) {
+export function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; onApprove: () => void; onDismiss: () => void }) {
   const t = useTheme();
   const when = c.dueAt
     ? new Date(c.dueAt).toLocaleString('ko-KR', { month: 'short', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })
@@ -232,7 +232,7 @@ function pickPhone(phones: PhoneMatch[], act: (number: string) => Promise<boolea
   );
 }
 
-function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followup: Followup; onToggle: () => void; onDelete: () => void; onDraft: () => void }) {
+export function FollowupRow({ followup, onToggle, onDelete, onDraft }: { followup: Followup; onToggle: () => void; onDelete: () => void; onDraft: () => void }) {
   const t = useTheme();
   // 이 사람 번호를 알면(번호가 적혀 있거나 연락처에 있으면) 📞·💬 버튼을 보여 준다. 누르면 앱만 열리고, 걸기·보내기는 사장님이 누른다.
   const [phones, setPhones] = useState<PhoneMatch[]>([]);

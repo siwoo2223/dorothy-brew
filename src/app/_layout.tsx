@@ -16,6 +16,8 @@ import { WidgetSync } from '../components/WidgetSync';
 import { AppStartJobs } from '../components/AppStartJobs';
 import { BNavigator } from '../layouts/b/BNavigator';
 import { StoreProvider } from '../lib/store';
+import { LAYOUT } from '../lib/layout';
+import { CNavigator } from '../layouts/c/CNavigator';
 
 /**
  * App-wide safety net: Expo Router uses a route's exported `ErrorBoundary` to catch render errors in
@@ -63,8 +65,8 @@ export default function RootLayout() {
           <WidgetSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
-          {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). B = 오늘 피드 + 아래 고정 입력창. */}
-          <BNavigator />
+          {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). B = 오늘 피드 + 아래 고정 입력창(본앱), C = 업무별 공간(도로시 v2). */}
+          {LAYOUT === 'c' ? <CNavigator /> : <BNavigator />}
         </StoreProvider>
       </KeyboardProvider>
     </SafeAreaProvider>

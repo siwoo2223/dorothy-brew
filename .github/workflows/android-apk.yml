@@ -131,3 +131,108 @@ jobs:
             --title "도로시 (빌드 ${{ github.run_number }})" \
             --notes-file "$NOTES" \
             --latest
+
+  # '도로시 v2' — C 화면(업무별 공간)을 별도 앱(com.dorothybrew.app.v2)으로 만든다. 위 build와 나란히 돌고,
+  # 가지 빌드는 가볍게 두려고 main(과 수동 실행)에서만 돈다. 릴리스는 따로(v2-build-N, 시험판, latest 아님)라
+  # 본앱의 releases/latest 와 앱 안 업데이트는 절대 이 파일을 고르지 않는다.
+  build-v2:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: '1'
+      # app.config.ts: 패키지 com.dorothybrew.app.v2 · 이름 '도로시 v2' · scheme dorothyv2 (구글 리다이렉트 scheme 없음).
+      APP_VARIANT: c
+      # src/lib/layout.ts: C 화면(화물 · 돈 · 도 · 연락 · 일정).
+      EXPO_PUBLIC_LAYOUT: c
+      EXPO_PUBLIC_BUILD_NUMBER: ${{ github.run_number }}
+      EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || '293661491064-h4c97gcf5t7fpr5h0tammv1mhtbc4kvh.apps.googleusercontent.com' }}
+      EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '293661491064-al7bnr4huepdnu05i6iqtbeb1t60tk34.apps.googleusercontent.com' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and lint
+        run: |
+          npx tsc --noEmit
+          npx expo lint
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Prepare signing key
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set; building with a debug key (not for daily use)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          SIGNING=()
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            SIGNING=(
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.p12"
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD"
+              -Pandroid.injected.signing.key.alias=dorothy
+              -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"
+            )
+          fi
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a "${SIGNING[@]}"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/dorothy-v2.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dorothy-v2-apk
+          path: ${{ runner.temp }}/dorothy-v2.apk
+          retention-days: 14
+
+      - name: Publish v2 release
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v2-build-${{ github.run_number }}"
+          # Notes = commit titles since the previous v2 release (not the main app's latest).
+          NOTES="$RUNNER_TEMP/notes-v2.md"
+          PREV="$(gh release list --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("v2-build-"))][0].tagName // empty' 2>/dev/null || true)"
+          CHANGES=""
+          if [ -n "$PREV" ]; then
+            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
+          fi
+          {
+            echo "# 도로시 v2 시험판 · C 화면(업무별 공간) · 기존 도로시와 따로 깔리는 앱"
+            echo
+            if [ -n "$CHANGES" ]; then
+              echo "## 새로 생긴 것·고친 것"
+              echo "$CHANGES"
+              echo
+            fi
+            echo "휴대폰에서 이 페이지를 열고 도로시_v2_C.apk를 눌러 설치하세요. 커밋 ${GITHUB_SHA::7}"
+          } > "$NOTES"
+          gh release create "$TAG" "$RUNNER_TEMP/dorothy-v2.apk#도로시_v2_C.apk" \
+            --title "도로시 v2 · C 화면 (빌드 ${{ github.run_number }})" \
+            --notes-file "$NOTES" \
+            --prerelease \
+            --latest=false

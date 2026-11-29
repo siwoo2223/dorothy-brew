@@ -7,5 +7,5 @@ import { LAYOUT } from '../lib/layout';
  * 대화는 아래 고정 입력창에서 연다. C 화면(도로시 v2)은 자기 첫 화면으로 보낸다.
  */
 export default function Index() {
-  return <Redirect href={LAYOUT === 'b' ? '/today' : '/chat'} />;
+  return <Redirect href={LAYOUT === 'c' ? '/c-cargo' : '/today'} />;
 }
