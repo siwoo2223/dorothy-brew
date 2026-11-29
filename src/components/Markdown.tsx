@@ -1,43 +1,19 @@
-import { Linking, StyleSheet, Text, View } from 'react-native';
+import { useMemo } from 'react';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { numericColumns, parseBlocks, parseInline, tableWidths, type Align, type Seg } from '../lib/markdown';
 import { useTheme } from '../lib/theme';
 
 /**
  * A small, dependency-free Markdown renderer for Dorothy's replies, so answers read like the Claude
- * app: bold, bullet and numbered lists, headings, inline code, and links — not a wall of plain text.
- * It covers the formatting Claude actually emits; anything it doesn't recognise falls through as text.
+ * app: bold, lists, headings, inline code, links, quotes, rules, ``` code blocks and | tables |.
+ * Consecutive plain lines are drawn as ONE Text so a long-press selection can run across them
+ * (Android cannot carry a selection from one Text into the next). Parsing lives in lib/markdown.ts.
  */
 
-type Seg = { text: string; bold?: boolean; code?: boolean; url?: string };
-
-/** 맨 URL을 보기 좋은 탭 라벨로. 지도·길안내 링크는 "지도/길안내 열기"로 바꿔 누르기 쉽게 한다. */
-function linkLabel(url: string): string {
-  if (/waze\.com|waze:\/\//.test(url)) return '🚗 Waze로 길안내';
-  if (/google\.[^/]*\/maps|maps\.app\.goo\.gl|maps\.google|goo\.gl\/maps/.test(url)) {
-    return /\/dir\/|[?&]destination=/.test(url) ? '🗺️ 구글맵 길안내' : '🗺️ 지도에서 열기';
-  }
-  const bare = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-  return bare.length > 40 ? bare.slice(0, 38) + '…' : bare;
-}
-
-/** Splits one line into styled spans (**bold**, `code`, [label](url), and bare http(s) URLs). */
-function parseInline(s: string): Seg[] {
-  const segs: Seg[] = [];
-  // 마지막 대안: 맨 URL(http/https)도 탭 가능한 링크로. ( ) 같은 괄호·공백 앞까지만.
-  const re = /(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))|(https?:\/\/[^\s<>)\]]+)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) {
-    if (m.index > last) segs.push({ text: s.slice(last, m.index) });
-    if (m[2] != null) segs.push({ text: m[2], bold: true });
-    else if (m[4] != null) segs.push({ text: m[4], code: true });
-    else if (m[6] != null) segs.push({ text: m[6], url: m[7] });
-    else if (m[8] != null) segs.push({ text: linkLabel(m[8]), url: m[8] });
-    last = re.lastIndex;
-  }
-  if (last < s.length) segs.push({ text: s.slice(last) });
-  return segs.length ? segs : [{ text: s }];
-}
+// 표·코드·인용의 선·배경: 밝은/어두운 화면, 카메라 위 흰 글씨 어디서나 보이는 중간 회색.
+const LINE = 'rgba(127,127,127,0.35)';
+const SHADE = 'rgba(127,127,127,0.12)';
 
 function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: number }) {
   const t = useTheme();
@@ -59,7 +35,8 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
           );
         }
         return (
-          <Text key={i} style={{ color, fontWeight: seg.bold ? '700' : '400' }}>
+          // 굵게만 지정한다 — '400'을 박으면 제목·표 머리글의 굵기를 덮어써 버린다.
+          <Text key={i} style={seg.bold ? { color, fontWeight: '700' } : { color }}>
             {seg.text}
           </Text>
         );
@@ -68,67 +45,118 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
   );
 }
 
-export function Markdown({ text, color, size = 15 }: { text: string; color: string; size?: number }) {
-  // Strip code fences' backticks but keep the inner lines (we render them as plain monospace blocks).
-  const lines = text.replace(/\r/g, '').split('\n');
-  const blocks: React.ReactNode[] = [];
+/** | 표 | → 테두리 있는 칸. 열 너비를 맞춰 줄이 가지런하고, 넓으면 옆으로 밀어 본다. */
+function Table({ header, rows, align, color, size, fit }: { header: string[] | null; rows: string[][]; align: Align[]; color: string; size: number; fit?: number }) {
+  const fs = size - 1;
+  const all = header ? [header, ...rows] : rows;
+  // 금액·숫자 열은 머리글까지 오른쪽 정렬, 이미지로 맞출 때도 덜 줄인다.
+  const numeric = numericColumns(rows, all[0]?.length ?? 0);
+  const widths = tableWidths(all, fs, { fit, rigid: numeric });
+  const grid = (
+    <View style={styles.table}>
+      {all.map((r, ri) => {
+        const head = !!header && ri === 0;
+        return (
+          <View key={ri} style={[styles.tr, ri < all.length - 1 && styles.trLine, head && { backgroundColor: SHADE }]}>
+            {r.map((cell, ci) => {
+              const textAlign = align[ci] ?? (numeric[ci] ? 'right' : 'left');
+              return (
+                <View key={ci} style={[styles.td, { width: widths[ci] }, ci < r.length - 1 && styles.tdLine]}>
+                  <Text selectable style={{ color, fontSize: fs, lineHeight: Math.round(fs * 1.4), fontWeight: head ? '700' : '400', textAlign }}>
+                    <Inline segs={parseInline(cell)} color={color} size={fs} />
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        );
+      })}
+    </View>
+  );
+  if (fit) return <View style={{ alignSelf: 'flex-start', marginVertical: 2 }}>{grid}</View>; // 이미지로 담을 땐 옆으로 밀 수 없으니 폭에 맞춘 그대로
+  return (
+    <ScrollView horizontal nestedScrollEnabled style={{ marginVertical: 2 }}>
+      {grid}
+    </ScrollView>
+  );
+}
 
-  lines.forEach((raw, idx) => {
-    const line = raw.replace(/\s+$/, '');
-    if (line.trim() === '') {
-      blocks.push(<View key={idx} style={{ height: 6 }} />);
-      return;
-    }
-    // ``` fence lines — skip the marker itself.
-    if (/^```/.test(line.trim())) return;
+/**
+ * `fit`: draw tables to fit this width (px) instead of scrolling sideways — for the off-screen card
+ * that 🖼️ 이미지 captures as a PNG.
+ */
+export function Markdown({ text, color, size = 15, fit }: { text: string; color: string; size?: number; fit?: number }) {
+  const lh = size * 1.5;
+  const blocks = useMemo(() => parseBlocks(text), [text]);
 
-    const heading = line.match(/^(#{1,3})\s+(.*)$/);
-    if (heading) {
-      const level = heading[1].length;
-      blocks.push(
-        <Text key={idx} selectable style={{ color, fontWeight: '800', fontSize: size + (level === 1 ? 4 : level === 2 ? 2 : 1), marginTop: idx ? 4 : 0, lineHeight: (size + 6) * 1.3 }}>
-          <Inline segs={parseInline(heading[2])} color={color} size={size + 2} />
-        </Text>,
-      );
-      return;
-    }
-
-    const bullet = line.match(/^\s*[-•*]\s+(.*)$/);
-    if (bullet) {
-      blocks.push(
-        <View key={idx} style={styles.li}>
-          <Text style={{ color, fontSize: size, lineHeight: size * 1.5 }}>•</Text>
-          <Text selectable style={{ color, fontSize: size, lineHeight: size * 1.5, flex: 1 }}>
-            <Inline segs={parseInline(bullet[1])} color={color} size={size} />
-          </Text>
-        </View>,
-      );
-      return;
-    }
-
-    const numbered = line.match(/^\s*(\d+)\.\s+(.*)$/);
-    if (numbered) {
-      blocks.push(
-        <View key={idx} style={styles.li}>
-          <Text style={{ color, fontSize: size, lineHeight: size * 1.5, fontWeight: '600' }}>{numbered[1]}.</Text>
-          <Text selectable style={{ color, fontSize: size, lineHeight: size * 1.5, flex: 1 }}>
-            <Inline segs={parseInline(numbered[2])} color={color} size={size} />
-          </Text>
-        </View>,
-      );
-      return;
-    }
-
-    blocks.push(
-      <Text key={idx} selectable style={{ color, fontSize: size, lineHeight: size * 1.5 }}>
-        <Inline segs={parseInline(line)} color={color} size={size} />
-      </Text>,
-    );
-  });
-
-  return <View>{blocks}</View>;
+  return (
+    <View>
+      {blocks.map((b, idx) => {
+        switch (b.t) {
+          case 'space':
+            return <View key={idx} style={{ height: 6 }} />;
+          case 'h':
+            return (
+              <Text key={idx} selectable style={{ color, fontWeight: '800', fontSize: size + (b.level === 1 ? 4 : b.level === 2 ? 2 : 1), marginTop: idx ? 4 : 0, lineHeight: (size + 6) * 1.3 }}>
+                <Inline segs={parseInline(b.text)} color={color} size={size + 2} />
+              </Text>
+            );
+          case 'li':
+            return (
+              <View key={idx} style={[styles.li, b.indent ? { marginLeft: b.indent * 14 } : null]}>
+                <Text style={{ color, fontSize: size, lineHeight: lh, fontWeight: b.ordered ? '600' : '400' }}>{b.marker}</Text>
+                <Text selectable style={{ color, fontSize: size, lineHeight: lh, flex: 1 }}>
+                  <Inline segs={parseInline(b.text)} color={color} size={size} />
+                </Text>
+              </View>
+            );
+          case 'quote':
+            return (
+              <View key={idx} style={styles.quote}>
+                <View style={styles.quoteBar} />
+                <Text selectable style={{ color, opacity: 0.85, fontSize: size, lineHeight: lh, flex: 1 }}>
+                  <Inline segs={parseInline(b.text)} color={color} size={size} />
+                </Text>
+              </View>
+            );
+          case 'hr':
+            return <View key={idx} style={styles.hr} />;
+          case 'code': {
+            const code = (
+              <Text selectable style={{ color, fontFamily: 'monospace', fontSize: size - 2, lineHeight: Math.round((size - 2) * 1.45) }}>
+                {b.text}
+              </Text>
+            );
+            // 긴 줄은 옆으로 밀어 본다(줄바꿈하면 정렬이 깨짐). 이미지로 담을 땐 밀 수 없으니 줄바꿈.
+            return (
+              <View key={idx} style={styles.code}>
+                {fit ? code : <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>{code}</ScrollView>}
+              </View>
+            );
+          }
+          case 'table':
+            return <Table key={idx} header={b.header} rows={b.rows} align={b.align} color={color} size={size} fit={fit} />;
+          default:
+            return (
+              <Text key={idx} selectable style={{ color, fontSize: size, lineHeight: lh }}>
+                <Inline segs={parseInline(b.text)} color={color} size={size} />
+              </Text>
+            );
+        }
+      })}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   li: { flexDirection: 'row', gap: 7, alignItems: 'flex-start' },
+  quote: { flexDirection: 'row', gap: 8, marginVertical: 2 },
+  quoteBar: { width: 3, borderRadius: 2, backgroundColor: LINE },
+  hr: { height: 1, backgroundColor: LINE, marginVertical: 8 },
+  code: { backgroundColor: SHADE, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginVertical: 2 },
+  table: { borderWidth: 1, borderColor: LINE, borderRadius: 8, overflow: 'hidden' },
+  tr: { flexDirection: 'row' },
+  trLine: { borderBottomWidth: 1, borderBottomColor: LINE },
+  td: { paddingHorizontal: 8, paddingVertical: 5, justifyContent: 'center' },
+  tdLine: { borderRightWidth: 1, borderRightColor: LINE },
 });

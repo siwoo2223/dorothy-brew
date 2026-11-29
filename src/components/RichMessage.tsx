@@ -7,11 +7,11 @@ import { Markdown } from './Markdown';
 import { useTheme } from '../lib/theme';
 
 /**
- * Renders one of Dorothy's replies: Markdown text with any ```chart``` or ```image``` blocks turned
- * into a drawn chart / photo gallery. While a reply is still streaming, an unfinished such block is
- * hidden behind a small placeholder instead of flashing raw JSON.
+ * Renders one of Dorothy's replies: Markdown text (tables, code, quotes …) with any ```chart``` or
+ * ```image``` blocks turned into a drawn chart / photo gallery. While a reply is still streaming, an
+ * unfinished such block is hidden behind a small placeholder instead of flashing raw JSON.
  */
-export function RichMessage({ text, color, streaming }: { text: string; color: string; streaming?: boolean }) {
+export function RichMessage({ text, color, streaming, fit }: { text: string; color: string; streaming?: boolean; /** 표를 이 폭에 맞춰 그림(이미지 캡처용) */ fit?: number }) {
   const t = useTheme();
 
   // A chart/image block still being written (open fence, no close) — don't show its JSON.
@@ -34,21 +34,21 @@ export function RichMessage({ text, color, streaming }: { text: string; color: s
   for (const m of body.matchAll(/```(chart|image)\s*\n([\s\S]*?)```/g)) {
     const idx = m.index ?? 0;
     const before = body.slice(last, idx).trim();
-    if (before) parts.push(<Markdown key={`t${i}`} text={before} color={color} />);
+    if (before) parts.push(<Markdown key={`t${i}`} text={before} color={color} fit={fit} />);
     if (m[1] === 'image') {
       const img = parseImageSpec(m[2]);
       if (img) parts.push(<View key={`i${i}`} style={{ marginVertical: 4 }}><ImageBlock urls={img.urls} caption={img.caption} /></View>);
     } else {
       const spec = parseChartSpec(m[2]);
       if (spec) parts.push(<View key={`c${i}`} style={{ marginVertical: 4 }}><Chart spec={spec} /></View>);
-      else parts.push(<Markdown key={`r${i}`} text={m[2]} color={color} />);
+      else parts.push(<Markdown key={`r${i}`} text={m[2]} color={color} fit={fit} />);
     }
     last = idx + m[0].length;
     i++;
   }
   const rest = body.slice(last).trim();
-  if (rest) parts.push(<Markdown key="tail" text={rest} color={color} />);
-  if (parts.length === 0 && !pending) parts.push(<Markdown key="only" text={body} color={color} />);
+  if (rest) parts.push(<Markdown key="tail" text={rest} color={color} fit={fit} />);
+  if (parts.length === 0 && !pending) parts.push(<Markdown key="only" text={body} color={color} fit={fit} />);
 
   return (
     <View style={{ gap: 6 }}>

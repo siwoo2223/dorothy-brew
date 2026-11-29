@@ -1,10 +1,12 @@
 import * as FS from 'expo-file-system/legacy';
 
+import { docxXmlToText } from './docxText';
+
 /**
  * Reads a file the owner attached in chat so Dorothy can use it:
  * - PDF → kept as base64 and sent to Claude as a document block (Claude reads it natively).
  * - Excel(.xlsx/.xls) → turned into CSV-like text with SheetJS.
- * - Word(.docx) → text pulled from the document XML (jszip).
+ * - Word(.docx) → text pulled from the document XML (jszip); tables become Markdown table rows.
  * - txt/csv/json/md/… → read as plain text.
  * Both libraries (xlsx, jszip) are loaded lazily so a problem in one can't break the app.
  */
@@ -45,16 +47,8 @@ export async function readAttachment(uri: string, name: string, mime?: string): 
     const JSZip = require('jszip');
     const zip = await JSZip.loadAsync(base64, { base64: true });
     const xml: string = (await zip.file('word/document.xml')?.async('string')) ?? '';
-    const text = xml
-      .replace(/<\/w:p>/g, '\n')
-      .replace(/<w:tab[^>]*\/>/g, '\t')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    // 표(<w:tbl>)는 마크다운 표 줄로 살린다 — 견적·인보이스 표의 칸이 뭉개지지 않게.
+    const text = docxXmlToText(xml);
     return { kind: 'text', name, text: text.slice(0, MAX_TEXT) || '(워드에서 읽을 글자가 없어요)' };
   }
 
