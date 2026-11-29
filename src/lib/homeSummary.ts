@@ -289,41 +289,46 @@ function moneyList(o: unknown): Money[] {
 export async function companyFinance(ym?: string): Promise<Finance | null> {
   if (!company.companyConfigured()) return null;
   try {
-    const d = JSON.parse(await company.fetchCompanyFinance(undefined, ym)) as Row;
-    const cash = (d.cash_in_out as Row) ?? {};
-    return {
-      asOf: str(d.as_of),
-      month: str(d.month),
-      fx: int(d.fx_krw_per_php) ?? 24.7,
-      funds: moneyList(d.funds),
-      accounts: asArr(d.accounts)
-        .map((r) => ({ id: int(r.id) ?? 0, name: str(r.name), currency: str(r.currency), balance: int(r.balance) ?? 0 }))
-        .filter((a) => a.name !== ''),
-      revenue: moneyList(d.revenue),
-      expense: moneyList(d.expense),
-      revenueMissing: !d.revenue || typeof d.revenue !== 'object',
-      expenseMissing: !d.expense || typeof d.expense !== 'object',
-      deposits: moneyList(cash.income),
-      withdrawals: moneyList(cash.expense),
-      net: moneyList(d.net),
-      expenseByCategory: ['PHP', 'KRW']
-        .map((cur) => ({
-          currency: cur,
-          items: asArr((d.expense_by_category as Row)?.[cur])
-            .map((r) => ({ category: str(r.category), amount: int(r.amount) ?? 0 }))
-            .filter((x) => x.category !== '' && x.amount !== 0),
-        }))
-        .filter((c) => c.items.length > 0),
-      months: asArr(d.months).map((m) => ({
-        ym: str(m.ym),
-        revenue: moneyList(m.revenue),
-        expense: moneyList(m.expense),
-        net: moneyList(m.net),
-      })),
-    };
+    return parseFinance(await company.fetchCompanyFinance(undefined, ym));
   } catch {
     return null;
   }
+}
+
+/** Parses a dorothy_finance.php payload (pure; throws on a payload that is not a JSON object). */
+export function parseFinance(text: string): Finance {
+  const d = JSON.parse(text) as Row;
+  const cash = (d.cash_in_out as Row) ?? {};
+  return {
+    asOf: str(d.as_of),
+    month: str(d.month),
+    fx: int(d.fx_krw_per_php) ?? 24.7,
+    funds: moneyList(d.funds),
+    accounts: asArr(d.accounts)
+      .map((r) => ({ id: int(r.id) ?? 0, name: str(r.name), currency: str(r.currency), balance: int(r.balance) ?? 0 }))
+      .filter((a) => a.name !== ''),
+    revenue: moneyList(d.revenue),
+    expense: moneyList(d.expense),
+    revenueMissing: !d.revenue || typeof d.revenue !== 'object',
+    expenseMissing: !d.expense || typeof d.expense !== 'object',
+    deposits: moneyList(cash.income),
+    withdrawals: moneyList(cash.expense),
+    net: moneyList(d.net),
+    expenseByCategory: ['PHP', 'KRW']
+      .map((cur) => ({
+        currency: cur,
+        items: asArr((d.expense_by_category as Row)?.[cur])
+          .map((r) => ({ category: str(r.category), amount: int(r.amount) ?? 0 }))
+          .filter((x) => x.category !== '' && x.amount !== 0),
+      }))
+      .filter((c) => c.items.length > 0),
+    months: asArr(d.months).map((m) => ({
+      ym: str(m.ym),
+      revenue: moneyList(m.revenue),
+      expense: moneyList(m.expense),
+      net: moneyList(m.net),
+    })),
+  };
 }
 
 /**

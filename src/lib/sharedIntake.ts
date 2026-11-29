@@ -1,6 +1,7 @@
 import * as FS from 'expo-file-system/legacy';
 
 import { readAttachment, type Attached } from './fileRead';
+import { MAX_IMAGE_B64 } from './imageCheck';
 import { onShareReceived, takeSharedPayload } from './inbox';
 
 /**
@@ -20,14 +21,6 @@ export type SharedItems = {
   /** Names of photos over Claude's size limit (they would fail the turn, so they are left out). */
   tooBig: string[];
 };
-
-/**
- * Claude's 5MB image limit is on the base64 text itself, so a bigger photo fails the whole turn (400).
- * A little is kept back for safety. Shared photos are already shrunk on the phone (ShareIntake.kt
- * re-encodes ones over 2000px or 3MB, and HEIC, as JPEG), so this only catches a photo that could not be
- * shrunk. The chat's own photo picker uses the same cap.
- */
-export const MAX_IMAGE_B64 = 5 * 1024 * 1024 - 64 * 1024;
 
 /** Takes the waiting share, if any, and reads its files. Null when nothing was shared. */
 export async function takeShared(): Promise<SharedItems | null> {

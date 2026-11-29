@@ -9,7 +9,9 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
+import { checkImage } from '../lib/imageCheck';
 import { plainText, widestTable } from '../lib/markdown';
+import { useNavReady } from '../lib/useNavReady';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -63,7 +65,7 @@ import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
 import { planData } from '../lib/inbox';
-import { MAX_IMAGE_B64, watchShares } from '../lib/sharedIntake';
+import { watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
 
@@ -81,44 +83,6 @@ import { buildVoiceVocab, loadVoiceVocab, peopleNames, recordCorrections, subscr
 
 type Phase = 'off' | 'wake' | 'command' | 'busy';
 type Img = { uri: string; base64: string; mediaType: string };
-
-/**
- * The real image type from the base64 bytes — the photo picker often reports the wrong mimeType
- * (e.g. "image/png" for a JPEG screenshot), which makes the Claude API reject the upload (400).
- * Null for a format Claude can't read (HEIC, BMP …): labelled image/jpeg it would fail the turn.
- */
-function sniffMedia(b64: string): string | null {
-  if (b64.startsWith('/9j/')) return 'image/jpeg';
-  if (b64.startsWith('iVBORw0KGgo')) return 'image/png';
-  if (b64.startsWith('R0lGOD')) return 'image/gif';
-  if (b64.startsWith('UklGR')) return 'image/webp';
-  return null;
-}
-
-/** HEIC/HEIF(아이폰·일부 갤럭시의 기본 사진 형식)인지: 파일 맨 앞 'ftyp' 상자의 브랜드로 본다. */
-function isHeic(b64: string): boolean {
-  try {
-    const head = atob(b64.slice(0, 16));
-    return head.slice(4, 8) === 'ftyp' && /^(hei|hev|mif1|msf1)/.test(head.slice(8, 12));
-  } catch {
-    return false;
-  }
-}
-
-/** Claude가 받는 사진의 가로·세로 한도(넘으면 요청이 거절된다). */
-const MAX_IMAGE_SIDE = 8000;
-
-/**
- * 사진 한 장을 붙여도 되는지 본다. 크기·형식이 안 맞으면 보내 봐야 그 턴 전체가 실패하므로, 붙이지 않고
- * 사장님께 보일 한 줄 이유만 돌려준다.
- */
-function checkImage(uri: string, base64: string, width?: number, height?: number): { img?: Img; note?: string } {
-  if (base64.length > MAX_IMAGE_B64) return { note: '사진이 너무 커요(5MB 넘음). 화면을 캡처하거나 줄여서 보내 주세요.' };
-  if ((width ?? 0) > MAX_IMAGE_SIDE || (height ?? 0) > MAX_IMAGE_SIDE) return { note: '사진 해상도가 너무 높아요(가로·세로 8000픽셀 넘음). 화면을 캡처하거나 나눠서 보내 주세요.' };
-  const mediaType = sniffMedia(base64);
-  if (!mediaType) return { note: isHeic(base64) ? 'HEIC 사진은 JPG로 바꿔서 보내 주세요' : '이 형식의 사진은 읽을 수 없어요. JPG·PNG로 바꿔서 보내 주세요.' };
-  return { img: { uri, base64, mediaType } };
-}
 
 // '+' 첨부 메뉴는 사진·카메라·파일만 고른다. 미리 써 둔 안내문은 넣지 않는다:
 // 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다(사진만 보내면 send()의 기본 질문이 붙는다).
@@ -227,6 +191,9 @@ export default function Chat() {
   const abortRef = useRef<AbortController | null>(null);
   const router = useRouter();
   const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string }>();
+  // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
+  // router.setParams가 오류를 낸다. 아래 링크 파라미터 처리는 내비게이터가 준비된 뒤에만 한다.
+  const navReady = useNavReady();
   const canListen = voiceInputAvailable();
 
   // 제안 문구는 저절로 바뀌지 않는다: [적용]을 누르려는 순간 다른 문구로 바뀌면 원치 않는 게 들어가므로.
@@ -475,7 +442,7 @@ export default function Chat() {
   // Opened with ?voice=1 (home mic button, "listen on open") or ?voice=standby: start right away.
   // Kept separate from the blur cleanup above so clearing the param doesn't switch standby back off.
   useEffect(() => {
-    if (!params.voice || !canListen) return;
+    if (!params.voice || !canListen || !navReady) return;
     const requested = params.voice;
     router.setParams({ voice: undefined });
     if (requested === 'standby') {
@@ -485,24 +452,24 @@ export default function Chat() {
       voice.dictateStart({ idle: OPEN_DICTATE_IDLE, quiet: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.voice]);
+  }, [params.voice, navReady]);
 
   // Opened with ?plan=1 (the "내일 할 일" button or the nightly reminder): ask for tomorrow's plan
   // with the day's messages and calls attached to this one turn.
   useEffect(() => {
-    if (!params.plan || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.plan || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ plan: undefined });
     (async () => {
       const data = await planData(getState().model === 'local' ? 2500 : 12000).catch(() => null);
       sendRef.current(PLAN_REQUEST, false, data ?? undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.plan, loaded]);
+  }, [params.plan, loaded, navReady]);
 
   // Opened with ?fill=<글> (e.g. a shipment page button): only puts the text in the input — nothing
   // is sent until the owner edits or taps ↑ (no one-tap canned prompts).
   useEffect(() => {
-    if (!params.fill) return;
+    if (!params.fill || !navReady) return;
     const text = params.fill;
     router.setParams({ fill: undefined });
     // 한 박자 뒤에 넣는다(파라미터를 지우는 렌더와 겹치지 않게). 정리 함수로 취소하지 않는다: 위 setParams가 곧바로 다시 돌린다.
@@ -511,7 +478,7 @@ export default function Chat() {
       inputRef.current?.focus();
     }, 80);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.fill]);
+  }, [params.fill, navReady]);
 
   // 다른 화면(오늘 피드의 줄·아래 고정 입력창)에서 넘긴 것: 글은 입력칸에만 넣고(보내지 않음),
   // 필요하면 키보드를 띄우거나 ＋ 첨부 메뉴를 연다. 매 렌더의 최신 함수를 ref로 부른다(오래된 state를 쓰지 않게).
@@ -545,16 +512,16 @@ export default function Chat() {
 
   // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
   useEffect(() => {
-    if (!params.ask || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.ask || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     const text = params.ask;
     router.setParams({ ask: undefined });
     sendRef.current(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.ask, loaded]);
+  }, [params.ask, loaded, navReady]);
 
   // Opened with ?call=1 after a call recording was transcribed: summarize it and pull out tasks.
   useEffect(() => {
-    if (!params.call || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.call || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ call: undefined });
     (async () => {
       const transcript = await AsyncStorage.getItem('dorothy.pendingCall').catch(() => null);
@@ -564,12 +531,12 @@ export default function Chat() {
       sendRef.current('방금 통화 녹음 내용이에요. 핵심 내용을 짧게 요약하고, 내가 해야 할 일·약속·회신할 사람을 정리해 줘. 확실한 할 일은 등록해 줘.', false, extra);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.call, loaded]);
+  }, [params.call, loaded, navReady]);
 
   // Opened with ?weekly=1 (the weekly-report notification or the settings button): generate the
   // weekly business review and post it into the chat.
   useEffect(() => {
-    if (!params.weekly || !loaded) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.weekly || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
     router.setParams({ weekly: undefined });
     (async () => {
       if (busy || abortRef.current) return;
@@ -594,7 +561,7 @@ export default function Chat() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.weekly, loaded]);
+  }, [params.weekly, loaded, navReady]);
 
   // '공유 → 도로시': a photo, message or file shared from KakaoTalk etc. lands in the input as an
   // attachment, with no text added. Dorothy works out what to do from what was sent; nothing is sent
