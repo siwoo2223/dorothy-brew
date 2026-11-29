@@ -5,6 +5,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
+import * as callStore from './callStore';
+import { logError } from './errorLog';
 import * as gemini from './gemini';
 import * as google from './google';
 import * as inbox from './inbox';
@@ -20,9 +22,10 @@ const KEYS = {
   done: 'dorothy.rec.done',
   lastRun: 'dorothy.rec.lastRun',
   summarize: 'dorothy.rec.summarize',
-  summaries: 'dorothy.callSummaries',
-  driveSummarized: 'dorothy.rec.driveSummarized',
+  /** 자동 실행(앱 열 때·백그라운드)이 마지막으로 시작한 시각(ms). 30분에 한 번만. */
+  autoLastRun: 'dorothy.rec.autoLastRun',
 };
+// 요약·올린 파일·드라이브 요약 기록은 이제 callStore.ts의 파일에 있다(개수 제한으로 잘리지 않게).
 
 // Gemini inline audio has to fit in one request; keep well under its ~20MB cap (base64 is ~1.33x).
 const SUMMARIZE_MAX_BYTES = 12 * 1024 * 1024;
@@ -55,29 +58,17 @@ export async function setSummarize(v: boolean) { await AsyncStorage.setItem(KEYS
 export async function getLastRun(): Promise<string> { return (await AsyncStorage.getItem(KEYS.lastRun)) ?? ''; }
 
 /** A Gemini-made summary of one call recording, kept so Dorothy can recall what a call was about. */
-export type CallSummary = { id: string; name: string; at: string; summary: string };
+export type CallSummary = callStore.CallSummary;
+export const { sortByCallTime, callTimeLabel, parseRecordedAt } = callStore;
 
 export async function getCallSummaries(): Promise<CallSummary[]> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.summaries);
-    return raw ? (JSON.parse(raw) as CallSummary[]) : [];
-  } catch {
-    return [];
-  }
+  return callStore.getSummaries();
 }
-async function appendSummary(entry: CallSummary) {
-  const list = await getCallSummaries();
-  // 같은 녹음(파일명)은 한 번만 저장한다 — 로컬 백업 경로와 드라이브 경로가 겹쳐 같은 통화가
-  // 두 번 요약·저장되던 문제를 막는다.
-  if (list.some((s) => s.name === entry.name)) return;
-  list.push(entry);
-  await AsyncStorage.setItem(KEYS.summaries, JSON.stringify(list.slice(-200)));
-}
+// 같은 녹음(파일명)은 한 번만 저장한다 — 로컬 백업 경로와 드라이브 경로가 겹쳐 같은 통화가 두 번 요약되지 않게.
+const appendSummary = (entry: CallSummary) => callStore.addSummary(entry);
 /** 이미 요약이 저장된 녹음 파일명 집합(두 경로가 중복 처리하지 않게 공유). */
-async function summarizedNames(): Promise<Set<string>> {
-  return new Set((await getCallSummaries()).map((s) => s.name));
-}
-export async function clearCallSummaries() { await AsyncStorage.removeItem(KEYS.summaries); }
+const summarizedNames = () => callStore.summarizedNames();
+export async function clearCallSummaries() { await callStore.clearSummaries(); }
 
 /** Opens the system folder picker; on success saves and returns the granted folder URI. */
 export async function pickFolder(): Promise<string | null> {
@@ -132,7 +123,9 @@ async function summarizeByTranscript(uri: string): Promise<string> {
   return gemini.summarizeCallText(transcript);
 }
 
-async function summarizeLocalRecording(uri: string, base64: string, name: string): Promise<string> {
+async function summarizeLocalRecording(uri: string, base64: string, name: string, audioOnly = false): Promise<string> {
+  // 백그라운드에선 휴대폰 음성 인식기를 쓰지 않는다(마이크와 겹침·화면 없음) — Gemini에 음성을 바로 보낸다.
+  if (audioOnly) return gemini.summarizeCallAudio(base64, mimeOf(name));
   try {
     return await summarizeByTranscript(uri);
   } catch {
@@ -140,19 +133,8 @@ async function summarizeLocalRecording(uri: string, base64: string, name: string
   }
 }
 
-async function loadDone(): Promise<Set<string>> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.done);
-    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
-  } catch {
-    return new Set();
-  }
-}
-async function saveDone(done: Set<string>) {
-  // keep the list from growing without bound (recent 2000 names is plenty)
-  const arr = [...done].slice(-2000);
-  await AsyncStorage.setItem(KEYS.done, JSON.stringify(arr));
-}
+const loadDone = () => callStore.getDone();
+const saveDone = (done: Set<string>) => callStore.saveDone(done);
 
 export type BackupResult = {
   total: number;
@@ -166,16 +148,19 @@ export type BackupResult = {
 
 export type Progress = { index: number; total: number; name: string };
 
+/** 자동 실행 옵션: audioOnly = 휴대폰 음성 인식기 대신 Gemini 음성만(백그라운드), maxFiles = 이번에 올릴 최대 파일 수, maxSummaries = 이번에 요약할 최대 수. */
+export type RunOptions = { audioOnly?: boolean; maxFiles?: number; maxSummaries?: number };
+
 const MAX_BYTES = 45 * 1024 * 1024; // skip anything huge so reading it as base64 can't exhaust memory
 
 /**
  * Scans the chosen folder and backs up every audio file not already handled.
  * When deleteAfter is on, a local file is removed only after Drive returns a matching byte size.
  */
-export async function backupNow(onProgress?: (p: Progress) => void): Promise<BackupResult> {
+export async function backupNow(onProgress?: (p: Progress) => void, opts: RunOptions = {}): Promise<BackupResult> {
   const cfg = await getConfig();
   if (!cfg.folderUri) throw new Error('먼저 녹음 폴더를 선택해 주세요.');
-  if (!(await google.driveReady())) throw new Error('먼저 구글을 연결해 주세요 (설정 → 구글 연결).');
+  await google.driveAccountEmail(); // 드라이브를 쓸 계정이 없으면 그 이유(연결 안 됨·권한 빠짐)로 멈춘다
 
   const folderId = await google.ensureDriveFolder(DRIVE_FOLDER);
   let entries: string[];
@@ -190,18 +175,27 @@ export async function backupNow(onProgress?: (p: Progress) => void): Promise<Bac
   const res: BackupResult = { total: files.length, uploaded: 0, deleted: 0, skipped: 0, failed: 0, freedBytes: 0, summarized: 0 };
   const wantSummary = cfg.summarize && (await gemini.geminiConfigured());
   const alreadySummarized = wantSummary ? await summarizedNames() : new Set<string>();
+  const maxFiles = opts.maxFiles ?? Infinity;
+  const maxSummaries = opts.maxSummaries ?? Infinity;
+  // 백그라운드(Gemini 음성만)에서 한 번 실패하면 이번 실행에선 더 시도하지 않는다(같은 실패로 비용만 듦).
+  let audioFailed = false;
+  let attempted = 0;
 
   for (let i = 0; i < files.length; i++) {
     const uri = files[i];
     const name = fileNameOf(uri);
     if (done.has(name)) { res.skipped++; continue; }
+    if (attempted >= maxFiles) break; // 한 번에 처리할 양 제한(백그라운드 시간 한도)
+    attempted++;
     onProgress?.({ index: i + 1, total: files.length, name });
 
     try {
       let size = 0;
+      let mtime: number | undefined;
       try {
         const info = await FileSystem.getInfoAsync(uri);
         size = info.exists && 'size' in info ? (info.size ?? 0) : 0;
+        mtime = info.exists && 'modificationTime' in info ? info.modificationTime : undefined;
       } catch {
         // size stays 0; verification will fall back to "id present"
       }
@@ -211,14 +205,18 @@ export async function backupNow(onProgress?: (p: Progress) => void): Promise<Bac
 
       // Summarize with Gemini before uploading/deleting, so Dorothy remembers what the call was about.
       // A summary failure never blocks the backup.
-      if (wantSummary && size > 0 && size <= SUMMARIZE_MAX_BYTES && !alreadySummarized.has(name)) {
+      if (wantSummary && !audioFailed && res.summarized < maxSummaries && size > 0 && size <= SUMMARIZE_MAX_BYTES && !alreadySummarized.has(name)) {
         try {
-          const summary = await summarizeLocalRecording(uri, base64, name);
-          await appendSummary({ id: `${Date.now()}-${i}`, name, at: new Date().toISOString(), summary });
+          const summary = await summarizeLocalRecording(uri, base64, name, opts.audioOnly);
+          // 통화 시각: 파일 이름(_YYMMDD_HHMMSS) → 없으면 파일 수정 시각.
+          const recordedAt = parseRecordedAt(name) ?? (mtime ? new Date(mtime * 1000).toISOString() : undefined);
+          await appendSummary({ id: `${Date.now()}-${i}`, name, at: new Date().toISOString(), summary, recordedAt });
           alreadySummarized.add(name);
           res.summarized++;
-        } catch {
+        } catch (e) {
           // leave it; the audio still gets backed up and the Drive backfill pass retries it later.
+          if (opts.audioOnly) audioFailed = true;
+          logError('rec.summary', e);
         }
       }
 
@@ -247,54 +245,69 @@ export async function backupNow(onProgress?: (p: Progress) => void): Promise<Bac
   return res;
 }
 
-/** Best-effort silent run used when the app opens (does nothing unless set up and enabled). */
-export async function autoBackupIfDue(): Promise<void> {
-  const cfg = await getConfig();
-  if (!cfg.enabled || !cfg.folderUri) return;
-  if (!(await google.driveReady())) return;
-  try {
-    await backupNow();
-  } catch {
-    // silent — the Settings card is where errors are shown
-  }
-  // 과거·실패한 요약 따라잡기: 드라이브에 올라와 있는데 아직 요약 안 된 녹음을 매번 소량씩 처리한다
-  // (배터리 최적화로 앱이 쉬다가 켜져도 결국 다 요약되게). 이미 요약된 건 건너뛰어 비용이 안 든다.
-  if (cfg.summarize) {
+const AUTO_EVERY_MS = 30 * 60 * 1000;
+let autoRun: Promise<void> | null = null;
+
+/**
+ * Best-effort silent run used when the app opens and by the background task (does nothing unless set
+ * up and enabled). 한 번에 하나만 돌고(겹쳐 부르면 같은 실행을 기다림), 30분에 한 번만 실제로 돈다.
+ */
+export function autoBackupIfDue(opts: RunOptions = {}): Promise<void> {
+  if (autoRun) return autoRun;
+  autoRun = (async () => {
+    const cfg = await getConfig();
+    if (!cfg.enabled || !cfg.folderUri) return;
+    if (!(await google.driveReady())) return;
+    const last = Number(await AsyncStorage.getItem(KEYS.autoLastRun).catch(() => null)) || 0;
+    if (Date.now() - last < AUTO_EVERY_MS) return;
+    await AsyncStorage.setItem(KEYS.autoLastRun, String(Date.now())).catch(() => {});
     try {
-      await summarizeDriveFolder(undefined, 6);
-    } catch {
-      // silent
+      await backupNow(undefined, opts);
+    } catch (e) {
+      // silent — the Settings card is where errors are shown
+      logError('rec.auto', e);
     }
-  }
+    // 과거·실패한 요약 따라잡기: 드라이브에 올라와 있는데 아직 요약 안 된 녹음을 매번 소량씩 처리한다
+    // (배터리 최적화로 앱이 쉬다가 켜져도 결국 다 요약되게). 이미 요약된 건 건너뛰어 비용이 안 든다.
+    if (cfg.summarize) {
+      try {
+        await summarizeDriveFolder(undefined, opts.maxSummaries ?? 6, { audioOnly: opts.audioOnly });
+      } catch (e) {
+        logError('rec.autoDrive', e);
+      }
+    }
+  })().finally(() => {
+    autoRun = null;
+  });
+  return autoRun;
 }
 
 export type DriveSummaryProgress = { index: number; total: number; name: string };
 export type DriveSummaryResult = { total: number; summarized: number; skipped: number; failed: number; lastError?: string; stopped?: boolean };
 
-async function loadDriveSummarized(): Promise<Set<string>> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.driveSummarized);
-    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
-  } catch {
-    return new Set();
-  }
-}
-async function saveDriveSummarized(ids: Set<string>) {
-  await AsyncStorage.setItem(KEYS.driveSummarized, JSON.stringify([...ids].slice(-5000)));
-}
+const loadDriveSummarized = () => callStore.getDriveSummarized();
+const saveDriveSummarized = (ids: Set<string>) => callStore.saveDriveSummarized(ids);
 
 /**
  * Goes through recordings already in the Drive "도로시 통화녹음" folder, summarizes any not yet
  * summarized with Gemini, and saves them so Dorothy remembers past calls too. Idempotent: a file
  * summarized before is skipped next time.
  */
-export async function summarizeDriveFolder(onProgress?: (p: DriveSummaryProgress) => void, maxFiles = Infinity): Promise<DriveSummaryResult> {
+export async function summarizeDriveFolder(
+  onProgress?: (p: DriveSummaryProgress) => void,
+  maxFiles = Infinity,
+  opts: { audioOnly?: boolean } = {},
+): Promise<DriveSummaryResult> {
   if (!(await gemini.geminiConfigured())) throw new Error('먼저 Gemini 키를 넣어 주세요 (설정 → 통화 녹음 백업).');
-  if (!(await google.driveReady())) throw new Error('먼저 구글을 연결해 주세요.');
+  await google.driveAccountEmail(); // 드라이브를 쓸 계정이 없으면 그 이유로 멈춘다
   const folderId = await google.ensureDriveFolder(DRIVE_FOLDER);
-  const files = await google.listDriveFolderAudio(folderId);
   const done = await loadDriveSummarized();
   const names = await summarizedNames(); // 로컬 백업 경로가 이미 요약한 건 다시 안 한다(중복·낭비 방지).
+  // 최근에 올린 것부터 받고, 조금씩 처리할 땐 아직 안 한 파일이 넉넉히 모이면 목록 받기를 멈춘다(수천 개 매번 훑지 않게).
+  const files = await google.listDriveFolderAudio(folderId, {
+    isSeen: (f) => done.has(f.id) || names.has(f.name),
+    stopAfterUnseen: Number.isFinite(maxFiles) ? maxFiles * 3 + 10 : undefined,
+  });
   const res: DriveSummaryResult = { total: files.length, summarized: 0, skipped: 0, failed: 0 };
 
   let consecutiveFails = 0;
@@ -311,13 +324,21 @@ export async function summarizeDriveFolder(onProgress?: (p: DriveSummaryProgress
       const ext = f.name.toLowerCase().includes('.') ? f.name.toLowerCase().split('.').pop()! : 'm4a';
       tmp = await google.downloadDriveFileToTemp(f.id, ext);
       let summary: string;
-      try {
-        summary = await summarizeByTranscript(tmp);
-      } catch {
+      if (opts.audioOnly) {
+        // 백그라운드: 휴대폰 음성 인식기를 쓰지 않고 Gemini에 음성을 바로 보낸다.
         const base64 = await FileSystem.readAsStringAsync(tmp, { encoding: FileSystem.EncodingType.Base64 });
         summary = await gemini.summarizeCallAudio(base64, f.mimeType || mimeOf(f.name));
+      } else {
+        try {
+          summary = await summarizeByTranscript(tmp);
+        } catch {
+          const base64 = await FileSystem.readAsStringAsync(tmp, { encoding: FileSystem.EncodingType.Base64 });
+          summary = await gemini.summarizeCallAudio(base64, f.mimeType || mimeOf(f.name));
+        }
       }
-      await appendSummary({ id: `drive-${f.id}`, name: f.name, at: new Date().toISOString(), summary });
+      // 통화 시각: 파일 이름(_YYMMDD_HHMMSS) → 없으면 드라이브에 올라간 시각.
+      const recordedAt = parseRecordedAt(f.name) ?? f.createdTime;
+      await appendSummary({ id: `drive-${f.id}`, name: f.name, at: new Date().toISOString(), summary, recordedAt });
       done.add(f.id);
       res.summarized++;
       consecutiveFails = 0;
@@ -328,6 +349,8 @@ export async function summarizeDriveFolder(onProgress?: (p: DriveSummaryProgress
       // Don't churn through thousands of recordings when they all fail the same way (bad format,
       // rate limit, wrong key) — stop early and surface the reason so the user can fix it.
       if (consecutiveFails >= 8 && res.summarized === 0) { res.stopped = true; break; }
+      // 백그라운드(음성만)는 한 번 실패하면 이번엔 그만(같은 이유로 계속 실패하며 비용만 들지 않게).
+      if (opts.audioOnly) { res.stopped = true; break; }
     } finally {
       if (tmp) await FileSystem.deleteAsync(tmp, { idempotent: true }).catch(() => {});
     }
