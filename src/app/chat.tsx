@@ -40,6 +40,7 @@ import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 
 import { Input } from '../components/ui';
+import { ChoiceSheet } from '../components/ChoiceSheet';
 import { RichMessage } from '../components/RichMessage';
 
 /** 카톡식 답글의 인용 줄: 어떤 말에 답하는지 메시지 안에 작게 보여준다. */
@@ -169,6 +170,8 @@ export default function Chat() {
   const [images, setImages] = useState<Img[]>([]);
   // 파일 첨부(PDF·엑셀·워드·텍스트 등). PDF는 Claude가 직접 읽고, 나머지는 내용을 뽑아 전달.
   const [files, setFiles] = useState<Attached[]>([]);
+  // ＋ 첨부 메뉴(사진·카메라·파일·회의 녹음). 안드로이드 알림창은 버튼 3개까지라 작은 고르기 창을 쓴다.
+  const [plusOpen, setPlusOpen] = useState(false);
   // 앞서 보낸 첨부 파일(다음 메시지에도 다시 붙임). 대화를 지우면 함께 놓는다.
   const [carried, setCarried] = useState<Carried[]>([]);
   const carriedLive = state.chat.length ? carried : [];
@@ -991,16 +994,10 @@ export default function Chat() {
     setPtt(false);
   };
 
-  // ＋ 버튼: 사진·카메라·파일 첨부 메뉴(미리 써 둔 문장은 넣지 않는다).
+  // ＋ 버튼: 사진·카메라·파일 첨부 + 회의 녹음 메뉴(미리 써 둔 문장은 넣지 않는다).
   const plusMenu = () => {
     tap();
-    Alert.alert('첨부', '무엇을 보여드릴까요?', [
-      { text: '🖼️ 사진 보여주기', onPress: () => chooseImage() },
-      { text: '📷 카메라로 찍기', onPress: () => router.push('/camera') },
-      { text: '📎 파일 (PDF·엑셀·문서)', onPress: () => pickFile() },
-      { text: '취소', style: 'cancel' },
-      // 안드로이드 알림창은 버튼 3개까지만 보여서 '취소'가 안 보인다: 바깥을 누르거나 뒤로 가기로 닫히게.
-    ], { cancelable: true });
+    setPlusOpen(true);
   };
 
   return (
@@ -1389,6 +1386,18 @@ export default function Chat() {
           <Text style={{ color: t.subtext, fontSize: 12 }}>대화 지우기</Text>
         </Pressable>
       )}
+      <ChoiceSheet
+        visible={plusOpen}
+        title="첨부"
+        message="무엇을 보여드릴까요?"
+        onClose={() => setPlusOpen(false)}
+        choices={[
+          { icon: '🖼️', label: '사진 보여주기', onPress: () => chooseImage() },
+          { icon: '📷', label: '카메라로 찍기', onPress: () => router.push('/camera') },
+          { icon: '📎', label: '파일 (PDF·엑셀·문서)', onPress: () => pickFile() },
+          { icon: '🎙️', label: '회의 녹음', hint: '녹음하면 받아쓰고 결정 사항·할 일을 정리해요', onPress: () => router.push('/meeting') },
+        ]}
+      />
     </KeyboardAvoidingView>
   );
 }

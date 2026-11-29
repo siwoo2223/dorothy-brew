@@ -106,3 +106,7 @@ export async function summarizeCallAudio(base64: string, mimeType: string): Prom
     generationConfig: { temperature: 0.2 },
   });
 }
+
+/** 회의 녹음 정리(meetingAi.ts)가 같은 키·모델로 직접 부르게(긴 녹음은 Files API로 올린다). */
+export const geminiApiKey = getKey;
+export const GEMINI_MODEL = MODEL;
