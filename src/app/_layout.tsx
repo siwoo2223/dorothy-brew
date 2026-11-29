@@ -15,6 +15,7 @@ import { VoiceLauncher } from '../components/VoiceLauncher';
 import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
+import { AppStartJobs, UpdateChip } from '../components/AppStartJobs';
 import { StoreProvider } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
@@ -68,6 +69,8 @@ export default function RootLayout() {
           <FollowupSync />
           <TaskReconciler />
           <WidgetSync />
+          {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
+          <AppStartJobs />
           <Tabs
             screenOptions={{
               headerStyle: { backgroundColor: theme.bg },
@@ -96,6 +99,8 @@ export default function RootLayout() {
                     <Text style={{ fontSize: 20 }}>🏠</Text>
                   </Pressable>
                 ),
+                // 새 업데이트가 있으면 오른쪽에 작은 칩(누르면 설정의 업데이트 칸).
+                headerRight: () => <UpdateChip />,
               }}
             />
             <Tabs.Screen name="company" options={{ title: '회사', tabBarIcon: icon('🏢') }} />

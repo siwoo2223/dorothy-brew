@@ -9,9 +9,7 @@ import { CalendarEvent, connectedEmails, listEvents } from '../lib/google';
 import { openDialer, openSmsDraft } from '../lib/contacts';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
-import { autoBackupIfDue } from '../lib/recordings';
-import { autoBackupIfDue as backupIfDue } from '../lib/backup';
-import { checkForUpdate } from '../lib/update';
+import { useUpdateBuild } from '../components/AppStartJobs';
 import { CompanySummary, companySummary, Overnight, overnightCounts } from '../lib/homeSummary';
 import { voiceInputAvailable } from '../lib/voice';
 
@@ -34,7 +32,8 @@ export default function Today() {
   const [brief, setBrief] = useState('');
   const [loading, setLoading] = useState(false);
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
-  const [updateBuild, setUpdateBuild] = useState<number | null>(null);
+  // 업데이트 확인·녹음 올리기·백업은 앱을 열 때(AppStartJobs) 한다. 여기선 결과만 보여 준다.
+  const updateBuild = useUpdateBuild();
   const [autoBriefed, setAutoBriefed] = useState(false);
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [overnight, setOvernight] = useState<Overnight | null>(null);
@@ -65,14 +64,7 @@ export default function Today() {
 
   useFocusEffect(
     useCallback(() => {
-      checkForUpdate()
-        .then((u) => setUpdateBuild(u.available ? (u.latest?.build ?? null) : null))
-        .catch(() => {});
-      // Back up any new call recordings in the background (no-op unless set up and enabled).
-      autoBackupIfDue().catch(() => {});
-      // 하루 한 번, 기억·할 일·설정을 구글 드라이브에 자동 백업(구글 연결 시).
-      backupIfDue(getState()).catch(() => {});
-      // Archive the phone's recent call log into the app (no-op without the call-log permission).
+      // 오늘 통화 목록을 최신으로(휴대폰 통화 기록을 앱에 저장한 뒤 읽음 — 가볍다). 권한 없으면 그냥 넘어감.
       syncCalls()
         .then(() => todaysCalls())
         .then(setCalls)
@@ -190,7 +182,7 @@ export default function Today() {
         <Card style={{ borderColor: t.accent }}>
           <Title>🔄 새 업데이트 (빌드 {updateBuild})</Title>
           <Body>앱에서 바로 받아 설치할 수 있어요.</Body>
-          <Button label="업데이트 하러 가기" onPress={() => router.navigate('/settings')} />
+          <Button label="업데이트 하러 가기" onPress={() => router.navigate('/settings?update=1')} />
         </Card>
       )}
 

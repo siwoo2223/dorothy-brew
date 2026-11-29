@@ -1,0 +1,136 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router } from 'expo-router';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { AppState, Pressable, Text } from 'react-native';
+
+import { autoBackupIfDue as backupIfDue } from '../lib/backup';
+import { syncCalls } from '../lib/calls';
+import { logError } from '../lib/errorLog';
+import { takeDroppedAccounts } from '../lib/google';
+import { ensureProactiveRegistered } from '../lib/proactive';
+import { autoBackupIfDue as recordingsIfDue } from '../lib/recordings';
+import { useStore } from '../lib/store';
+import { useTheme } from '../lib/theme';
+import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
+
+/**
+ * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
+ * 예전엔 '오늘' 화면을 열어야만 돌아서(🏠을 안 누르면 며칠씩 멈춤) 요약·백업이 밀렸다. 이제 앱이 앞으로 올
+ * 때마다 확인하되, 30분에 한 번만 실제로 돈다. 저장소를 다 읽은 뒤(loaded)에만 시작한다.
+ * 백그라운드 주기 작업 등록도 여기서 맞춘다. 끊긴 구글 계정이 있으면 대화창에 한 번 알린다.
+ */
+const LAST_RUN_KEY = 'dorothy.appJobs.lastRun';
+const UPDATE_KEY = 'dorothy.appJobs.update';
+const EVERY_MS = 30 * 60 * 1000;
+
+// ── 업데이트 알림 칩 상태(대화 화면 머리줄·오늘 화면이 함께 본다) ──
+let updateBuild: number | null = null;
+const listeners = new Set<() => void>();
+function setUpdateBuild(build: number | null) {
+  const next = build != null && build > CURRENT_BUILD ? build : null;
+  if (next === updateBuild) return;
+  updateBuild = next;
+  for (const l of [...listeners]) l();
+}
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+const snapshot = () => updateBuild;
+
+/** 새 빌드 번호(받을 업데이트가 없으면 null). */
+export function useUpdateBuild(): number | null {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** 대화 화면 머리줄 오른쪽의 작은 '업데이트' 칩. 누르면 설정의 업데이트 칸으로. 받을 게 없으면 안 보인다. */
+export function UpdateChip() {
+  const t = useTheme();
+  const build = useUpdateBuild();
+  if (build == null) return null;
+  return (
+    <Pressable
+      accessibilityLabel={`새 업데이트 빌드 ${build}`}
+      onPress={() => router.navigate('/settings?update=1')}
+      hitSlop={8}
+      style={({ pressed }) => ({
+        marginRight: 12,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 14,
+        backgroundColor: t.accentSoft,
+        borderWidth: 1,
+        borderColor: t.accent,
+        opacity: pressed ? 0.8 : 1,
+      })}
+    >
+      <Text style={{ color: t.accent, fontSize: 12, fontWeight: '800' }}>🔄 업데이트</Text>
+    </Pressable>
+  );
+}
+
+async function step(name: string, fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (e) {
+    logError(`appJobs.${name}`, e);
+  }
+}
+
+export function AppStartJobs() {
+  const { loaded, getState, actions } = useStore();
+  const running = useRef(false);
+
+  useEffect(() => {
+    if (!loaded) return;
+    // 지난번 확인 결과를 먼저 보여 준다(30분 안에 다시 열면 새로 확인하지 않으므로).
+    AsyncStorage.getItem(UPDATE_KEY)
+      .then((raw) => setUpdateBuild(raw ? Number(raw) || null : null))
+      .catch(() => {});
+
+    const run = async () => {
+      if (running.current) return;
+      running.current = true;
+      try {
+        // 끊긴 구글 계정 알림(가벼워서 매번).
+        const dropped = await takeDroppedAccounts();
+        for (const email of dropped) {
+          actions.appendChat({
+            role: 'assistant',
+            text: `⚠️ 구글 계정 ${email} 연결이 끊겼어요(구글이 다시 로그인을 요구해요). 설정 → 구글 연결에서 다시 연결해 주세요. 그동안 이 계정의 일정·메일·드라이브는 못 봐요.`,
+          });
+        }
+        const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
+        if (Date.now() - last < EVERY_MS) return;
+        await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});
+        await step('register', ensureProactiveRegistered);
+        // 업데이트 확인은 오래 걸리는 녹음 올리기와 상관없으니 따로 바로 시작한다.
+        const updateJob = step('update', async () => {
+          const u = await checkForUpdate();
+          const build = u.available && u.latest ? u.latest.build : null;
+          setUpdateBuild(build);
+          if (build) await AsyncStorage.setItem(UPDATE_KEY, String(build));
+          else await AsyncStorage.removeItem(UPDATE_KEY);
+        });
+        await step('recordings', () => recordingsIfDue());
+        await step('backup', () => backupIfDue(getState()));
+        await step('calls', () => syncCalls());
+        await updateJob;
+      } finally {
+        running.current = false;
+      }
+    };
+
+    run();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') run();
+    });
+    return () => sub.remove();
+    // getState는 렌더마다 새 함수지만 늘 최신 상태를 돌려준다 — loaded가 바뀔 때만 다시 건다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
+  return null;
+}

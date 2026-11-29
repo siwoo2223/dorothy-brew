@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { Alert, AppState as RNAppState, Platform } from 'react-native';
 
 import { cancelReminder, scheduleReminder, scheduleRepeatingReminder } from './notifications';
 import { setCompanyConfig } from './company';
@@ -9,6 +10,9 @@ import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
 import type { ServerBrainConfig } from './serverBrain';
 import type { ChatTurn, Expense, Followup, JournalEntry, Memory, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
+import { archiveChatTurns } from './chatArchive';
+import { logError } from './errorLog';
+import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -205,14 +209,205 @@ const secret = {
   set: (k: string, v: string) => (Platform.OS === 'web' ? AsyncStorage.setItem(k, v) : SecureStore.setItemAsync(k, v)),
 };
 
+// ───────────── 저장소 안전장치 ─────────────
+// 칸 하나가 안 읽힌다고(용량 초과·복호화 실패·깨진 값) 앱 전체가 빈 상태로 시작해 다음 저장 때 진짜 기억·할 일을
+// 빈 목록으로 덮어쓰는 일을 막는다. 못 읽은 칸은 '보류'해 덮어쓰지 않고, 깨진 값은 파일로 따로 남겨 둔다.
+
+/** 화면에 남겨 둘 최근 대화 수. 이보다 CHAT_SLACK 넘게 쌓이면 오래된 것을 보관함 파일로 옮긴다. */
+const CHAT_KEEP = 300;
+const CHAT_SLACK = 30;
+/** 보관함에 못 옮기는 상황(저장 공간 부족 등)이 계속돼도, 이보다 길어지면 앱이 아예 못 읽게 되므로 자른다. */
+const CHAT_HARD_MAX = 800;
+/** 연속으로 못 읽은 칸 횟수(앱을 켤 때마다 셈). */
+const UNREADABLE_KEY = 'dorothy.store.unreadable';
+
+type StateKey = keyof AppState;
+
+/** 저장 칸 이름 → 상태 이름. */
+function stateKeyOf(storageKey: string): StateKey | undefined {
+  if (storageKey === API_KEY) return 'apiKey';
+  if (storageKey === COMPANY_TOKEN) return 'companyToken';
+  const hit = (Object.keys(KEYS) as (keyof typeof KEYS)[]).find((k) => KEYS[k] === storageKey);
+  return hit as StateKey | undefined;
+}
+
+/** 한 번 읽기(load)에서 생긴 문제를 모은다. */
+type LoadGuard = {
+  /** getItem 자체가 실패한 칸 → 저장 보류. */
+  unreadable: Set<StateKey>;
+  /** 값은 읽혔는데 JSON이 깨진 칸 → 원문을 파일로 남긴 뒤 기본값으로. */
+  badJson: Map<StateKey, string>;
+};
+
+/**
+ * 읽기 코드를 그대로 두고 그 안의 AsyncStorage/secret/JSON만 '안전한 것'으로 바꿔 끼우기 위한 도구.
+ * 실패한 칸은 null(=기본값)로 넘기고 guard에 기록한다. 그래서 칸 하나가 실패해도 나머지는 정상으로 읽힌다.
+ */
+function makeLoadReaders(guard: LoadGuard) {
+  const keysOfRaw = new Map<string, Set<StateKey>>();
+  const track = (storageKey: string, v: string | null) => {
+    const k = stateKeyOf(storageKey);
+    if (k && v != null) keysOfRaw.set(v, (keysOfRaw.get(v) ?? new Set<StateKey>()).add(k));
+    return v;
+  };
+  const fail = (storageKey: string, e: unknown, hold: boolean) => {
+    const k = stateKeyOf(storageKey);
+    if (k && hold) guard.unreadable.add(k);
+    logError(`store.read:${k ?? storageKey}`, e);
+    return null;
+  };
+  return {
+    AsyncStorage: {
+      getItem: (k: string): Promise<string | null> =>
+        Promise.resolve()
+          .then(() => AsyncStorage.getItem(k))
+          .then((v) => track(k, v), (e) => fail(k, e, true)),
+    },
+    // 비밀(API 키·회사 토큰)은 복호화가 깨지면 되살릴 길이 없으니 보류하지 않는다 — 다시 넣으면 저장되게.
+    secret: {
+      get: (k: string): Promise<string | null> =>
+        Promise.resolve()
+          .then(() => secret.get(k))
+          .then((v) => v, (e) => fail(k, e, false)),
+    },
+    JSON: {
+      parse: (raw: string): any => {
+        try {
+          return globalThis.JSON.parse(raw);
+        } catch (e) {
+          for (const k of keysOfRaw.get(raw) ?? []) guard.badJson.set(k, raw);
+          logError('store.parse', e);
+          return undefined;
+        }
+      },
+    },
+  };
+}
+
+/** 읽은 값의 모양이 기본값과 다르면(배열 자리에 null 등) 기본값으로 바꾼다. 화면이 터지지 않게. */
+function sanitizeLoaded(s: AppState): AppState {
+  const out = { ...s } as Record<string, unknown>;
+  const init = initialState as unknown as Record<string, unknown>;
+  for (const k of Object.keys(init)) {
+    const d = init[k];
+    const v = out[k];
+    if (v === undefined) out[k] = d;
+    else if (Array.isArray(d)) out[k] = Array.isArray(v) ? v.filter((x) => x != null) : d;
+    else if (d === null) out[k] = v === null || typeof v === 'number' ? v : null;
+    else if (typeof d === 'object') out[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...(d as object), ...(v as object) } : d;
+    else if (typeof v !== typeof d) out[k] = d;
+  }
+  return out as unknown as AppState;
+}
+
+/** 깨진 값을 휴대폰 안 파일로 남긴다(지우지 않음). 남겼으면 true → 그 칸은 새 값으로 저장해도 된다. */
+async function saveRecovery(key: StateKey, raw: string): Promise<boolean> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return false;
+    await FileSystem.makeDirectoryAsync(`${dir}store-recovery`, { intermediates: true }).catch(() => {});
+    await FileSystem.writeAsStringAsync(`${dir}store-recovery/${key}-${Date.now()}.txt`, raw);
+    return true;
+  } catch (e) {
+    logError(`store.recovery:${key}`, e);
+    return false;
+  }
+}
+
+let warnedWrite = false;
+let warnedHeld = false;
+
+function onWriteError(key: StateKey, e: unknown) {
+  logError(`store.save:${key}`, e);
+  if (warnedWrite) return;
+  warnedWrite = true;
+  Alert.alert('저장 공간 부족', '방금 바뀐 내용을 휴대폰에 저장하지 못했어요. 휴대폰 저장 공간을 비우거나 오래된 대화를 지운 뒤 다시 해 주세요.');
+}
+
+function onHeldWrite(key: StateKey) {
+  logError(`store.held:${key}`, '읽지 못한 칸이라 저장을 보류함');
+  if (warnedHeld) return;
+  warnedHeld = true;
+  Alert.alert(
+    '저장을 잠시 멈췄어요',
+    '저장된 내용 일부를 읽지 못해서, 지워지지 않게 그 부분은 저장하지 않고 있어요. 앱을 완전히 껐다 켜 주세요. 계속되면 설정 → 건의·버그 신고로 알려 주세요.',
+  );
+}
+
+/** 상태 한 칸을 저장한다. 실패는 기록하고 한 번 알린다(절대 throw하지 않음). 저장됐으면 true. */
+function persistKey<K extends StateKey>(key: K, value: AppState[K]): Promise<boolean> {
+  let job: Promise<unknown>;
+  try {
+    if (key === 'apiKey') job = secret.set(API_KEY, value as string);
+    else if (key === 'companyToken') job = secret.set(COMPANY_TOKEN, value as string);
+    else if (key === 'briefingHour') job = value === null ? AsyncStorage.removeItem(KEYS.briefingHour) : AsyncStorage.setItem(KEYS.briefingHour, String(value));
+    else job = AsyncStorage.setItem(KEYS[key as Exclude<StateKey, 'apiKey' | 'companyToken'>], JSON.stringify(value));
+  } catch (e) {
+    job = Promise.reject(e);
+  }
+  return Promise.resolve(job).then(
+    () => true,
+    (e) => {
+      onWriteError(key, e);
+      return false;
+    },
+  );
+}
+
+/** 한 칸을 단독으로 다시 읽는다(보류 해제 시도용). 실패하면 throw. */
+async function readKey(key: StateKey): Promise<{ found: boolean; value: unknown }> {
+  if (key === 'apiKey' || key === 'companyToken') {
+    const v = await secret.get(key === 'apiKey' ? API_KEY : COMPANY_TOKEN);
+    return { found: v != null, value: v ?? '' };
+  }
+  const raw = await AsyncStorage.getItem(KEYS[key as Exclude<StateKey, 'apiKey' | 'companyToken'>]);
+  if (raw == null) return { found: false, value: undefined };
+  if (key === 'briefingHour') return { found: true, value: Number(raw) };
+  return { found: true, value: JSON.parse(raw) };
+}
+
+type WithId = { id: string };
+const isIdList = (v: unknown): v is WithId[] => Array.isArray(v) && v.every((x) => x && typeof x === 'object' && typeof (x as WithId).id === 'string');
+
+/** 저장돼 있던 목록에, 메모리에서 새로 생긴 항목(id 기준)을 덧붙인다. 목록이 아니면 메모리 값이 이긴다. */
+function mergeStoredWithMemory(stored: unknown, memory: unknown): unknown {
+  if (isIdList(stored) && isIdList(memory)) {
+    const have = new Set(stored.map((x) => x.id));
+    return [...stored, ...memory.filter((x) => !have.has(x.id))];
+  }
+  return memory;
+}
+
 function useStoreValue() {
   const [state, setState] = useState<AppState>(initialState);
   const [loaded, setLoaded] = useState(false);
   // The assistant's tool loop runs across several awaits; it reads the latest state through this ref.
   const ref = useRef(state);
+  /** 다 읽었는지(렌더와 무관하게 즉시 확인). 다 읽기 전의 변경은 저장하지 않고 early에 모은다. */
+  const loadedRef = useRef(false);
+  const early = useRef(new Map<StateKey, unknown>());
+  /** 읽지 못해 저장을 보류 중인 칸. 덮어쓰면 진짜 데이터가 지워지므로 다시 읽힐 때까지 저장하지 않는다. */
+  const held = useRef(new Set<StateKey>());
+  /** 칸별 마지막 저장 작업(받은 함 비우기 전에 저장이 끝났는지 기다릴 때). */
+  const writes = useRef(new Map<StateKey, Promise<boolean>>());
+  /** 보류 중에 메모리에서 바뀐 칸(다시 읽히면 저장값과 합쳐야 함). */
+  const heldDirty = useRef(new Set<StateKey>());
+  /** 저장된 값을 다 읽어 ref에 올렸는지(그 뒤의 실패는 전체 보류까지 할 일은 아님). */
+  const readOk = useRef(false);
+  /** 렌더마다 최신 함수로 바꿔 끼우는 내부 작업들(효과에서 deps 없이 부르려고). */
+  const jobs = useRef({
+    afterLoad: async (_guard: LoadGuard) => {},
+    refresh: async () => {},
+    mergeIncoming: async () => {},
+    trimChat: () => {},
+  });
 
   useEffect(() => {
     (async () => {
+      // 아래 읽기 코드는 그대로 두고, 이 안에서만 AsyncStorage·secret·JSON을 '안전한 것'으로 바꿔 끼운다:
+      // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
+      const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
+      const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
       const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend] = await Promise.all([
         AsyncStorage.getItem(KEYS.tasks),
         AsyncStorage.getItem(KEYS.followups),
@@ -285,12 +480,39 @@ function useStoreValue() {
         journal: journal ? JSON.parse(journal) : [],
         voiceAutoSend: voiceAutoSend ? JSON.parse(voiceAutoSend) : false,
       };
+      await jobs.current.afterLoad(guard);
       setSpeechVoice(ref.current.voiceId);
       setSpeechRate(ref.current.speechRate);
       setCompanyConfig(ref.current.companyUrl, ref.current.companyToken);
       setState(ref.current);
       setLoaded(true);
-    })();
+    })()
+      .catch((e) => {
+        logError('store.load', e);
+        // 값을 다 읽기도 전에 실패했다면 지금 상태는 빈 기본값뿐: 모든 칸을 보류해 진짜 데이터를 덮어쓰지 않게 한다.
+        if (!readOk.current) for (const k of Object.keys(initialState) as StateKey[]) if (k !== 'apiKey' && k !== 'companyToken') held.current.add(k);
+      })
+      .finally(() => {
+        // 무슨 일이 있어도 '다 읽음'으로 넘어간다(예전엔 실패하면 화면이 영원히 빙글빙글). 두 번 불려도 무해.
+        loadedRef.current = true;
+        setState(ref.current);
+        setLoaded(true);
+      });
+  }, []);
+
+  // 앱이 다시 앞으로 오면: 못 읽었던 칸을 다시 읽어 보고, 백그라운드가 넘겨준 새 기억·후보·말투를 합친다.
+  // 같은 실행 안에서 백그라운드 작업이 새 항목을 넣으면(앱이 열려 있을 때) 바로 합친다.
+  useEffect(() => {
+    const sub = RNAppState.addEventListener('change', (s) => {
+      if (s === 'active') jobs.current.refresh().catch((e) => logError('store.refresh', e));
+    });
+    const off = onIncoming(() => {
+      jobs.current.mergeIncoming().catch((e) => logError('store.incoming', e));
+    });
+    return () => {
+      sub.remove();
+      off();
+    };
   }, []);
 
   const update = useCallback(<K extends keyof AppState>(key: K, value: AppState[K]) => {
@@ -299,17 +521,192 @@ function useStoreValue() {
     if (key === 'voiceId') setSpeechVoice(value as string);
     if (key === 'speechRate') setSpeechRate(value as number);
     if (key === 'companyUrl' || key === 'companyToken') setCompanyConfig(ref.current.companyUrl, ref.current.companyToken);
-    if (key === 'apiKey') {
-      secret.set(API_KEY, value as string);
-    } else if (key === 'companyToken') {
-      secret.set(COMPANY_TOKEN, value as string);
-    } else if (key === 'briefingHour') {
-      if (value === null) AsyncStorage.removeItem(KEYS.briefingHour);
-      else AsyncStorage.setItem(KEYS.briefingHour, String(value));
-    } else {
-      AsyncStorage.setItem(KEYS[key as Exclude<keyof AppState, 'apiKey' | 'companyToken'>], JSON.stringify(value));
+    // 다 읽기 전의 변경은 바로 저장하지 않는다(빈 목록으로 덮어쓰기 방지) — 다 읽은 뒤 저장된 값과 합쳐 저장.
+    if (!loadedRef.current) {
+      early.current.set(key, value);
+      return;
     }
+    // 읽지 못한 칸은 덮어쓰지 않는다(이번 실행 동안 메모리에서만 바뀜). 다시 읽히면 합쳐서 저장한다.
+    if (held.current.has(key)) {
+      heldDirty.current.add(key);
+      onHeldWrite(key);
+      return;
+    }
+    writes.current.set(key, persistKey(key, value));
   }, []);
+
+  /** 오래된 대화를 보관함 파일로 옮기고 최근 CHAT_KEEP턴만 남긴다(보관에 성공한 뒤에만 지움). */
+  const trimming = useRef(false);
+  const trimChat = () => {
+    const chat = ref.current.chat;
+    if (trimming.current || held.current.has('chat') || chat.length <= CHAT_KEEP + CHAT_SLACK) return;
+    trimming.current = true;
+    const old = chat.slice(0, chat.length - CHAT_KEEP);
+    const cut = (ids: Set<string>) => {
+      const cur = ref.current.chat;
+      const kept = cur.filter((t) => !ids.has(t.id));
+      const removed = cur.length - kept.length;
+      if (!removed) return;
+      update('chat', kept);
+      // 요약이 덮고 있던 앞쪽 턴 수도 지운 만큼 당긴다(요약 내용은 그대로).
+      update('chatSummaryUpto', Math.max(0, (ref.current.chatSummaryUpto ?? 0) - removed));
+    };
+    archiveChatTurns(old)
+      .then(() => cut(new Set(old.map((t) => t.id))))
+      .catch((e) => {
+        logError('chat.archive', e);
+        // 보관이 계속 안 되는데 너무 길어지면 앱이 대화를 아예 못 읽게 된다 — 그때만 보관 없이 자른다.
+        if (ref.current.chat.length > CHAT_HARD_MAX) cut(new Set(ref.current.chat.slice(0, ref.current.chat.length - CHAT_KEEP).map((t) => t.id)));
+      })
+      .finally(() => {
+        trimming.current = false;
+      });
+  };
+
+  /** 백그라운드가 넘겨준 기억·할 일 후보·말투를 합치고 받은 함을 비운다(한 번에 하나씩). */
+  const mergeChain = useRef<Promise<void>>(Promise.resolve());
+  const mergeIncomingNow = async () => {
+    if (!loadedRef.current) return;
+    const saved = async (key: StateKey) => (await writes.current.get(key)) !== false;
+    if (!held.current.has('memories')) {
+      const inc = await peekIncoming<Memory>('memories');
+      if (inc.keys.length) {
+        const cur = ref.current.memories;
+        const ids = new Set(cur.map((m) => m.id));
+        const texts = new Set(cur.map((m) => String(m.content ?? '').replace(/\s/g, '')));
+        const add: Memory[] = [];
+        for (const m of inc.items) {
+          const text = String(m.content ?? '').trim();
+          const norm = text.replace(/\s/g, '');
+          if (!norm || ids.has(m.id) || texts.has(norm)) continue;
+          ids.add(m.id);
+          texts.add(norm);
+          add.push({ id: m.id, category: m.category || '기타', content: text, createdAt: m.createdAt || new Date().toISOString() });
+        }
+        let ok = true;
+        if (add.length) {
+          update('memories', [...cur, ...add]);
+          ok = await saved('memories');
+        }
+        if (ok) await clearIncoming(inc.keys);
+      }
+    }
+    if (!held.current.has('todoCandidates')) {
+      const inc = await peekIncoming<TodoCandidate>('todoCandidates');
+      if (inc.keys.length) {
+        const cur = ref.current.todoCandidates;
+        const ids = new Set(cur.map((c) => c.id));
+        const seen = new Set(cur.map((c) => `${c.who}|${c.title}`.toLowerCase()));
+        const add: TodoCandidate[] = [];
+        for (const c of inc.items) {
+          const k = `${c.who ?? ''}|${c.title ?? ''}`.toLowerCase();
+          if (!c.title?.trim() || ids.has(c.id) || seen.has(k)) continue;
+          ids.add(c.id);
+          seen.add(k);
+          add.push({ ...c, who: c.who ?? '', room: c.room ?? '', createdAt: c.createdAt || new Date().toISOString() });
+        }
+        let ok = true;
+        if (add.length) {
+          update('todoCandidates', [...cur, ...add].slice(-30));
+          ok = await saved('todoCandidates');
+        }
+        if (ok) await clearIncoming(inc.keys);
+      }
+    }
+    if (!held.current.has('styleProfile')) {
+      const st = await peekIncomingStyle();
+      if (st) {
+        const cur = ref.current.styleProfile;
+        let ok = true;
+        if (st.guide.trim() && (!cur.learnedAt || st.learnedAt >= cur.learnedAt)) {
+          update('styleProfile', { ...cur, guide: st.guide, learnedAt: st.learnedAt });
+          ok = await saved('styleProfile');
+        }
+        if (ok) await clearIncomingStyle(st);
+      }
+    }
+  };
+  const mergeIncoming = () => {
+    const run = mergeChain.current.then(mergeIncomingNow);
+    mergeChain.current = run.catch((e) => logError('store.incoming', e));
+    return run;
+  };
+
+  /** 보류 중인 칸을 다시 읽어 본다. 읽히면 저장된 값에 이번 실행 중 새로 생긴 항목만 합쳐 저장하고 보류를 푼다. */
+  const retryHeld = async () => {
+    for (const k of [...held.current]) {
+      try {
+        const { found, value } = await readKey(k);
+        const dirty = heldDirty.current.has(k);
+        const memory = ref.current[k];
+        const next = !found ? memory : dirty ? mergeStoredWithMemory(value, memory) : value;
+        held.current.delete(k);
+        heldDirty.current.delete(k);
+        const clean = sanitizeLoaded({ ...ref.current, [k]: next } as AppState)[k];
+        if (found && !dirty) {
+          // 이번 실행 중 안 바뀐 칸: 저장된 값을 화면에만 올린다(다시 쓸 필요 없음).
+          ref.current = { ...ref.current, [k]: clean };
+          setState(ref.current);
+        } else {
+          update(k, clean as never);
+        }
+      } catch (e) {
+        logError(`store.reread:${k}`, e);
+      }
+    }
+  };
+
+  const afterLoad = async (guard: LoadGuard) => {
+    readOk.current = true;
+    try {
+      ref.current = sanitizeLoaded(ref.current);
+    } catch (e) {
+      logError('store.sanitize', e);
+    }
+    for (const k of guard.unreadable) held.current.add(k);
+    for (const [k, raw] of guard.badJson) {
+      // 깨진 값은 파일로 남겼으면 기본값으로 새로 시작해도 된다. 못 남겼으면 덮어쓰지 않게 보류.
+      if (!(await saveRecovery(k, raw))) held.current.add(k);
+    }
+    // 대화 칸이 너무 커져 두 번 연속 못 읽었다면 앞으로도 못 읽는다(안드로이드 한 칸 2MB 한계): 보류를 풀어
+    // 새 대화라도 저장되게 한다. 다른 칸은 작아서 보통 일시적이니 계속 보류한다.
+    try {
+      const raw = await AsyncStorage.getItem(UNREADABLE_KEY).catch(() => null);
+      const prev: Record<string, number> = raw ? JSON.parse(raw) : {};
+      const next: Record<string, number> = {};
+      for (const k of guard.unreadable) next[k] = (Number(prev[k]) || 0) + 1;
+      if (next.chat >= 2) {
+        held.current.delete('chat');
+        logError('store.chat', '대화 칸을 두 번 연속 못 읽어 새로 시작함');
+      }
+      if (Object.keys(next).length) await AsyncStorage.setItem(UNREADABLE_KEY, JSON.stringify(next));
+      else if (raw) await AsyncStorage.removeItem(UNREADABLE_KEY);
+    } catch (e) {
+      logError('store.unreadable', e);
+    }
+    loadedRef.current = true;
+    const pending = [...early.current];
+    early.current.clear();
+    for (const [k, v] of pending) update(k, mergeStoredWithMemory(ref.current[k], v) as never);
+    await mergeIncoming().catch(() => {});
+    trimChat();
+  };
+  const refresh = async () => {
+    if (!loadedRef.current) return;
+    await retryHeld();
+    await mergeIncoming().catch(() => {});
+  };
+  // 효과(effect)들이 늘 최신 함수를 부르도록 렌더 뒤에 바꿔 끼운다(렌더 중 ref 쓰기 금지 규칙).
+  useEffect(() => {
+    jobs.current = {
+      afterLoad,
+      refresh,
+      mergeIncoming: async () => {
+        await mergeIncoming();
+      },
+      trimChat,
+    };
+  });
 
   const actions = useMemo(() => {
     const a = {
@@ -581,10 +978,9 @@ function useStoreValue() {
       dismissTodoCandidate(id: string) {
         update('todoCandidates', ref.current.todoCandidates.filter((c) => c.id !== id));
       },
-      /** Re-reads candidates the background check may have written while the app was open. */
+      /** 백그라운드 점검이 넘겨준 할 일 후보(·기억·말투)를 지금 합친다. 앱이 열려 있을 때 들어온 것도. */
       async reloadTodoCandidates() {
-        const raw = await AsyncStorage.getItem(KEYS.todoCandidates).catch(() => null);
-        update('todoCandidates', raw ? JSON.parse(raw) : ref.current.todoCandidates);
+        await jobs.current.mergeIncoming().catch(() => {});
       },
       /** Approves a candidate: a task when it has a time, else a 회신 대기 followup. Then removes it. */
       async approveTodoCandidate(id: string): Promise<void> {
@@ -650,24 +1046,110 @@ function useStoreValue() {
         expenses?: Expense[];
         todoRooms?: string[];
         fxRooms?: string[];
-        settings?: Partial<Pick<AppState, 'model' | 'briefingHour' | 'planHour' | 'weeklyReportDay' | 'speechRate' | 'voiceId' | 'voiceOnOpen' | 'companyUrl'>>;
-      }): Promise<{ memories: number; tasks: number; followups: number }> {
+        settings?: Partial<Pick<AppState, 'model' | 'briefingHour' | 'planHour' | 'weeklyReportDay' | 'speechRate' | 'voiceId' | 'voiceOnOpen' | 'companyUrl' | 'autoUpgrade' | 'voiceHiAccuracy' | 'voiceAutoSend'>> & {
+          serverBrain?: { url?: string; model?: string };
+        };
+        // ── 백업 v2 ──
+        documents?: SavedDoc[];
+        pricing?: Partial<PricingProfile>;
+        journal?: JournalEntry[];
+        styleProfile?: Partial<StyleProfile>;
+        chat?: ChatTurn[];
+        chatSummary?: string;
+        chatSummaryUpto?: number;
+        todoCandidates?: TodoCandidate[];
+      }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number }> {
         const mergeById = <T extends { id: string }>(cur: T[], incoming?: T[]) => {
           const have = new Set(cur.map((x) => x.id));
-          const add = (incoming ?? []).filter((x) => x && x.id && !have.has(x.id));
-          return { merged: [...cur, ...add], added: add.length };
+          const add = (Array.isArray(incoming) ? incoming : []).filter((x) => x && typeof x.id === 'string' && x.id && !have.has(x.id));
+          return { merged: [...cur, ...add], added: add.length, fresh: add };
         };
         if (b.profile && (b.profile.name?.trim() || b.profile.about?.trim())) update('profile', { name: b.profile.name ?? '', about: b.profile.about ?? '' });
         const m = mergeById(ref.current.memories, b.memories); update('memories', m.merged);
-        const t = mergeById(ref.current.tasks, b.tasks); update('tasks', t.merged);
         const f = mergeById(ref.current.followups, b.followups); update('followups', f.merged);
-        const r = mergeById(ref.current.routines, b.routines); update('routines', r.merged);
-        const s = mergeById(ref.current.sailings, b.sailings); update('sailings', s.merged);
         const ex = mergeById(ref.current.expenses, b.expenses); update('expenses', ex.merged);
+
+        // 알림이 달린 것(할 일·반복 알림·선편 마감)은 옛 폰의 알림 번호가 이 폰에선 의미 없으니 새로 예약한다.
+        const t = mergeById(ref.current.tasks, b.tasks);
+        const tasksIn: Task[] = [];
+        for (const task of t.fresh) {
+          const next: Task = { ...task, notificationId: undefined };
+          if (!task.done && task.dueAt && new Date(task.dueAt).getTime() > Date.now()) {
+            next.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt)).catch(() => undefined);
+          }
+          tasksIn.push(next);
+        }
+        update('tasks', [...ref.current.tasks.filter((x) => !tasksIn.some((y) => y.id === x.id)), ...tasksIn]);
+
+        const r = mergeById(ref.current.routines, b.routines);
+        const routinesIn: Routine[] = [];
+        for (const routine of r.fresh) {
+          const notificationId = await scheduleRepeatingReminder(
+            '🔁 ' + routine.title,
+            '도로시가 챙겨 드려요',
+            routine.hour,
+            routine.minute,
+            routine.repeat === 'weekly' ? routine.weekday : undefined,
+          ).catch(() => undefined);
+          routinesIn.push({ ...routine, notificationId });
+        }
+        update('routines', [...ref.current.routines.filter((x) => !routinesIn.some((y) => y.id === x.id)), ...routinesIn]);
+
+        const s = mergeById(ref.current.sailings, b.sailings);
+        const sailingsIn: Sailing[] = [];
+        for (const sailing of s.fresh) {
+          const reminderIds = await scheduleSailingReminders(sailing).catch(() => [] as string[]);
+          sailingsIn.push({ ...sailing, reminderIds });
+        }
+        update('sailings', [...ref.current.sailings.filter((x) => !sailingsIn.some((y) => y.id === x.id)), ...sailingsIn]);
+
         if (Array.isArray(b.todoRooms)) update('todoRooms', b.todoRooms);
         if (Array.isArray(b.fxRooms)) update('fxRooms', b.fxRooms);
+
+        // ── v2: 견적·인보이스 보관함, 단가, 일지, 말투, 할 일 후보, 대화 ──
+        const d = mergeById(ref.current.documents, b.documents);
+        if (d.added) update('documents', [...d.merged].sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt))).slice(0, 500));
+        const j = mergeById(ref.current.journal, b.journal);
+        if (j.added) update('journal', j.merged);
+        if (b.pricing && typeof b.pricing === 'object') update('pricing', { ...DEFAULT_PRICING, ...b.pricing });
+        if (b.styleProfile && typeof b.styleProfile.guide === 'string' && b.styleProfile.guide.trim()) {
+          const cur = ref.current.styleProfile;
+          if (!cur.guide.trim() || String(b.styleProfile.learnedAt ?? '') > String(cur.learnedAt ?? '')) update('styleProfile', { ...DEFAULT_STYLE, ...cur, ...b.styleProfile });
+        }
+        const tc = mergeById(ref.current.todoCandidates, b.todoCandidates);
+        if (tc.added) update('todoCandidates', tc.merged.slice(-30));
+        let chatAdded = 0;
+        if (Array.isArray(b.chat) && b.chat.length) {
+          const good = b.chat.filter((x) => x && typeof x.id === 'string' && (x.role === 'user' || x.role === 'assistant') && typeof x.text === 'string');
+          if (!ref.current.chat.length) {
+            // 새 폰(대화 없음): 백업한 최근 대화와 그 요약을 그대로 되살린다.
+            update('chat', good);
+            chatAdded = good.length;
+            if (typeof b.chatSummary === 'string' && b.chatSummary.trim() && !ref.current.chatSummary.trim()) {
+              update('chatSummary', b.chatSummary);
+              update('chatSummaryUpto', Math.min(Math.max(0, Math.trunc(Number(b.chatSummaryUpto) || 0)), good.length));
+            }
+          } else {
+            // 이미 대화가 있으면 빠진 턴만 시간순으로 끼워 넣는다(요약은 지금 것 유지).
+            const c = mergeById(ref.current.chat, good);
+            chatAdded = c.added;
+            if (c.added) {
+              update('chat', [...c.merged].sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt))));
+              update('chatSummaryUpto', 0); // 순서가 바뀌었으니 요약 범위를 처음부터 다시 잡는다(요약 내용은 유지)
+            }
+          }
+          jobs.current.trimChat();
+        }
+
         const st = b.settings ?? {};
-        if (st.model) update('model', st.model);
+        if (st.serverBrain && typeof st.serverBrain.url === 'string' && st.serverBrain.url.trim() && !ref.current.serverBrain.url.trim()) {
+          // 서버 두뇌 주소·모델만(키는 백업에 없음 — 필요하면 다시 넣기).
+          update('serverBrain', { url: st.serverBrain.url.trim(), model: String(st.serverBrain.model ?? '').trim(), key: '' });
+        }
+        if (st.model) {
+          // '서버 두뇌'로 돼 있는데 이 폰에 서버 설정이 없으면, 대화가 안 되니 기본 두뇌로.
+          update('model', st.model === 'server' && !ref.current.serverBrain.url.trim() ? 'haiku' : st.model);
+        }
         if (st.briefingHour !== undefined) update('briefingHour', st.briefingHour);
         if (st.planHour !== undefined) update('planHour', st.planHour);
         if (st.weeklyReportDay !== undefined) update('weeklyReportDay', st.weeklyReportDay);
@@ -675,11 +1157,16 @@ function useStoreValue() {
         if (typeof st.voiceId === 'string') update('voiceId', st.voiceId);
         if (st.voiceOnOpen) update('voiceOnOpen', st.voiceOnOpen);
         if (typeof st.companyUrl === 'string') update('companyUrl', st.companyUrl);
-        return { memories: m.added, tasks: t.added, followups: f.added };
+        if (typeof st.autoUpgrade === 'boolean') update('autoUpgrade', st.autoUpgrade);
+        if (typeof st.voiceHiAccuracy === 'boolean') update('voiceHiAccuracy', st.voiceHiAccuracy);
+        if (typeof st.voiceAutoSend === 'boolean') update('voiceAutoSend', st.voiceAutoSend);
+        return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded };
       },
 
       appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>) {
         update('chat', [...ref.current.chat, { ...turn, id: newId(), createdAt: new Date().toISOString() }]);
+        // 너무 길어지면 오래된 대화는 보관함 파일로(앱 저장 칸이 커져 못 읽게 되는 것 방지).
+        jobs.current.trimChat();
       },
       /** Stores the rolling conversation summary and how many leading turns it already covers. */
       setChatSummary: (summary: string, upto: number) => {

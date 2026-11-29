@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * Messenger notifications saved as JSON lines in the app's private storage. Nothing leaves the
@@ -35,9 +36,14 @@ object InboxStore {
   )
 
   private const val FILE = "dorothy-inbox.jsonl"
-  /** Chats imported from export files (e.g. KakaoTalk "대화 내보내기"); kept regardless of age. */
+  /**
+   * Chats imported from export files (e.g. KakaoTalk "대화 내보내기") and notifications that aged out of
+   * the recent file (see prune); kept regardless of age. The app also backs this file up to Drive.
+   */
   private const val HISTORY = "dorothy-history.jsonl"
-  private const val MAX_HISTORY_BYTES = 20L * 1024 * 1024
+  private const val MAX_HISTORY_BYTES = 40L * 1024 * 1024
+  /** How much of the history file's end to scan for keys when moving pruned entries (dedupe a retried prune). */
+  private const val HISTORY_TAIL_SCAN = 4L * 1024 * 1024
   private const val KEEP_MS = 14L * 24 * 60 * 60 * 1000
   private const val MAX_BYTES = 2L * 1024 * 1024
 
@@ -86,7 +92,7 @@ object InboxStore {
     if (fresh.isEmpty()) return
     while (seen.size > 500) seen.remove(seen.first())
     f.appendText(fresh.joinToString("") { it.toString() + "\n" })
-    if (f.length() > MAX_BYTES) prune(f)
+    if (f.length() > MAX_BYTES) prune(context, f)
 
     // Real-time keyword alerts on each genuinely new message.
     for (o in fresh) {
@@ -119,10 +125,49 @@ object InboxStore {
     }
   }
 
-  private fun prune(f: File) {
+  /**
+   * Keeps the recent file small (last 14 days, at most 4000 lines). Entries that drop out are no longer
+   * deleted: they move to the permanent HISTORY file first (deduped by key), so captured chats older than
+   * 14 days stay searchable and get backed up. History is written before the recent file is rewritten, so a
+   * crash in between can only duplicate (caught by the key check next time), never lose.
+   */
+  private fun prune(context: Context, f: File) {
     val cutoff = System.currentTimeMillis() - KEEP_MS
-    val kept = f.readLines().filter { line -> runCatching { JSONObject(line).getLong("time") >= cutoff }.getOrDefault(false) }
-    f.writeText(kept.takeLast(4000).joinToString("") { "$it\n" })
+    val lines = f.readLines().filter { it.isNotBlank() }
+    val recent = lines.filter { line -> runCatching { JSONObject(line).getLong("time") >= cutoff }.getOrDefault(false) }
+    val kept = recent.takeLast(4000)
+    val keptSet = HashSet(kept)
+    val dropped = lines.filter { it !in keptSet }
+    if (dropped.isNotEmpty()) {
+      runCatching { moveToHistory(context, dropped) }
+    }
+    f.writeText(kept.joinToString("") { "$it\n" })
+  }
+
+  /** Appends pruned notification lines to HISTORY, skipping keys already near its end. */
+  private fun moveToHistory(context: Context, dropped: List<String>) {
+    val h = File(context.filesDir, HISTORY)
+    val known = HashSet<String>()
+    if (h.exists() && h.length() > 0) {
+      // Only the tail can hold an earlier copy of these lines (a prune that was interrupted).
+      RandomAccessFile(h, "r").use { raf ->
+        val start = maxOf(0L, raf.length() - HISTORY_TAIL_SCAN)
+        val buf = ByteArray((raf.length() - start).toInt())
+        raf.seek(start)
+        raf.readFully(buf)
+        String(buf, Charsets.UTF_8).split('\n').forEach { line ->
+          runCatching { JSONObject(line).optString("key") }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(known::add)
+        }
+      }
+    }
+    val out = StringBuilder()
+    for (line in dropped) {
+      val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
+      val key = o.optString("key")
+      if (key.isEmpty() || !known.add(key)) continue
+      out.append(o.toString()).append('\n')
+    }
+    if (out.isNotEmpty()) h.appendText(out.toString())
   }
 
   @Synchronized

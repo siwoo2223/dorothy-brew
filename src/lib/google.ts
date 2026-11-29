@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as AuthSession from 'expo-auth-session';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
@@ -52,7 +53,8 @@ export function googleRedirectUri(): string {
   return `${reversed}:/oauthredirect`;
 }
 
-type StoredToken = { accessToken: string; refreshToken?: string; expiresIn?: number; issuedAt: number; email: string };
+/** scope: 구글이 실제로 허락한 권한(공백으로 구분). 옛 연결은 없을 수 있다(그땐 한 번 물어서 채움). */
+type StoredToken = { accessToken: string; refreshToken?: string; expiresIn?: number; issuedAt: number; email: string; scope?: string };
 const ACCOUNTS_KEY = 'dorothy.googleAccounts';
 const LEGACY_KEY = 'dorothy.googleToken';
 // Separates an account's email from a Gmail/Calendar id so an id handed to the assistant routes
@@ -94,6 +96,73 @@ export async function connectedEmails(): Promise<string[]> {
   return (await loadAccounts()).map((a) => a.email);
 }
 
+// ---------- 권한(scope) 확인 ----------
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+const SCOPE_LABEL: Record<string, string> = {
+  'https://www.googleapis.com/auth/calendar.events': '캘린더',
+  'https://www.googleapis.com/auth/gmail.readonly': 'Gmail 읽기',
+  'https://www.googleapis.com/auth/gmail.compose': 'Gmail 초안',
+  [DRIVE_SCOPE]: '드라이브',
+  [SHEETS_SCOPE]: '시트',
+};
+
+const hasScopeIn = (scope: string, want: string) => scope.split(/\s+/).includes(want);
+
+/** 이 계정이 실제로 받은 권한. 옛 연결이라 모르면 구글에 한 번 물어 저장해 둔다. 끝내 모르면 undefined. */
+async function scopesOf(a: StoredToken): Promise<string | undefined> {
+  if (typeof a.scope === 'string') return a.scope;
+  try {
+    const token = await accessTokenFor(a);
+    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`);
+    if (!res.ok) return undefined;
+    const j = (await res.json()) as { scope?: string };
+    if (typeof j.scope !== 'string') return undefined;
+    const cur = (await loadAccounts()).find((x) => x.email === a.email);
+    if (cur) await upsert({ ...cur, scope: j.scope });
+    return j.scope;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 연결할 때 빠뜨린 권한(구글 화면에서 체크를 안 한 것)의 한국어 이름들. 모르면 빈 목록. */
+export async function missingScopes(email: string): Promise<string[]> {
+  const a = (await loadAccounts()).find((x) => x.email === email);
+  if (!a) return [];
+  const scope = await scopesOf(a);
+  if (scope === undefined) return [];
+  return Object.keys(SCOPE_LABEL).filter((s) => !hasScopeIn(scope, s)).map((s) => SCOPE_LABEL[s]);
+}
+
+// ---------- 끊긴 계정 알림 ----------
+const DROPPED_KEY = 'dorothy.googleDropped';
+
+/** 새로 고침이 확실히 거절돼 계정 연결을 지웠다는 사실을 남긴다(다음에 대화창에 한 번 알리려고). */
+async function noteDropped(email: string) {
+  try {
+    const raw = await AsyncStorage.getItem(DROPPED_KEY);
+    const list: { email: string; at: string }[] = raw ? JSON.parse(raw) : [];
+    if (!list.some((x) => x.email === email)) list.push({ email, at: new Date().toISOString() });
+    await AsyncStorage.setItem(DROPPED_KEY, JSON.stringify(list.slice(-5)));
+  } catch {
+    // 알림용이라 실패해도 그만
+  }
+}
+
+/** 연결이 끊긴 계정 목록을 꺼내고 비운다(대화창에 한 번만 알리기 위해). */
+export async function takeDroppedAccounts(): Promise<string[]> {
+  try {
+    const raw = await AsyncStorage.getItem(DROPPED_KEY);
+    if (!raw) return [];
+    await AsyncStorage.removeItem(DROPPED_KEY);
+    const list = JSON.parse(raw) as { email: string }[];
+    return Array.isArray(list) ? list.map((x) => x.email).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Finishes sign-in after the auth prompt returns a code. Adds or refreshes the account; returns its email. */
 export async function completeSignIn(request: AuthSession.AuthRequest, code: string): Promise<string> {
   const response = await AuthSession.exchangeCodeAsync(
@@ -108,6 +177,8 @@ export async function completeSignIn(request: AuthSession.AuthRequest, code: str
     expiresIn: response.expiresIn,
     issuedAt: response.issuedAt,
     email,
+    // 구글이 실제로 허락한 권한. 사용자가 구글 화면에서 '드라이브' 등 체크를 빼면 여기서 빠진다.
+    scope: typeof response.scope === 'string' ? response.scope : undefined,
   });
   return email;
 }
@@ -128,17 +199,22 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
   if (!force && AuthSession.TokenResponse.isTokenFresh(account, 300)) return account.accessToken;
   if (!account.refreshToken) {
     await disconnect(account.email);
+    await noteDropped(account.email);
     throw new Error(`Google 로그인이 만료됐어요 (${account.email}). 설정에서 다시 연결해 주세요.`);
   }
   let refreshed: AuthSession.TokenResponse;
   try {
     refreshed = await AuthSession.refreshAsync({ clientId: googleClientId(), refreshToken: account.refreshToken }, discovery);
-  } catch {
-    // A stale/invalid refresh token (e.g. carried over from an older build or a different client,
-    // or a revoked grant) fails here as "invalid_grant". Clear it so the next connect starts clean,
-    // and tell the user plainly instead of surfacing Google's raw OAuth error.
-    await disconnect(account.email);
-    throw new Error(`Google 연결이 만료됐어요 (${account.email}). 설정 → 구글 연결에서 "연결 해제" 후 다시 연결해 주세요.`);
+  } catch (e) {
+    // 구글이 확실히 거절한 경우(invalid_grant: 취소·만료된 연결, 다른 클라이언트의 토큰)에만 연결을 지운다.
+    // 인터넷이 잠깐 끊긴 것 같은 일시 오류로는 지우지 않는다(예전엔 이것 때문에 멀쩡한 계정이 사라졌다).
+    const code = String((e as { code?: string })?.code ?? '');
+    if (code === 'invalid_grant' || code === 'invalid_client' || code === 'unauthorized_client') {
+      await disconnect(account.email);
+      await noteDropped(account.email);
+      throw new Error(`Google 연결이 만료됐어요 (${account.email}). 설정 → 구글 연결에서 "연결 해제" 후 다시 연결해 주세요.`);
+    }
+    throw new Error(`구글에 연결하지 못했어요 (${account.email}). 인터넷을 확인하고 잠시 후 다시 해 주세요.`);
   }
   const updated: StoredToken = {
     ...account,
@@ -146,9 +222,75 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
     refreshToken: refreshed.refreshToken ?? account.refreshToken,
     expiresIn: refreshed.expiresIn,
     issuedAt: refreshed.issuedAt,
+    scope: typeof refreshed.scope === 'string' && refreshed.scope ? refreshed.scope : account.scope,
   };
   await upsert(updated);
   return refreshed.accessToken;
+}
+
+/** 구글 API 오류: 상태 코드와 이유(reason)를 함께 들고 다녀, 부르는 쪽이 계정을 바꿔 다시 시도할지 정할 수 있게. */
+export class GoogleApiError extends Error {
+  status: number;
+  reasons: string[];
+  constructor(message: string, status: number, reasons: string[]) {
+    super(message);
+    this.name = 'GoogleApiError';
+    this.status = status;
+    this.reasons = reasons;
+  }
+}
+
+/** 주소로 어느 구글 기능인지(오류 문구용). */
+function serviceOf(url: string): string {
+  if (url.includes('/calendar/')) return '캘린더';
+  if (url.includes('gmail.googleapis.com')) return 'Gmail';
+  if (url.includes('sheets.googleapis.com')) return '시트';
+  if (url.includes('/drive/')) return '드라이브';
+  return '구글';
+}
+
+/**
+ * 구글 오류 응답을 사장님이 바로 알아듣는 한 문장으로. 403이라도 이유가 다르면 고치는 법이 다르다:
+ * 권한 체크 빠짐 → 다시 연결, 드라이브 꽉 참 → 파일 정리, 너무 잦은 요청 → 잠시 후.
+ */
+export function describeGoogleError(status: number, body: string, email: string, service: string): GoogleApiError {
+  let message = '';
+  const reasons: string[] = [];
+  try {
+    const j = JSON.parse(body) as {
+      error?: { message?: string; status?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] } | string;
+      error_description?: string;
+    };
+    if (typeof j.error === 'string') {
+      reasons.push(j.error);
+      message = j.error_description ?? '';
+    } else if (j.error) {
+      message = j.error.message ?? '';
+      for (const e of j.error.errors ?? []) if (e.reason) reasons.push(e.reason);
+      for (const d of j.error.details ?? []) if (d.reason) reasons.push(d.reason);
+      if (j.error.status) reasons.push(j.error.status);
+    }
+  } catch {
+    message = body.slice(0, 160);
+  }
+  const has = (...r: string[]) => reasons.some((x) => r.includes(x.toLowerCase()));
+  const who = email ? `${email} 계정` : '구글 계정';
+  const err = (m: string) => new GoogleApiError(m, status, reasons);
+  if (has('insufficientpermissions', 'access_token_scope_insufficient') || /insufficient authentication scopes/i.test(message)) {
+    return err(`${who}에 ${service} 권한이 없어요. 설정 → 구글 연결에서 이 계정을 "해제"하고 다시 연결할 때, 구글 화면의 '${service}' 항목에 꼭 체크해 주세요.`);
+  }
+  if (has('storagequotaexceeded')) return err('구글 드라이브 용량이 가득 찼어요. 드라이브에서 필요 없는 파일(오래된 통화 녹음 등)을 지우거나 용량을 늘린 뒤 다시 해 주세요.');
+  if (status === 429 || has('userratelimitexceeded', 'ratelimitexceeded', 'rate_limit_exceeded', 'resource_exhausted')) {
+    return err(`구글이 잠깐 요청을 막았어요(너무 자주 요청). 몇 분 뒤 다시 해 주세요.`);
+  }
+  if (has('dailylimitexceeded', 'quotaexceeded')) return err(`오늘 구글 ${service} 사용 한도를 다 썼어요. 내일 다시 해 주세요.`);
+  if (has('accessnotconfigured', 'service_disabled')) return err(`구글 ${service} 기능이 앱 설정에서 꺼져 있어요(개발자 쪽 설정 문제). 건의·버그 신고로 알려 주세요.`);
+  if (has('invalid_grant')) return err(`${who} 연결이 만료됐어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
+  if (status === 401) return err(`${who} 로그인이 풀렸어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
+  if (status === 403) return err(`${email ? `${email} 계정으로는` : '이 구글 계정으로는'} 이 ${service} 항목을 볼 권한이 없어요. 그 파일 주인 계정이 연결돼 있는지 확인해 주세요.`);
+  if (status === 404) return err(`${service}에서 찾는 항목이 없어요(지워졌거나 다른 계정 것일 수 있어요).`);
+  if (status >= 500) return err(`구글 ${service} 서버가 잠깐 불안정해요(${status}). 잠시 후 다시 해 주세요.`);
+  return err(`구글 ${service} 오류 ${status}${message ? `: ${message.slice(0, 160)}` : ''}`);
 }
 
 async function api<T>(token: string, url: string, init: RequestInit = {}, reauthEmail = ''): Promise<T> {
@@ -156,8 +298,9 @@ async function api<T>(token: string, url: string, init: RequestInit = {}, reauth
     fetch(url, { ...init, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json', ...init.headers } });
   let res = await call(token);
   // A token Google rejects (401) though our clock thinks it is fresh — force a new one and retry once.
+  // (토큰을 쓴 그 계정을 새로 고친다 — 예전엔 늘 첫 계정을 새로 고쳐, 두 번째 계정은 계속 401이었다.)
   if (res.status === 401) res = await call(await freshToken(reauthEmail, true));
-  if (!res.ok) throw new Error(`Google API 오류 ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) throw describeGoogleError(res.status, await res.text().catch(() => ''), reauthEmail, serviceOf(url));
   return res.json() as Promise<T>;
 }
 
@@ -169,19 +312,33 @@ async function freshToken(email: string, force = false): Promise<string> {
   return accessTokenFor(account, force);
 }
 
-/** Runs `fn` for every connected account (each with a fresh token) and flattens the results; an account that errors contributes nothing. */
-async function perAccount<T>(fn: (account: StoredToken, token: string) => Promise<T[]>): Promise<T[]> {
+export type AccountFailure = { email: string; error: string };
+
+/**
+ * 연결된 모든 계정에서 `fn`을 돌려 결과를 합친다. 실패한 계정은 failed에 따로 적는다(예전처럼 '없음'으로
+ * 삼키지 않는다 — 그러면 도로시가 "오늘 일정 없어요"라고 잘못 말한다). 모든 계정이 실패하면 throw.
+ */
+async function perAccount<T>(fn: (account: StoredToken, token: string) => Promise<T[]>): Promise<{ data: T[]; failed: AccountFailure[] }> {
   const accounts = await loadAccounts();
   const results = await Promise.all(
     accounts.map(async (a) => {
       try {
-        return await fn(a, await accessTokenFor(a));
-      } catch {
-        return [] as T[];
+        return { data: await fn(a, await accessTokenFor(a)) };
+      } catch (e) {
+        return { data: [] as T[], failed: { email: a.email, error: e instanceof Error ? e.message : String(e) } };
       }
     }),
   );
-  return results.flat();
+  const failed = results.map((r) => r.failed).filter((f): f is AccountFailure => !!f);
+  if (accounts.length && failed.length === accounts.length) {
+    throw new Error(failed.length === 1 ? failed[0].error : failed.map((f) => `${f.email}: ${f.error}`).join(' / '));
+  }
+  return { data: results.flatMap((r) => r.data), failed };
+}
+
+/** 일부 계정만 실패했을 때 도구 결과 끝에 붙일 경고(없으면 ''). */
+export function failureNote(failed: AccountFailure[]): string {
+  return failed.map((f) => `⚠️ ${f.email} 불러오기 실패: ${f.error}`).join('\n');
 }
 
 /** Splits an id tagged as `email|~|realId` back into the account and the raw Google id. */
@@ -225,8 +382,13 @@ type RawEvent = {
 
 const CAL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 
-/** Events from every connected account, merged and sorted by start time. */
+/** Events from every connected account, merged and sorted by start time. 모든 계정이 실패하면 throw. */
 export async function listEvents(timeMin: Date, timeMax: Date, max = 50): Promise<CalendarEvent[]> {
+  return (await listEventsDetailed(timeMin, timeMax, max)).events;
+}
+
+/** listEvents와 같되, 일부 계정이 실패했으면 failed로 함께 알려 준다. */
+export async function listEventsDetailed(timeMin: Date, timeMax: Date, max = 50): Promise<{ events: CalendarEvent[]; failed: AccountFailure[] }> {
   const params = new URLSearchParams({
     timeMin: timeMin.toISOString(),
     timeMax: timeMax.toISOString(),
@@ -235,8 +397,8 @@ export async function listEvents(timeMin: Date, timeMax: Date, max = 50): Promis
     maxResults: String(max),
     timeZone: BIZ_TIMEZONE,
   });
-  const events = await perAccount(async (a, token) => {
-    const data = await api<{ items?: RawEvent[] }>(token, `${CAL}?${params}`);
+  const { data: events, failed } = await perAccount(async (a, token) => {
+    const data = await api<{ items?: RawEvent[] }>(token, `${CAL}?${params}`, {}, a.email);
     return (data.items ?? []).map((e) => ({
       id: `${a.email}${SEP}${e.id}`,
       title: e.summary ?? '(제목 없음)',
@@ -248,7 +410,7 @@ export async function listEvents(timeMin: Date, timeMax: Date, max = 50): Promis
       account: a.email,
     }));
   });
-  return events.sort((x, y) => x.start.localeCompare(y.start)).slice(0, max);
+  return { events: events.sort((x, y) => x.start.localeCompare(y.start)).slice(0, max), failed };
 }
 
 /** Creates an event. `account` picks the calendar; without it, the first connected account is used. */
@@ -283,15 +445,20 @@ function decodeEntities(s: string) {
   return s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
-/** Searches every connected account, newest first. Ids are tagged with the account so readMail/createDraft can route back. */
+/** Searches every connected account, newest first. Ids are tagged with the account so readMail/createDraft can route back. 모든 계정이 실패하면 throw. */
 export async function searchMail(query: string, max = 10): Promise<MailSummary[]> {
+  return (await searchMailDetailed(query, max)).mails;
+}
+
+/** searchMail과 같되, 일부 계정이 실패했으면 failed로 함께 알려 준다. */
+export async function searchMailDetailed(query: string, max = 10): Promise<{ mails: MailSummary[]; failed: AccountFailure[] }> {
   const fields = new URLSearchParams({ format: 'metadata' });
   for (const h of ['From', 'Subject', 'Date']) fields.append('metadataHeaders', h);
-  const mails = await perAccount(async (a, token) => {
-    const list = await api<{ messages?: { id: string }[] }>(token, `${GMAIL}/messages?${new URLSearchParams({ q: query, maxResults: String(max) })}`);
+  const { data: mails, failed } = await perAccount(async (a, token) => {
+    const list = await api<{ messages?: { id: string }[] }>(token, `${GMAIL}/messages?${new URLSearchParams({ q: query, maxResults: String(max) })}`, {}, a.email);
     return Promise.all(
       (list.messages ?? []).map(async ({ id }) => {
-        const m = await api<RawMessage>(token, `${GMAIL}/messages/${id}?${fields}`);
+        const m = await api<RawMessage>(token, `${GMAIL}/messages/${id}?${fields}`, {}, a.email);
         return {
           id: `${a.email}${SEP}${m.id}`,
           threadId: `${a.email}${SEP}${m.threadId}`,
@@ -305,7 +472,7 @@ export async function searchMail(query: string, max = 10): Promise<MailSummary[]
       }),
     );
   });
-  return mails.sort((x, y) => (Date.parse(y.date) || 0) - (Date.parse(x.date) || 0));
+  return { mails: mails.sort((x, y) => (Date.parse(y.date) || 0) - (Date.parse(x.date) || 0)), failed };
 }
 
 function base64UrlToBytes(data: string): Uint8Array {
@@ -345,7 +512,7 @@ function findBody(part: RawPart, mime: string): string | undefined {
 export async function readMail(id: string): Promise<MailSummary & { body: string }> {
   const { email, realId } = routeId(id);
   const token = await tokenForEmail(email);
-  const m = await api<RawMessage>(token, `${GMAIL}/messages/${realId}?format=full`);
+  const m = await api<RawMessage>(token, `${GMAIL}/messages/${realId}?format=full`, {}, email);
   const html = findBody(m.payload, 'text/html');
   const text =
     findBody(m.payload, 'text/plain') ??
@@ -404,29 +571,89 @@ export async function deleteEvent(id: string, account = ''): Promise<void> {
   if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`일정을 지우지 못했어요 (${res.status}).`);
 }
 
-// ---------- Drive (call-recording backup) ----------
+// ---------- Drive (통화 녹음·백업) ----------
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,size,name';
+const DRIVE_ACCOUNT_KEY = 'dorothy.driveAccount';
 
-/** Whether a Google account is connected at all (Drive uses the first one). */
+/** 사장님이 백업 카드에서 고른 드라이브 계정('' = 자동). */
+export async function chosenDriveAccount(): Promise<string> {
+  return (await AsyncStorage.getItem(DRIVE_ACCOUNT_KEY).catch(() => null)) ?? '';
+}
+
+/** 백업·녹음에 쓸 드라이브 계정을 고른다('' = 자동: 드라이브 권한이 있는 첫 계정). */
+export async function setDriveAccount(email: string): Promise<void> {
+  if (email) await AsyncStorage.setItem(DRIVE_ACCOUNT_KEY, email);
+  else await AsyncStorage.removeItem(DRIVE_ACCOUNT_KEY);
+}
+
+/**
+ * 드라이브에 쓸 계정: 고른 계정이 있고 드라이브 권한이 있으면 그것, 아니면 드라이브 권한(drive.file)이 있는
+ * 첫 계정. 예전엔 무조건 첫 계정을 써서, 첫 계정이 드라이브 권한 없는 계정이면 다시 연결해도 계속 403이었다.
+ * 권한 정보를 끝내 모르는 옛 계정은 마지막 후보로 쓴다. 쓸 계정이 없으면 이유를 담아 throw.
+ */
+export async function driveAccountEmail(): Promise<string> {
+  const accounts = await loadAccounts();
+  if (!accounts.length) throw new Error('구글 계정이 연결되어 있지 않아요. 설정 → 구글 연결에서 연결해 주세요.');
+  const chosen = await chosenDriveAccount();
+  const order = [...accounts.filter((a) => a.email === chosen), ...accounts.filter((a) => a.email !== chosen)];
+  let unknown = '';
+  for (const a of order) {
+    const scope = await scopesOf(a);
+    if (scope === undefined) {
+      unknown = unknown || a.email;
+      continue;
+    }
+    if (hasScopeIn(scope, DRIVE_SCOPE)) return a.email;
+  }
+  if (unknown) return unknown;
+  throw new Error("드라이브 권한이 있는 구글 계정이 없어요. 설정 → 구글 연결에서 계정을 \"해제\" 후 다시 연결하고, 구글 화면의 '드라이브' 항목에 꼭 체크해 주세요.");
+}
+
+/** 드라이브 권한이 있는(또는 있을 수 있는) 계정들 — 복구할 때 백업을 찾아볼 순서. */
+async function driveCandidates(): Promise<string[]> {
+  const out: string[] = [];
+  const first = await driveAccountEmail().catch(() => '');
+  if (first) out.push(first);
+  for (const a of await loadAccounts()) {
+    if (out.includes(a.email)) continue;
+    const scope = await scopesOf(a);
+    if (scope === undefined || hasScopeIn(scope, DRIVE_SCOPE)) out.push(a.email);
+  }
+  return out;
+}
+
+/** 드라이브를 쓸 수 있는 계정이 있는지. */
 export async function driveReady(): Promise<boolean> {
-  return (await loadAccounts()).length > 0;
+  return !!(await driveAccountEmail().catch(() => ''));
 }
 
 const folderCache: Record<string, string> = {};
 
-/** Finds (or creates) a Drive folder of the given name that this app owns, returning its id. */
-export async function ensureDriveFolder(name: string): Promise<string> {
-  if (folderCache[name]) return folderCache[name];
-  const token = await tokenForEmail('');
+/** 이 앱이 만든 폴더를 이름으로 찾는다(없으면 ''). 만들지는 않는다. */
+export async function findDriveFolder(name: string, email?: string): Promise<string> {
+  const who = email ?? (await driveAccountEmail());
+  const key = `${who}|${name}`;
+  if (folderCache[key]) return folderCache[key];
+  const token = await tokenForEmail(who);
   const q = encodeURIComponent(`name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-  const found = await api<{ files: { id: string }[] }>(token, `${DRIVE}/files?q=${q}&spaces=drive&fields=files(id)`);
-  if (found.files?.[0]?.id) return (folderCache[name] = found.files[0].id);
+  const found = await api<{ files: { id: string }[] }>(token, `${DRIVE}/files?q=${q}&spaces=drive&fields=files(id)&orderBy=createdTime`, {}, who);
+  const id = found.files?.[0]?.id ?? '';
+  if (id) folderCache[key] = id;
+  return id;
+}
+
+/** Finds (or creates) a Drive folder of the given name that this app owns, returning its id. */
+export async function ensureDriveFolder(name: string, email?: string): Promise<string> {
+  const who = email ?? (await driveAccountEmail());
+  const existing = await findDriveFolder(name, who);
+  if (existing) return existing;
+  const token = await tokenForEmail(who);
   const created = await api<{ id: string }>(token, `${DRIVE}/files?fields=id`, {
     method: 'POST',
     body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder' }),
-  });
-  return (folderCache[name] = created.id);
+  }, who);
+  return (folderCache[`${who}|${name}`] = created.id);
 }
 
 /**
@@ -439,7 +666,10 @@ export async function uploadToDrive(input: {
   name: string;
   mimeType: string;
   base64: string;
+  /** 어느 계정 드라이브에(없으면 드라이브 계정). */
+  email?: string;
 }): Promise<{ id: string; size: number; name: string }> {
+  const who = input.email ?? (await driveAccountEmail());
   const boundary = 'dorothy-' + Math.random().toString(36).slice(2);
   const metadata = { name: input.name, parents: [input.folderId] };
   const body =
@@ -452,16 +682,167 @@ export async function uploadToDrive(input: {
       headers: { Authorization: `Bearer ${t}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
       body,
     });
-  let res = await send(await tokenForEmail(''));
+  let res = await send(await tokenForEmail(who));
   // Token rejected mid-backup (e.g. expired after an earlier file) → refresh once and retry.
-  if (res.status === 401) res = await send(await freshToken('', true));
+  if (res.status === 401) res = await send(await freshToken(who, true));
   const text = await res.text();
-  if (res.status === 403) {
-    throw new Error('구글 드라이브 권한이 없어요. 설정에서 구글을 다시 연결해 드라이브 권한을 허용해 주세요.');
-  }
-  if (!res.ok) throw new Error(`드라이브 업로드 오류 ${res.status}: ${text.slice(0, 200)}`);
+  if (!res.ok) throw describeGoogleError(res.status, text, who, '드라이브');
   const json = JSON.parse(text) as { id: string; size?: string; name: string };
   return { id: json.id, size: Number(json.size ?? 0), name: json.name };
+}
+
+/**
+ * 휴대폰 안 파일을 드라이브에 그대로 올린다(내용을 JS 메모리에 올리지 않고 파일에서 바로 보냄 — 큰 파일용).
+ * existingId가 있으면 그 파일 내용을 바꾸고, 없으면 폴더에 새로 만든다. 구글 '재개 가능 업로드' 방식.
+ */
+export async function uploadFileUriToDrive(input: { folderId: string; name: string; mimeType: string; uri: string; existingId?: string; email?: string }): Promise<{ id: string; size: number }> {
+  const who = input.email ?? (await driveAccountEmail());
+  const start = (t: string) =>
+    fetch(
+      input.existingId
+        ? `https://www.googleapis.com/upload/drive/v3/files/${input.existingId}?uploadType=resumable&fields=id,size`
+        : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size',
+      {
+        method: input.existingId ? 'PATCH' : 'POST',
+        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': input.mimeType },
+        body: JSON.stringify(input.existingId ? {} : { name: input.name, parents: [input.folderId] }),
+      },
+    );
+  let res = await start(await tokenForEmail(who));
+  if (res.status === 401) res = await start(await freshToken(who, true));
+  if (!res.ok) throw describeGoogleError(res.status, await res.text().catch(() => ''), who, '드라이브');
+  const session = res.headers.get('location') || res.headers.get('Location');
+  if (!session) throw new Error('드라이브 업로드를 시작하지 못했어요. 잠시 후 다시 해 주세요.');
+  const up = await FileSystem.uploadAsync(session, input.uri, {
+    httpMethod: 'PUT',
+    uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+    headers: { 'Content-Type': input.mimeType },
+  });
+  if (up.status < 200 || up.status >= 300) throw describeGoogleError(up.status, up.body ?? '', who, '드라이브');
+  const json = JSON.parse(up.body || '{}') as { id?: string; size?: string };
+  return { id: json.id ?? input.existingId ?? '', size: Number(json.size ?? 0) };
+}
+
+export type DriveFile = { id: string; name: string; size: number; mimeType: string; createdTime?: string };
+
+/**
+ * 폴더 안 파일 목록(이 앱이 만든 것만 보임). 이름 일부·형식으로 거르고, 정렬·개수를 정할 수 있다.
+ * 백업 찾기: nameContains 'dorothy-backup-', mimeType 'application/json', orderBy 'name desc', max 1.
+ */
+export async function listDriveFiles(
+  folderId: string,
+  opts: { nameContains?: string; mimeType?: string; orderBy?: string; max?: number; email?: string } = {},
+): Promise<DriveFile[]> {
+  const who = opts.email ?? (await driveAccountEmail());
+  const token = await tokenForEmail(who);
+  const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const parts = [`'${esc(folderId)}' in parents`, 'trashed=false'];
+  if (opts.nameContains) parts.push(`name contains '${esc(opts.nameContains)}'`);
+  if (opts.mimeType) parts.push(`mimeType='${esc(opts.mimeType)}'`);
+  const max = opts.max ?? 1000;
+  const out: DriveFile[] = [];
+  let pageToken = '';
+  do {
+    const params = new URLSearchParams({
+      q: parts.join(' and '),
+      spaces: 'drive',
+      fields: 'nextPageToken,files(id,name,size,mimeType,createdTime)',
+      pageSize: String(Math.min(Math.max(max - out.length, 1), 200)),
+    });
+    if (opts.orderBy) params.set('orderBy', opts.orderBy);
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await api<{ nextPageToken?: string; files?: { id: string; name: string; size?: string; mimeType: string; createdTime?: string }[] }>(
+      token,
+      `${DRIVE}/files?${params}`,
+      {},
+      who,
+    );
+    for (const f of data.files ?? []) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), mimeType: f.mimeType, createdTime: f.createdTime });
+    pageToken = data.nextPageToken ?? '';
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+
+/**
+ * Lists audio files inside a Drive folder the app owns (drive.file sees files the app created), 최근에 올린 것부터.
+ * isSeen·stopAfterUnseen을 주면, 아직 처리 안 한 파일이 그만큼 모이는 대로 목록 받기를 멈춘다
+ * (녹음이 수천 개여도 매번 전부 훑지 않게).
+ */
+export async function listDriveFolderAudio(
+  folderId: string,
+  opts: { isSeen?: (f: DriveFile) => boolean; stopAfterUnseen?: number; email?: string } = {},
+): Promise<DriveFile[]> {
+  const who = opts.email ?? (await driveAccountEmail());
+  const token = await tokenForEmail(who);
+  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType contains 'audio/'`);
+  const out: DriveFile[] = [];
+  let unseen = 0;
+  let pageToken = '';
+  do {
+    const url = `${DRIVE}/files?q=${q}&spaces=drive&orderBy=createdTime%20desc&fields=nextPageToken,files(id,name,size,mimeType,createdTime)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const data = await api<{ nextPageToken?: string; files?: { id: string; name: string; size?: string; mimeType: string; createdTime?: string }[] }>(token, url, {}, who);
+    for (const f of data.files ?? []) {
+      const file: DriveFile = { id: f.id, name: f.name, size: Number(f.size ?? 0), mimeType: f.mimeType, createdTime: f.createdTime };
+      out.push(file);
+      if (opts.isSeen && !opts.isSeen(file)) unseen++;
+    }
+    pageToken = data.nextPageToken ?? '';
+    if (opts.stopAfterUnseen && unseen >= opts.stopAfterUnseen) break;
+  } while (pageToken);
+  return out;
+}
+
+/** 백업 복구용: 드라이브 권한이 있는 계정마다 폴더에서 이름이 가장 '최근'인 파일을 찾아, 그중 가장 최근 것. */
+export async function newestDriveFileAcrossAccounts(
+  folderName: string,
+  opts: { nameContains: string; mimeType: string },
+): Promise<{ id: string; name: string; email: string } | null> {
+  let best: { id: string; name: string; email: string } | null = null;
+  let lastErr: unknown = null;
+  for (const email of await driveCandidates()) {
+    try {
+      const folderId = await findDriveFolder(folderName, email);
+      if (!folderId) continue;
+      const [f] = await listDriveFiles(folderId, { ...opts, orderBy: 'name desc', max: 1, email });
+      if (f && (!best || f.name.localeCompare(best.name) > 0)) best = { id: f.id, name: f.name, email };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!best && lastErr) throw lastErr;
+  return best;
+}
+
+async function downloadTo(fileId: string, dest: string, email?: string): Promise<void> {
+  const who = email ?? (await driveAccountEmail());
+  const dl = (t: string) =>
+    FileSystem.downloadAsync(`${DRIVE}/files/${fileId}?alt=media`, dest, { headers: { Authorization: `Bearer ${t}` } });
+  let r = await dl(await tokenForEmail(who));
+  if (r.status === 401) r = await dl(await freshToken(who, true)); // refresh once and retry
+  if (r.status !== 200) {
+    const body = await FileSystem.readAsStringAsync(dest).catch(() => '');
+    await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+    throw describeGoogleError(r.status, body.slice(0, 2000), who, '드라이브');
+  }
+}
+
+/** Downloads a Drive file to a temp path and returns its base64 (used to feed audio to Gemini). */
+export async function downloadDriveFileBase64(fileId: string, email?: string): Promise<string> {
+  const dest = `${FileSystem.cacheDirectory}drive-dl.tmp`;
+  await downloadTo(fileId, dest, email);
+  const b64 = await FileSystem.readAsStringAsync(dest, { encoding: FileSystem.EncodingType.Base64 });
+  await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+  return b64;
+}
+
+/**
+ * Downloads a Drive file to a temp path and returns its local URI (caller deletes it when done).
+ * Used to transcribe a Drive recording on-device without keeping it on the phone.
+ */
+export async function downloadDriveFileToTemp(fileId: string, ext = 'm4a', email?: string): Promise<string> {
+  const dest = `${FileSystem.cacheDirectory}drive-rec.${ext}`;
+  await downloadTo(fileId, dest, email);
+  return dest;
 }
 
 // ---------- Sheets (read-only) ----------
@@ -473,67 +854,68 @@ export function parseSpreadsheetId(link: string): string {
   return (m ? m[1] : (link || '').trim());
 }
 
+/** 시트 id → 그 시트를 읽을 수 있었던 계정(다음엔 그 계정부터). */
+const sheetAccount: Record<string, string> = {};
+
+/**
+ * 시트를 읽을 수 있는 계정으로 `fn`을 부른다: 지난번에 됐던 계정 → 시트 권한이 있는 계정들 순서로 시도하고,
+ * 권한 없음(403)·없음(404)이면 다음 계정으로. 예전엔 첫 계정만 써서, 시트 주인이 둘째 계정이면 못 읽었다.
+ */
+async function withSheetsAccount<T>(id: string, fn: (token: string, email: string) => Promise<T>): Promise<T> {
+  const accounts = await loadAccounts();
+  if (!accounts.length) throw new Error('구글 계정이 연결되어 있지 않아요. 설정에서 연결해 주세요.');
+  const pref = sheetAccount[id];
+  const ordered = [...accounts.filter((a) => a.email === pref), ...accounts.filter((a) => a.email !== pref)];
+  const usable: StoredToken[] = [];
+  for (const a of ordered) {
+    const scope = await scopesOf(a);
+    if (scope === undefined || hasScopeIn(scope, SHEETS_SCOPE)) usable.push(a);
+  }
+  if (!usable.length) {
+    throw new Error("시트 권한이 있는 구글 계정이 없어요. 설정 → 구글 연결에서 계정을 \"해제\" 후 다시 연결하고, 구글 화면의 '시트' 항목에 꼭 체크해 주세요.");
+  }
+  let lastErr: unknown = null;
+  for (const a of usable) {
+    try {
+      const out = await fn(await accessTokenFor(a), a.email);
+      sheetAccount[id] = a.email;
+      return out;
+    } catch (e) {
+      lastErr = e;
+      if (!(e instanceof GoogleApiError && (e.status === 403 || e.status === 404))) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 /** Spreadsheet title and the names of its tabs (sheets). */
 export async function getSpreadsheetMeta(id: string): Promise<{ title: string; tabs: string[] }> {
-  const token = await tokenForEmail('');
-  const data = await api<{ properties?: { title?: string }; sheets?: { properties?: { title?: string } }[] }>(
-    token,
-    `${SHEETS}/${encodeURIComponent(id)}?fields=${encodeURIComponent('properties.title,sheets.properties.title')}`,
-  );
-  return {
-    title: data.properties?.title ?? '(제목 없음)',
-    tabs: (data.sheets ?? []).map((s) => s.properties?.title ?? '').filter(Boolean),
-  };
-}
-
-/** Reads the cell values of one tab, capped to maxRows. */
-export async function readSheetValues(id: string, tab: string, maxRows = 200): Promise<string[][]> {
-  const token = await tokenForEmail('');
-  const data = await api<{ values?: string[][] }>(
-    token,
-    `${SHEETS}/${encodeURIComponent(id)}/values/${encodeURIComponent(tab)}?majorDimension=ROWS`,
-  );
-  return (data.values ?? []).slice(0, maxRows);
-}
-
-/** Lists audio files inside a Drive folder the app owns (drive.file sees files the app created). */
-export async function listDriveFolderAudio(folderId: string): Promise<{ id: string; name: string; size: number; mimeType: string }[]> {
-  const token = await tokenForEmail('');
-  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType contains 'audio/'`);
-  const out: { id: string; name: string; size: number; mimeType: string }[] = [];
-  let pageToken = '';
-  do {
-    const url = `${DRIVE}/files?q=${q}&spaces=drive&fields=nextPageToken,files(id,name,size,mimeType)&pageSize=200${pageToken ? `&pageToken=${pageToken}` : ''}`;
-    const data = await api<{ nextPageToken?: string; files?: { id: string; name: string; size?: string; mimeType: string }[] }>(token, url);
-    for (const f of data.files ?? []) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), mimeType: f.mimeType });
-    pageToken = data.nextPageToken ?? '';
-  } while (pageToken);
-  return out;
-}
-
-/** Downloads a Drive file to a temp path and returns its base64 (used to feed audio to Gemini). */
-export async function downloadDriveFileBase64(fileId: string): Promise<string> {
-  const dest = `${FileSystem.cacheDirectory}drive-dl.tmp`;
-  const dl = (t: string) =>
-    FileSystem.downloadAsync(`${DRIVE}/files/${fileId}?alt=media`, dest, { headers: { Authorization: `Bearer ${t}` } });
-  let r = await dl(await tokenForEmail(''));
-  if (r.status === 401) r = await dl(await freshToken('', true)); // refresh once and retry
-  if (r.status !== 200) throw new Error(`드라이브 다운로드 오류 ${r.status}`);
-  const b64 = await FileSystem.readAsStringAsync(dest, { encoding: FileSystem.EncodingType.Base64 });
-  await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
-  return b64;
+  return withSheetsAccount(id, async (token, email) => {
+    const data = await api<{ properties?: { title?: string }; sheets?: { properties?: { title?: string } }[] }>(
+      token,
+      `${SHEETS}/${encodeURIComponent(id)}?fields=${encodeURIComponent('properties.title,sheets.properties.title')}`,
+      {},
+      email,
+    );
+    return {
+      title: data.properties?.title ?? '(제목 없음)',
+      tabs: (data.sheets ?? []).map((s) => s.properties?.title ?? '').filter(Boolean),
+    };
+  });
 }
 
 /**
- * Downloads a Drive file to a temp path and returns its local URI (caller deletes it when done).
- * Used to transcribe a Drive recording on-device without keeping it on the phone.
+ * 한 탭(또는 범위)의 셀 값을 모두 읽는다. range는 탭 이름 그대로('2026 리스트') 또는 A1 범위
+ * ("'2026 리스트'!A1:H50"). 자르기(최근 몇 줄·검색)는 sheets.ts가 한다 — 여기서 자르면 새 줄이 안 보인다.
  */
-export async function downloadDriveFileToTemp(fileId: string, ext = 'm4a'): Promise<string> {
-  const dest = `${FileSystem.cacheDirectory}drive-rec.${ext}`;
-  const dl = (t: string) =>
-    FileSystem.downloadAsync(`${DRIVE}/files/${fileId}?alt=media`, dest, { headers: { Authorization: `Bearer ${t}` } });
-  let r = await dl(await tokenForEmail(''));
-  if (r.status === 401) r = await dl(await freshToken('', true));
-  if (r.status !== 200) throw new Error(`드라이브 다운로드 오류 ${r.status}`);
-  return dest;
+export async function readSheetValues(id: string, range: string): Promise<string[][]> {
+  return withSheetsAccount(id, async (token, email) => {
+    const data = await api<{ values?: string[][] }>(
+      token,
+      `${SHEETS}/${encodeURIComponent(id)}/values/${encodeURIComponent(range)}?majorDimension=ROWS`,
+      {},
+      email,
+    );
+    return (data.values ?? []).map((r) => (Array.isArray(r) ? r.map((c) => (c == null ? '' : String(c))) : []));
+  });
 }
