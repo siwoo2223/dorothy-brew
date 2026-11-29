@@ -219,7 +219,7 @@ jobs:
           PREV="$(gh release list --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("v2-build-"))][0].tagName // empty' 2>/dev/null || true)"
           CHANGES=""
           if [ -n "$PREV" ]; then
-            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
+            CHANGES="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" --jq '.commits | reverse | .[].commit.message | split("\n")[0]' 2>/dev/null | grep -v -E '^Merge ' | head -n 30 | sed 's/^/- /' || true)"
           fi
           {
             echo "# 도로시 v2 시험판 · C 화면(업무별 공간) · 기존 도로시와 따로 깔리는 앱"
