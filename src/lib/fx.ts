@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { fxRatesInText } from './fxParse';
 import * as inbox from './inbox';
 
 /**
@@ -9,7 +10,14 @@ import * as inbox from './inbox';
  * 어느 쪽도 못 구하면 null. 앱(폰)은 인터넷 제한이 없어 네이버 호출이 된다.
  */
 
-export type NaverRate = { krwPerPhp: number; asOf: number; source: 'naver' | 'market' } | null;
+/** source: 'naver'=네이버(실시간), 'market'=무료 공개 환율(하루 한 번 갱신되는 일일 기준값). provider=실제로 답한 곳. */
+export type NaverRate = { krwPerPhp: number; asOf: number; source: 'naver' | 'market'; provider?: string } | null;
+
+/** 화면·답변에 쓰는 정직한 출처 이름. 네이버가 아니면 '실시간'이라고 하지 않는다. */
+export function rateSourceLabel(r: NaverRate): string {
+  if (!r) return '';
+  return r.source === 'naver' ? '네이버 실시간' : '일일 기준 환율';
+}
 export type RoomRate = { room: string; avg: number; count: number; latest: number; min: number; max: number };
 export type ChatRate = {
   rooms: RoomRate[]; // 방별 평균(사장님이 고른 방만)
@@ -67,23 +75,24 @@ export async function naverPhpKrw(): Promise<NaverRate> {
       if (!r.ok) continue;
       const j = await r.json();
       const v = digNaver(j);
-      if (Number.isFinite(v)) return { krwPerPhp: v, asOf: Date.now(), source: 'naver' };
+      if (Number.isFinite(v)) return { krwPerPhp: v, asOf: Date.now(), source: 'naver', provider: '네이버' };
     } catch {
       // try next
     }
   }
   // 2) 공개 무료 환율 API 백업 (키 불필요, PHP 포함)
-  const markets: { url: string; pick: (j: any) => number }[] = [
-    { url: 'https://open.er-api.com/v6/latest/PHP', pick: (j) => num(j?.rates?.KRW) },
-    { url: 'https://api.exchangerate.host/latest?base=PHP&symbols=KRW', pick: (j) => num(j?.rates?.KRW) },
-    { url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/php.json', pick: (j) => num(j?.php?.krw) },
+  // 셋 다 하루 한 번 갱신되는 일일 기준값이라 '실시간'이 아니다(rateSourceLabel 참고).
+  const markets: { url: string; name: string; pick: (j: any) => number }[] = [
+    { url: 'https://open.er-api.com/v6/latest/PHP', name: 'open.er-api.com', pick: (j) => num(j?.rates?.KRW) },
+    { url: 'https://api.exchangerate.host/latest?base=PHP&symbols=KRW', name: 'exchangerate.host', pick: (j) => num(j?.rates?.KRW) },
+    { url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/php.json', name: 'currency-api', pick: (j) => num(j?.php?.krw) },
   ];
   for (const m of markets) {
     try {
       const r = await fetch(m.url, { headers: { Accept: 'application/json' } });
       if (!r.ok) continue;
       const v = m.pick(await r.json());
-      if (Number.isFinite(v) && v > 5 && v < 100) return { krwPerPhp: v, asOf: Date.now(), source: 'market' };
+      if (Number.isFinite(v) && v > 5 && v < 100) return { krwPerPhp: v, asOf: Date.now(), source: 'market', provider: m.name };
     } catch {
       // try next
     }
@@ -91,24 +100,8 @@ export async function naverPhpKrw(): Promise<NaverRate> {
   return null;
 }
 
-// 환전방 메시지에서 환율을 뽑는다: 환율 신호어(환율·페소·테더·달러·매입/매도·삽/팝 등) 바로 옆
-// (5자 이내)에 20~30 범위의 두 자리 수만 환율로 본다. 날짜(25일)·수량(500만)·호실은 제외된다.
-const FX_KW = '환율|페소|peso|php|₱|테더|usdt|달러|매입|매도|삽니|팝니|팔|사|시오디|코드|환전';
-const FX_AFTER = new RegExp(`(?:${FX_KW})[^\\d]{0,5}(\\d{2}(?:[.,]\\d{1,2})?)`, 'gi');
-const FX_BEFORE = new RegExp(`(\\d{2}(?:[.,]\\d{1,2})?)[^\\d]{0,5}(?:${FX_KW})`, 'gi');
-
-function fxRatesInText(t: string): number[] {
-  const out = new Set<number>();
-  for (const re of [FX_AFTER, FX_BEFORE]) {
-    re.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(t))) {
-      const v = Number(m[1].replace(',', '.'));
-      if (Number.isFinite(v) && v >= 20 && v <= 30) out.add(v);
-    }
-  }
-  return [...out];
-}
+// 환전방 메시지에서 환율을 뽑는 규칙은 fxParse.ts(fxRatesInText)에 있다: 신호어 바로 옆의 20~30 사이 수만,
+// 숫자 경계를 지키고 날짜·수량·시각(25일, 2500만, 24시 …)은 버리며, 소수점 값을 우선한다.
 
 /**
  * 단톡방 평균 환율: 사장님이 고른 환전방(기본 2곳)에서만, 최근 days일 메시지 알림의 환율 숫자를 모아

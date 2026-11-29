@@ -6,6 +6,7 @@ import { Body, Button, Card, Title } from '../components/ui';
 import { briefing, describeError } from '../lib/assistant';
 import { CallRecord, isMissed, syncCalls, todaysCalls, who as callWho } from '../lib/calls';
 import { CalendarEvent, connectedEmails, listEvents } from '../lib/google';
+import { openDialer, openSmsDraft } from '../lib/contacts';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { autoBackupIfDue } from '../lib/recordings';
@@ -345,6 +346,13 @@ export default function Today() {
                   {new Date(c.time).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}
                 </Text>
               </Text>
+              {isMissed(c) && !!c.number && (
+                <>
+                  {/* 전화·문자 앱을 번호가 채워진 채로 열기만 한다(걸기·보내기는 사장님이 직접). */}
+                  <Text style={{ fontSize: 17 }} accessibilityLabel="전화 앱 열기" onPress={() => openDialer(c.number)}>📞</Text>
+                  <Text style={{ fontSize: 17 }} accessibilityLabel="문자 앱 열기" onPress={() => openSmsDraft(c.number)}>💬</Text>
+                </>
+              )}
               {isMissed(c) && (
                 <Text style={{ color: t.accent, fontWeight: '600' }} onPress={() => addCallback(c)}>
                   회신 등록

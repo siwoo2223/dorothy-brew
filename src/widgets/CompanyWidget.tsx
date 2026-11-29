@@ -1,6 +1,6 @@
 import { FlexWidget, TextWidget } from 'react-native-android-widget';
 
-/** 홈 '회사' 위젯: 서버에서 받은 '오늘 챙길 것'(미수금·출항/입항 등) 요약 줄들. */
+/** 홈 '회사' 위젯: 이번 달 장부(매출·지출, 통화별)와 이번 주 출항·입항·멈춘 화물 요약 줄들. */
 export function CompanyWidget({ lines }: { lines: string[] }) {
   return (
     <FlexWidget
@@ -8,8 +8,8 @@ export function CompanyWidget({ lines }: { lines: string[] }) {
       clickAction="OPEN_APP"
     >
       <TextWidget text="🏢 도로시 · 회사" style={{ fontSize: 13, fontWeight: 'bold', color: '#E0855F' }} />
-      {lines.slice(0, 4).map((l, i) => (
-        <TextWidget key={i} text={l} style={{ fontSize: 12, color: '#F1EBE2', marginTop: 5 }} />
+      {lines.slice(0, 5).map((l, i) => (
+        <TextWidget key={i} text={l} maxLines={1} truncate="END" style={{ fontSize: 12, color: '#F1EBE2', marginTop: 4 }} />
       ))}
     </FlexWidget>
   );
