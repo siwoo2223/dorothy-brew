@@ -156,7 +156,7 @@ export async function resolveUpdateUrlViaCompany(channel?: 'v2'): Promise<string
  * 비슷하게 들리는 말(예: '출항'을 '차량'으로)을 맞는 단어로 인식하게 한다.
  */
 export const VOICE_VOCAB =
-  '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 기나글로벌, 기나, 손팀장, 양대리, 마진석부장, 한국지사, 윤사장님, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
+  '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 한국지사, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
 
 /** 회사 서버 Gemini로 음성(오디오 파일)을 정확히 받아쓴다. 실패하면 '' 반환(호출측이 폰 인식으로 대체). vocab은 자주 쓰는 용어 힌트. */
 /**
@@ -703,4 +703,63 @@ export async function fetchCompanyPhotos(trackingNo: string): Promise<string> {
   if (res.status === 404) throw new Error('사진 조회 API(dorothy_photos.php)가 서버에 아직 없어요. 회사 서버 배포를 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
+}
+
+/** KF 서버 견적 미리보기(dorothy_report.php?mode=quote_preview) 결과. 통화별 합계는 절대 서로 더하지 않는다. */
+export type CompanyQuotePreview = {
+  ok: boolean;
+  as_of?: string;
+  kind?: string;
+  customer?: string | null;
+  /** '고객 계약단가' | '기본 요금표' | '기본 요금표(중량별 자동단가)' */
+  rate_source?: string;
+  rates?: { per_kg: number | null; per_cbm: number | null; currency: string };
+  basis?: string | null;
+  min_charge_note?: string | null;
+  extra_lines?: { label: string; amount: number; currency: string }[];
+  totals?: { currency: string; amount: number }[];
+  warnings?: string[];
+  /** 계산에 더 필요한 값('kg' | 'cbm'). */
+  needs?: string;
+  ambiguous?: boolean;
+  candidates?: string[];
+  message?: string;
+  error?: string;
+};
+
+/**
+ * 새 견적을 회사 요금 계산기로 미리 본다(읽기 전용). 이 모드가 아직 배포되지 않은 서버는 기본 보고서를
+ * 돌려주므로, 견적 응답 모양(rate_source·needs·ambiguous)이 아니면 실패로 던진다 → 호출부가 폰 단가로.
+ */
+export async function fetchCompanyQuotePreview(q: {
+  kind: 'dry' | 'frozen' | 'air' | 'air_food';
+  cbm?: number | null;
+  kg?: number | null;
+  items?: string[];
+  customer?: string | null;
+  region?: string | null;
+}, timeoutMs = 8000): Promise<CompanyQuotePreview> {
+  const p: Record<string, string> = { mode: 'quote_preview', kind: q.kind };
+  if (q.cbm != null && Number.isFinite(q.cbm) && q.cbm > 0) p.cbm = String(q.cbm);
+  if (q.kg != null && Number.isFinite(q.kg) && q.kg > 0) p.kg = String(q.kg);
+  if (q.items?.length) p.items = JSON.stringify(q.items);
+  if (q.customer?.trim()) p.customer = q.customer.trim();
+  if (q.region?.trim()) p.region = q.region.trim();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const text = await Promise.race([
+    get(p),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('회사 서버 응답이 늦어요.')), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  let d: CompanyQuotePreview;
+  try {
+    d = JSON.parse(text) as CompanyQuotePreview;
+  } catch {
+    throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  }
+  if (!d || typeof d !== 'object') throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  if (d.ok === false) throw new Error(d.error || '회사 서버가 견적을 계산하지 못했어요.');
+  if (typeof d.rate_source !== 'string' && !d.needs && !d.ambiguous) throw new Error('회사 서버에 견적 미리보기가 아직 없어요(배포 전).');
+  return d;
 }

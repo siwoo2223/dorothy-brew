@@ -447,7 +447,7 @@ export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; aler
   return parts.join('\n\n');
 }
 
-/** 알림 한 개: 한 곳이면 '윤사장님: 회신 초안 준비됨', 여럿이면 묶어서. */
+/** 알림 한 개: 한 곳이면 '강사장님: 회신 초안 준비됨', 여럿이면 묶어서. */
 export function notifyCopy(input: { rooms: RoomItem[]; nudges: NudgeItem[]; hasDrafts: boolean; alerts?: string[] }): { title: string; body: string } {
   const { rooms, nudges } = input;
   const ready = input.hasDrafts ? '초안 준비됨' : '확인해 보세요';

@@ -5,6 +5,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { Alert, AppState as RNAppState, Platform } from 'react-native';
 
 import { cancelReminder, scheduleReminder, scheduleRepeatingReminder } from './notifications';
+import { mergeMemoryQueue } from './backup';
 import { setCompanyConfig } from './company';
 import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
@@ -133,18 +134,25 @@ export type AppState = {
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
 export const DEFAULT_STYLE: StyleProfile = { guide: '', mirror: true, learnedAt: '' };
 
-/** 사장님 실제 요율 기준 기본값(설정에서 수정 가능). */
+/**
+ * 견적 단가 기본값: 전부 0(미설정). 공개 저장소라 실제 단가는 코드에 두지 않는다 — 사장님이 설정 →
+ * 즉석 견적 단가에 넣거나 말로 알려 주면(set_quote_rates, 확인 카드) 이 폰에만 저장된다.
+ * 부가세율은 법정 세율이라 기본값으로 둔다.
+ */
 export const DEFAULT_PRICING: PricingProfile = {
-  cbmOnce: 300000,
-  kgOnce: 1500,
-  cbmRegular: 270000,
-  kgRegular: 1400,
-  exportDecl: 50000,
-  koreaPickup: 135000,
-  phDelivery: 20000,
+  cbmOnce: 0,
+  kgOnce: 0,
+  cbmRegular: 0,
+  kgRegular: 0,
+  exportDecl: 0,
+  koreaPickup: 0,
+  phDelivery: 0,
   vatKoreaPct: 10,
   vatPhPct: 12,
   note: '',
+  fclKrw: 0,
+  fclVatIncluded: false,
+  customerRates: [],
 };
 
 export type VoiceOnOpen = 'off' | 'listen' | 'standby';
@@ -172,7 +180,8 @@ const initialState: AppState = {
   voiceHiAccuracy: true,
   sailings: [],
   todoRooms: [],
-  fxRooms: ['손대손', '환전/호텔방'],
+  // 기본값 없음(공개 저장소라 실제 방 이름을 적지 않는다): 설정 → 단톡방 환율 방에서 사장님이 넣는다.
+  fxRooms: [],
   expenses: [],
   todoCandidates: [],
   chatSummary: '',
@@ -1034,7 +1043,7 @@ function useStoreValue() {
       getDocuments: (): SavedDoc[] => ref.current.documents,
 
       // ── 즉석 견적용 표준 단가 ──
-      setPricing: (p: PricingProfile) => update('pricing', p),
+      setPricing: (p: PricingProfile) => update('pricing', { ...DEFAULT_PRICING, ...p, customerRates: Array.isArray(p.customerRates) ? p.customerRates : [] }),
       getPricing: (): PricingProfile => ref.current.pricing,
 
       // ── 사장님 말투·성격 프로필 ──
@@ -1106,7 +1115,9 @@ function useStoreValue() {
         const title = patch?.title?.trim();
         const c = title ? { ...found, title } : found;
         const from = [c.room, c.shipment].filter(Boolean).join(' · ');
-        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: from || undefined });
+        // 날짜를 못 읽으면(옛 후보·잘못된 값) 할 일 대신 회신 대기로 둔다.
+        const due = c.dueAt ? Date.parse(c.dueAt) : NaN;
+        if (Number.isFinite(due)) await a.addTask({ title: c.title, dueAt: new Date(due).toISOString(), notes: from || undefined });
         else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
@@ -1203,7 +1214,9 @@ function useStoreValue() {
         chatSummary?: string;
         chatSummaryUpto?: number;
         todoCandidates?: TodoCandidate[];
-      }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number }> {
+        /** '확인할 기억'(아직 승인 안 한 것). */
+        memoryQueue?: Memory[];
+      }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number; memoryQueue: number }> {
         const mergeById = <T extends { id: string }>(cur: T[], incoming?: T[]) => {
           const have = new Set(cur.map((x) => x.id));
           const add = (Array.isArray(incoming) ? incoming : []).filter((x) => x && typeof x.id === 'string' && x.id && !have.has(x.id));
@@ -1211,6 +1224,9 @@ function useStoreValue() {
         };
         if (b.profile && (b.profile.name?.trim() || b.profile.about?.trim())) update('profile', { name: b.profile.name ?? '', about: b.profile.about ?? '' });
         const m = mergeById(ref.current.memories, b.memories); update('memories', m.merged);
+        // 확인할 기억: 이미 기억이 됐거나 줄에 있는 id는 빼고, 줄 길이 한도(QUEUE_MAX)를 지킨다.
+        const q = mergeMemoryQueue(ref.current.memoryQueue ?? [], b.memoryQueue, m.merged, QUEUE_MAX);
+        if (q.added) update('memoryQueue', q.merged);
         const f = mergeById(ref.current.followups, b.followups); update('followups', f.merged);
         const ex = mergeById(ref.current.expenses, b.expenses); update('expenses', ex.merged);
 
@@ -1220,7 +1236,7 @@ function useStoreValue() {
         for (const task of t.fresh) {
           const next: Task = { ...task, notificationId: undefined };
           if (!task.done && task.dueAt && new Date(task.dueAt).getTime() > Date.now()) {
-            next.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt)).catch(() => undefined);
+            next.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt), { taskId: task.id }).catch(() => undefined);
           }
           tasksIn.push(next);
         }
@@ -1305,7 +1321,7 @@ function useStoreValue() {
         if (typeof st.autoUpgrade === 'boolean') update('autoUpgrade', st.autoUpgrade);
         if (typeof st.voiceHiAccuracy === 'boolean') update('voiceHiAccuracy', st.voiceHiAccuracy);
         if (typeof st.voiceAutoSend === 'boolean') update('voiceAutoSend', st.voiceAutoSend);
-        return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded };
+        return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded, memoryQueue: q.added };
       },
 
       appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>) {

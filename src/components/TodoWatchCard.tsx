@@ -6,8 +6,6 @@ import { inboxSupported, notificationAccessGranted } from '../lib/inbox';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
-const PRESETS = ['한아름마트', '기나', '기나글로벌'];
-
 /**
  * "카톡 할 일 감지": watch only the rooms the owner lists. When someone in one of these rooms asks
  * the owner to do something, Dorothy proposes it as a to-do (the owner approves/ignores in 할 일).
@@ -48,14 +46,6 @@ export function TodoWatchCard() {
       <Input value={input} onChangeText={setInput} placeholder="방 이름 입력 후 추가" autoCapitalize="none" onSubmitEditing={() => add(input)} />
       <Button label="방 추가" variant="ghost" onPress={() => add(input)} disabled={!input.trim()} />
 
-      <Body muted>자주 쓰는 방:</Body>
-      <View style={styles.wrap}>
-        {PRESETS.filter((p) => !rooms.includes(p)).map((p) => (
-          <Pressable key={p} onPress={() => add(p)} style={[styles.chip, { backgroundColor: t.card, borderColor: t.border }]}>
-            <Text style={{ color: t.text }}>+ {p}</Text>
-          </Pressable>
-        ))}
-      </View>
       <Body muted>방 이름이 조금 바뀌어도 부분 일치로 찾아요. 방을 빼면 그 방의 감지 기록도 지워져요.</Body>
     </Card>
   );

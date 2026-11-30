@@ -14,7 +14,7 @@ const short = (s: string, n = 28) => {
   return one.length > n ? `${one.slice(0, n - 1)}…` : one;
 };
 
-/** 알림 줄 글: '기억했어요 · 킹스푸드는 냉동 고객'. */
+/** 알림 줄 글: '기억했어요 · 가나푸드는 냉동 고객'. */
 export function noteText(n: MemoryNote): string {
   switch (n.kind) {
     case 'added':

@@ -7,7 +7,8 @@ import { Body, Button, Card, Input, Title } from '../components/ui';
 import { DevRequestList } from '../components/DevRequestList';
 import { SendConfirmCard } from '../components/SendConfirmCard';
 import type { PendingAction } from '../lib/assistant';
-import { devConnected, draftDevRequest, sendDevRequest } from '../lib/devRequest';
+import { devConnected, draftDevRequest, sendDevDraft } from '../lib/devRequest';
+import { publicNames } from '../lib/devRequestLogic';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { readErrorLog } from '../lib/errorLog';
@@ -63,6 +64,9 @@ export default function Feedback() {
     );
   };
 
+  // 가릴 거래처·사람 이름(휴대폰 자료에서). 소스에는 이름을 적지 않는다.
+  const names = () => publicNames({ followups: state.followups, todoCandidates: state.todoCandidates, memories: state.memories });
+
   const needText = () => {
     if (text.trim()) return false;
     Alert.alert('내용을 적어 주세요', '무엇이 안 되는지 / 어떻게 됐으면 좋겠는지 한두 줄이면 돼요.');
@@ -84,8 +88,8 @@ export default function Feedback() {
     setPreparing(true);
     setSent('');
     try {
-      const draft = await draftDevRequest({ what: text.trim(), model: state.model });
-      if (draft) setPending({ id: `dev-${Date.now().toString(36)}`, kind: 'devRequest', ...draft });
+      const draft = await draftDevRequest({ what: text.trim(), model: state.model, names: names() });
+      if (draft) setPending({ id: `dev-${Date.now().toString(36)}`, kind: 'devRequest', ...draft, redactNames: names() });
     } finally {
       setPreparing(false);
     }
@@ -93,7 +97,8 @@ export default function Feedback() {
 
   const onSend = async (a: PendingAction) => {
     if (a.kind !== 'devRequest') return;
-    const r = await sendDevRequest(a.title.replace(/\s+/g, ' ').trim(), `${a.text}\n\n${a.appendix}`);
+    // 공개 저장소: [고치기]로 고친 글도 보내기 직전에 다시 가린다(키·토큰·금액·거래처 이름).
+    const r = await sendDevDraft(a, a.redactNames ?? names());
     setPending(null);
     setText('');
     setSent(`✅ 보냈어요 (#${r.number}). AI 개발자가 작업하면 아래 '내 요청'에서 진행 상황이 바뀌어요.`);

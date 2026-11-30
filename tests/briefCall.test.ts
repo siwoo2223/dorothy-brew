@@ -7,8 +7,8 @@ import { contactFromRecordingName, nextStepsNone, isRecentCall, parseCallTodos }
 
 const BRIEF = `## 🔑 오늘 먼저 할 일
 - **서류마감 DRY35 14:00** — 오늘 오후 2시까지 서류 제출
-- **윤사장님 회신 대기** — 어제 견적 문의
-1. **미수 90일+ 2곳**: 도네누, 조선치킨
+- **강사장님 회신 대기** — 어제 견적 문의
+1. **미수 90일+ 2곳**: 라온상회, 미소치킨
 
 ## 회사
 - 이번 주 출항 2건
@@ -26,7 +26,7 @@ test('splitBrief', () => {
   assert.equal(items.filter((i) => i.top).length, 3);
   assert.equal(items[3].section, '회사');
   assert.equal(items[4].indent, 1);
-  assert.equal(notifyBody(items), '서류마감 DRY35 14:00 · 윤사장님 회신 대기 · 미수 90일+ 2곳');
+  assert.equal(notifyBody(items), '서류마감 DRY35 14:00 · 강사장님 회신 대기 · 미수 90일+ 2곳');
   const parts = splitBrief(BRIEF);
   assert.equal(parts[0].kind, 'text');
   assert.ok(parts.some((p) => p.kind === 'text' && p.text.includes('not an item')));
@@ -34,7 +34,7 @@ test('splitBrief', () => {
   assert.equal(briefItems(BRIEF)[0].id, items[0].id);
 });
 test('shortLabel', () => {
-  assert.equal(shortLabel({ text: '도네누 미수 확인 — 90일 넘음' }), '도네누 미수 확인');
+  assert.equal(shortLabel({ text: '라온상회 미수 확인 — 90일 넘음' }), '라온상회 미수 확인');
   assert.equal(shortLabel({ text: '오늘 급한 건 없어요.' }), '오늘 급한 건 없어요');
   assert.ok(shortLabel({ text: 'a'.repeat(50) }).length <= 24);
 });
@@ -75,13 +75,13 @@ test('contact', () => {
   assert.equal(contactFromRecordingName('홍길동_231105_143022.m4a'), '홍길동');
   assert.equal(contactFromRecordingName('통화 녹음 010-1234-5678_20231105_143022.m4a'), '010-1234-5678');
   assert.equal(contactFromRecordingName('Call recording John Doe_231105_143022.m4a'), 'John Doe');
-  assert.equal(contactFromRecordingName('통화 녹음 윤 사장님_231105_143022.m4a'), '윤 사장님');
+  assert.equal(contactFromRecordingName('통화 녹음 강 사장님_231105_143022.m4a'), '강 사장님');
   assert.equal(contactFromRecordingName('recording.m4a'), '');
 });
 test('nextStepsNone', () => {
   assert.equal(nextStepsNone('요약\n\n**다음 할 일**\n- 없음'), true);
   assert.equal(nextStepsNone('요약\n3) 다음 할 일: 없음'), true);
-  assert.equal(nextStepsNone('다음 할 일\n- 견적서 보내기 · 윤사장 · 내일'), false);
+  assert.equal(nextStepsNone('다음 할 일\n- 견적서 보내기 · 강사장 · 내일'), false);
   assert.equal(nextStepsNone('다음 할 일\n- (상대) 서류 보내 주기'), true);
   assert.equal(nextStepsNone('옛 형식 요약\n- 할 일: 견적'), false);
 });
@@ -92,7 +92,7 @@ test('recent', () => {
   assert.equal(isRecentCall(undefined, now), false);
 });
 test('parse', () => {
-  const r = parseCallTodos('여기요 [{"title":"견적서 보내기","who":"윤사장","dueAt":"2026-11-30T09:00:00+08:00","shipment":"DRY35"},{"title":"","who":"x"},{"title":"BL 확인","who":"","dueAt":"내일","shipment":null}] 끝');
+  const r = parseCallTodos('여기요 [{"title":"견적서 보내기","who":"강사장","dueAt":"2026-11-30T09:00:00+08:00","shipment":"DRY35"},{"title":"","who":"x"},{"title":"BL 확인","who":"","dueAt":"내일","shipment":null}] 끝');
   assert.equal(r.length, 2);
   assert.equal(r[0].shipment, 'DRY35');
   assert.equal(r[1].dueAt, null);

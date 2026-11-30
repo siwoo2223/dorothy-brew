@@ -6,7 +6,7 @@ import type { ExpoSpeechRecognitionModule as RecognitionModule } from 'expo-spee
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
-import { addQuestionMarks } from './voiceGuard';
+import { chunkSpeech, flushPartial, joinFinals } from './voiceGuard';
 
 const LANG = 'ko-KR';
 
@@ -79,6 +79,9 @@ export function setSpeechRate(rate?: number) {
 let ttsPlayer: AudioPlayer | null = null;
 let ttsSeq = 0; // 빠르게 여러 번 말하면 최신 것만 재생(이전 생성은 버린다)
 let audioModeReady = false;
+const TTS_CAP_MS = 3 * 60_000;
+const TTS_STALL_MS = 3000;
+const TTS_START_MS = 15_000;
 
 async function ensureAudioMode() {
   if (audioModeReady) return;
@@ -112,9 +115,37 @@ export function useSpeaking(): boolean {
   return useSyncExternalStore(subscribeSpeaking, isSpeaking, isSpeaking);
 }
 
+/** 폰 TTS가 한 번에 읽을 수 있는 길이(안드로이드 약 4000자)보다 조금 짧게. */
+function speechLimit(): number {
+  const native = Number(Speech.maxSpeechInputLength);
+  return Math.min(3900, Number.isFinite(native) && native > 200 ? native - 100 : 3900);
+}
+
+/**
+ * 폰 기본 목소리로 읽는다. 너무 긴 글은 한 번에 넘기면 오류만 나고 끝 신호가 안 와서, 문장·줄 끝에서 나눠
+ * 차례로 읽는다. 조각 사이에 새로 말하기 시작했거나 '그만'을 눌렀으면(ttsSeq가 바뀜) 이어 읽지 않는다.
+ * onDone은 마지막 조각이 끝났을 때(또는 오류일 때) 한 번만.
+ */
 function speakPhone(clean: string, onDone?: () => void) {
   Speech.stop();
-  Speech.speak(clean, { language: LANG, rate: speechRate, voice: speechVoice, onDone, onError: () => onDone?.() });
+  const chunks = chunkSpeech(clean, speechLimit());
+  const seq = ttsSeq;
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    onDone?.();
+  };
+  const next = (i: number) => {
+    if (seq !== ttsSeq) return;
+    if (i >= chunks.length) { end(); return; }
+    try {
+      Speech.speak(chunks[i], { language: LANG, rate: speechRate, voice: speechVoice, onDone: () => next(i + 1), onError: end });
+    } catch {
+      end();
+    }
+  };
+  next(0);
 }
 
 export function speak(text: string, onDone?: () => void) {
@@ -140,8 +171,43 @@ export function speak(text: string, onDone?: () => void) {
       const player = createAudioPlayer({ uri });
       ttsPlayer = player;
       let finished = false;
-      const finish = () => { if (finished) return; finished = true; if (seq === ttsSeq) disposeTtsPlayer(); done(); };
-      player.addListener('playbackStatusUpdate', (s) => { if (s.didJustFinish) finish(); });
+      // 끝 신호(didJustFinish)를 못 받는 경우(전화가 와서 소리를 뺏김 등)에도 '말하는 중'이 남지 않게:
+      // 길이를 알면 길이+5초, 아무리 길어도 3분, 재생하다 3초 넘게 멈춰 있으면(버퍼링 아님) 끝난 것으로 본다.
+      let lenTimer: ReturnType<typeof setTimeout> | null = null;
+      let watch: ReturnType<typeof setInterval> | null = null;
+      const cap = setTimeout(() => finish(), TTS_CAP_MS);
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(cap);
+        if (lenTimer) clearTimeout(lenTimer);
+        if (watch) clearInterval(watch);
+        if (seq === ttsSeq) disposeTtsPlayer();
+        done();
+      };
+      const armLength = (durationSec: number) => {
+        if (lenTimer || !(durationSec > 0)) return;
+        lenTimer = setTimeout(() => finish(), Math.min(durationSec * 1000 + 5000, TTS_CAP_MS));
+      };
+      player.addListener('playbackStatusUpdate', (s) => {
+        if (s.didJustFinish) { finish(); return; }
+        armLength(s.duration);
+      });
+      const startedAt = Date.now();
+      let wasPlaying = false;
+      let stalledSince = 0;
+      watch = setInterval(() => {
+        if (seq !== ttsSeq) { finish(); return; }
+        let playing = false;
+        let buffering = false;
+        try { playing = player.playing; buffering = player.isBuffering; armLength(player.duration); } catch { finish(); return; }
+        if (playing) { wasPlaying = true; stalledSince = 0; return; }
+        if (buffering) { stalledSince = 0; return; }
+        // 아직 한 번도 재생 안 됨: 시작을 조금 더 기다린다.
+        if (!wasPlaying) { if (Date.now() - startedAt > TTS_START_MS) finish(); return; }
+        if (!stalledSince) stalledSince = Date.now();
+        else if (Date.now() - stalledSince > TTS_STALL_MS) finish();
+      }, 1000);
       player.play();
     } catch {
       if (seq !== ttsSeq) return;
@@ -416,7 +482,8 @@ export function useVoiceInput(
     if (cur.finished) return;
     // 손을 떼서 끝났는지(아니면 인식기가 혼자 멈춘 것). 혼자 멈춘 꾹 누르기는 바로 보내지 않고 입력칸에 넣는다.
     const endedByUser = !cur.holding;
-    if (cur.partial) { cur.finals.push(cur.partial); cur.partial = ''; }
+    cur.finals = flushPartial(cur.finals, cur.partial);
+    cur.partial = '';
     const info: SessionEnd = { error: cur.error, heardSpeech: cur.heardSpeech, durationMs: cur.startedAt ? Date.now() - cur.startedAt : 0 };
     finishSession(cur);
     if (session.current === cur) setTranscript('');
@@ -424,7 +491,7 @@ export function useVoiceInput(
     if (cur.cancelled) { cur.delivered = true; end(); return; }
     // 꾹 눌러 말하기 / 받아쓰기: 모은 말 전체(확정 안 된 마지막 말 포함)를 한 번만 전달.
     if (cur.pushToTalk || cur.dictate) {
-      const text = cur.finals.map(addQuestionMarks).join(' ').replace(/\s+/g, ' ').trim();
+      const text = joinFinals(cur.finals);
       cur.delivered = true;
       // 폰이 아무 말도 못 들었으면 녹음 파일만으로는 절대 넘기지 않는다: 소리 없는 녹음을 서버로 보내면
       // Gemini가 용어 목록으로 문장을 지어냈고, 그게 사장님 메시지로 전송됐었다.
@@ -510,7 +577,8 @@ export function useVoiceInput(
         if (!isLive(cur) || !cur.armed) return; // 남의 세션(녹음 받아쓰기·등록) 또는 앞 세션이 남긴 'end'
         cur.armed = false;
         // 아직 확정 안 된 마지막 말도 버리지 않는다(다시 시작하면 새 인식기가 처음부터 듣기 때문).
-        if (cur.partial) { cur.finals.push(cur.partial); cur.partial = ''; }
+        cur.finals = flushPartial(cur.finals, cur.partial);
+        cur.partial = '';
         // 꾹 눌러 말하기·받아쓰기: 손가락이 아직 눌려 있는데 인식기가 (잠깐의 침묵으로) 멈춘 것뿐이면,
         // 전송하지 말고 계속 듣는다. 이미 모은 말(finals)은 그대로 둔다.
         if ((cur.pushToTalk || cur.dictate) && cur.holding && !cur.error && !cur.cancelled && cur.opts && cur.restarts < MAX_RESTARTS) {

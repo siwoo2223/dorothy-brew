@@ -1,10 +1,12 @@
 // 답 속 출처 링크 [11월 20일 대화](turn:ID)를 눌렀을 때: 대화 화면이 그 말로 스크롤한다(불러온 대화에 있으면).
 // 휴대폰 보관함으로 옮겨진 옛 대화면 그 대목을 창으로 보여 준다. 대화 화면은 늘 떠 있어(lazy:false)
 // 자기 처리기를 여기 등록해 두고, 다른 화면(기억 화면의 출처 줄 등)은 openTurn으로 부른다.
+import { router, type Href } from 'expo-router';
 import { Alert } from 'react-native';
 
 import { readChatArchive } from './chatArchive';
 import { turnIdFromUrl, whenLabel } from './recall';
+import { parseAppLink, screenHref } from './screenLinks';
 import type { ChatTurn } from './types';
 
 type Handler = (id: string) => void;
@@ -18,8 +20,14 @@ export function setCiteHandler(fn: Handler): () => void {
   };
 }
 
-/** 링크가 출처 링크(turn:)면 처리하고 true. 아니면 false(보통 링크로 열면 됨). */
+/** 링크가 출처 링크(turn:)나 앱 화면 링크(dorothy:/미수금 등)면 처리하고 true. 아니면 false(보통 링크로 열면 됨). */
 export function openCiteUrl(url: string): boolean {
+  const app = parseAppLink(url);
+  const href = app && screenHref(app);
+  if (href) {
+    router.navigate(href as Href);
+    return true;
+  }
   const id = turnIdFromUrl(url);
   if (!id) return false;
   if (handler) handler(id);

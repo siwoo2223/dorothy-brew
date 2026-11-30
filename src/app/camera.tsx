@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -128,6 +128,18 @@ export default function CameraScreen() {
     askRef.current = ask;
     voiceRef.current = voice;
   });
+
+  // 대화에서 말로 "카메라 켜줘"라고 해서 열렸으면(?voice=1) 연속 대화로 바로 듣는다(한 번만).
+  const { voice: byVoice } = useLocalSearchParams<{ voice?: string }>();
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (byVoice !== '1' || autoStarted.current || !canListen || !perm?.granted) return;
+    autoStarted.current = true;
+    setContinuous(true);
+    continuousRef.current = true;
+    voice.start({ quiet: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [byVoice, canListen, perm?.granted]);
 
   const toggleContinuous = () => {
     tap();

@@ -114,8 +114,8 @@ export type TodoCandidate = {
   /** The room it came from ('통화: 홍길동' for one found in a call summary). */
   room: string;
   createdAt: string;
-  /** 'call' = 통화 요약, 'meeting' = 회의 녹음에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
-  source?: 'call' | 'meeting';
+  /** 'call' = 통화 요약, 'meeting' = 회의 녹음, 'mail' = 안 읽은 메일에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
+  source?: 'call' | 'meeting' | 'mail';
   /** 관련 화물·항차·B/L 번호(들렸을 때). */
   shipment?: string;
   /** 통화 요약에서 왔으면 그 요약의 id. */
@@ -237,4 +237,8 @@ export type PricingProfile = {
   vatKoreaPct: number;  // 한국 부가세율(%) 기본 10
   vatPhPct: number;     // 필리핀 부가세율(%) 기본 12
   note: string;         // 메모(유의사항 등)
+  fclKrw: number;       // FCL 컨테이너 1대 운임(원). 0 = 미설정
+  fclVatIncluded: boolean; // FCL 운임에 부가세가 이미 들어 있는지
+  /** 거래처별 단가(이름으로 찾음). 0인 칸은 표준 단가를 쓴다. */
+  customerRates: { customer: string; cbm: number; kg: number; fcl: number }[];
 };
