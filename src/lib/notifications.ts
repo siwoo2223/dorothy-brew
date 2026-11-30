@@ -38,6 +38,13 @@ export const TASK_CATEGORY = 'dorothyTask';
 export const TASK_ACTION_DONE = 'taskDone';
 export const TASK_ACTION_SNOOZE = 'taskSnooze';
 
+/**
+ * Category for alerts that Dorothy also posted into the chat with reply drafts. Its one button '답장 쓰기' only opens
+ * that chat turn (data.turnId / data.url = /chat?turn=<id>, handled in NotificationRouter); it never sends anything.
+ */
+export const ALERT_CATEGORY = 'dorothyAlert';
+export const ALERT_ACTION_REPLY = 'alertReply';
+
 let channelsReady = false;
 
 async function ensureChannels(): Promise<void> {
@@ -51,6 +58,9 @@ async function ensureChannels(): Promise<void> {
   await Notifications.setNotificationCategoryAsync(TASK_CATEGORY, [
     { identifier: TASK_ACTION_DONE, buttonTitle: '완료', options: { opensAppToForeground: true } },
     { identifier: TASK_ACTION_SNOOZE, buttonTitle: '1시간 뒤', options: { opensAppToForeground: true } },
+  ]).catch(() => null);
+  await Notifications.setNotificationCategoryAsync(ALERT_CATEGORY, [
+    { identifier: ALERT_ACTION_REPLY, buttonTitle: '답장 쓰기', options: { opensAppToForeground: true } },
   ]).catch(() => null);
   channelsReady = true;
 }
@@ -93,15 +103,17 @@ export async function scheduleReminder(
  */
 export async function notifyNow(
   kind: ChannelKind,
-  content: { title: string; body: string; url?: string; ai?: boolean },
+  content: { title: string; body: string; url?: string; ai?: boolean; categoryIdentifier?: string; data?: Record<string, string> },
 ): Promise<string | undefined> {
   if (Platform.OS === 'web') return undefined;
   if (!(await ensureNotificationPermission())) return undefined;
+  const data = { ...(content.data ?? {}), ...(content.url ? { url: content.url } : {}) };
   return Notifications.scheduleNotificationAsync({
     content: {
       title: content.title,
       body: content.ai ? AI_LABEL + content.body : content.body,
-      ...(content.url ? { data: { url: content.url } } : {}),
+      ...(Object.keys(data).length ? { data } : {}),
+      ...(content.categoryIdentifier ? { categoryIdentifier: content.categoryIdentifier } : {}),
     },
     trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 1, channelId: CHANNELS[kind] },
   });

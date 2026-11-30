@@ -13,7 +13,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 
 import { logError } from './errorLog';
-import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingStyle } from './incoming';
+import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingChat, pushIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
 import type { ChannelKind } from './notifications';
 import type { AppState } from './store';
@@ -62,7 +62,9 @@ async function notifyNow(kind: ChannelKind, title: string, body: string, url: st
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const notifications: typeof import('./notifications') = require('./notifications');
-    await notifications.notifyNow(kind, { title, body, url, ai });
+    // '/chat?turn=<id>' 알림이면 그 글 id도 data에 담는다(NotificationRouter가 그 글로 간다).
+    const turnId = /^\/chat\?(?:.*&)?turn=([^&]+)/.exec(url)?.[1];
+    await notifications.notifyNow(kind, { title, body, url, ai, ...(turnId ? { data: { turnId: decodeURIComponent(turnId) } } : {}) });
   } catch (e) {
     logError('bg.notify', e);
   }
@@ -87,6 +89,7 @@ export async function runBackgroundJobs(): Promise<void> {
   await costMeter.loadMeter().catch(() => {});
   try {
     await step('brief', backgroundMorningBrief);
+    await step('bankMail', backgroundBankMailCheck);
     await step('proactive', runProactiveCheck);
     await step('update', backgroundUpdateCheck);
     await step('backup', backgroundDriveBackup);
@@ -105,6 +108,32 @@ async function backgroundMorningBrief(): Promise<void> {
   const brief: typeof import('./morningBrief') = require('./morningBrief');
   await brief.prebuildIfDue();
   await brief.keepBriefingArmed();
+}
+
+const BANK_SEEN_KEY = 'dorothy.bankAlertSeen';
+
+/**
+ * 입금 계좌 변경 메일 경고: 구글이 연결돼 있으면 '먼저 알려주기'가 꺼져 있어도, Claude 열쇠가 없어도 돈다(모델 안 씀 —
+ * 문구 검사만, 폰 알림 규칙 DorothyAlerts.kt와 같은 말). 안 읽은 메일 제목·미리보기 20통까지. 경고만 하고
+ * 그 메일에 답하거나 돈을 보내지 않는다. 밤에는 울리지 않고 다음 실행(아침)으로 미룬다(본 것으로 안 적음).
+ */
+async function backgroundBankMailCheck(): Promise<void> {
+  if (isQuiet()) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const google: typeof import('./google') = require('./google');
+  if (!(await google.connectedEmails().catch(() => [] as string[])).length) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const bank: typeof import('./bankAlert') = require('./bankAlert');
+  const mails = await google.searchMail('is:unread newer_than:2d -in:spam -in:trash', 20);
+  const seen = await readJson<string[]>(BANK_SEEN_KEY, []);
+  const seenList = Array.isArray(seen) ? seen : [];
+  const hits = bank.findBankChangeMails(mails, seenList);
+  if (!hits.length) return;
+  await AsyncStorage.setItem(BANK_SEEN_KEY, JSON.stringify([...seenList, ...hits.map((m) => m.id)].slice(-300)));
+  const turnId = `pb-${Date.now().toString(36)}`;
+  await pushIncomingChat({ id: turnId, role: 'assistant', text: bank.bankAlertText(hits), createdAt: new Date().toISOString() });
+  const who = bank.senderName(hits[0].from) || '메일';
+  await notifyNow('urgent', '⚠️ 입금 계좌 변경 요청', `${who}${hits.length > 1 ? ` 외 ${hits.length - 1}통` : ''} — 저장된 번호로 전화해 확인하세요`, `/chat?turn=${turnId}`);
 }
 
 /** 하루 한 번, 새 버전이 있으면 알림으로 알려 준다(같은 빌드는 한 번만). */
@@ -282,6 +311,56 @@ async function runProactiveCheck(): Promise<void> {
 
   if (!proactiveOn) return;
 
+  // ── 배 일정 변경: 회사 서버의 일정 변경 표(선사 추적으로 바뀐 날짜)를 30분에 한 번 읽어, 새 것만 대화 글 하나와
+  // 알림 하나로. 모델은 안 쓴다. 고객 안내는 보내지 않는다(KF 카톡 안내 화면에서 사람이). ──
+  await step('schedChange', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const company: typeof import('./company') = require('./company');
+    if (!(await company.loadCompanyConfig())) return;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sched: typeof import('./scheduleChanges') = require('./scheduleChanges');
+    const found = await sched.checkScheduleChanges(company);
+    if (!found) return;
+    const turnId = `ps-${Date.now().toString(36)}`;
+    await pushIncomingChat({ id: turnId, role: 'assistant', text: found.text, createdAt: new Date().toISOString() });
+    if (!isQuiet(hourNow)) {
+      const more = found.lines.length > 1 ? ` 외 ${found.lines.length - 1}건` : '';
+      await notifyNow('urgent', '🚢 배 일정이 바뀌었어요', found.lines[0].split(' · ').slice(0, 2).join(' · ') + more, `/chat?turn=${turnId}`);
+    }
+  });
+
+  // ── 메일 속 할 일: 새 안 읽은 메일에서 사장님이 할 일을 후보로(등록 전). 마감 말이 있는 메일만 본문을 읽는다(3통까지).
+  // 같은 메일은 한 번만 본다(dorothy.mailTodoSeen). 메일은 외부 글 — 도로시는 돈을 내지 않는다. ──
+  if (freshMail.length) {
+    await step('mailTodos', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mt: typeof import('./mailTodos') = require('./mailTodos');
+      const seenMail = await readJson<string[]>(mt.MAIL_TODO_SEEN_KEY, []);
+      const mails = mt.unseenMails(freshMail, Array.isArray(seenMail) ? seenMail : []);
+      if (!mails.length) return;
+      const bodies: Record<string, string> = {};
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const google: typeof import('./google') = require('./google');
+      for (const id of mt.bodyIds(mails)) {
+        bodies[id] = await google.readMail(id).then((m) => m.body).catch(() => '');
+      }
+      const nowManila = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }) + ' (Asia/Manila, UTC+8)';
+      const todos = await assistant.detectTodos(state, mt.mailBlob(mails, bodies), nowManila);
+      // 할 일이 없어도 이 메일들은 봤다고 적는다(다음 실행에서 다시 모델에 보내지 않게). 모델 호출이 실패하면(throw) 안 적는다.
+      await AsyncStorage.setItem(mt.MAIL_TODO_SEEN_KEY, JSON.stringify(mt.addMailSeen(Array.isArray(seenMail) ? seenMail : [], mails)));
+      if (!todos.length) return;
+      const [cur, pending] = await Promise.all([
+        readJson<{ title: string; who: string }[]>('dorothy.todoCandidates', []),
+        peekIncoming<{ id: string; title: string; who: string }>('todoCandidates').then((b) => b.items).catch(() => []),
+      ]);
+      const keys = [...(Array.isArray(cur) ? cur : []), ...pending].map((c) => `${c.who}|${c.title}`);
+      const add = mt.toMailCandidates(todos, mails, keys, newId);
+      if (!add.length) return;
+      await pushIncoming('todoCandidates', add);
+      if (!isQuiet(hourNow)) await notifyNow('todo', '📥 메일에서 할 일을 찾았어요', add.map((x) => x.title).slice(0, 3).join(' · ') + ' — 등록할지 확인하세요', '/tasks');
+    });
+  }
+
   // ── 작년 오늘: 하루 한 번(아침), 작년 이맘때(같은 월·일 ±4일, 올해 제외) 일지가 있으면 떠올려 준다. ──
   if (daytime) {
     await step('onThisDay', async () => {
@@ -396,7 +475,18 @@ async function runProactiveCheck(): Promise<void> {
     }
   })();
   if (folded) return;
-  for (const alert of alerts.slice(0, 4)) await notifyNow('urgent', '도로시가 챙겨봤어요', alert, '/chat', true);
+  if (!alerts.length) return;
+  // 챙김만 있을 때도 대화에 글 하나로 남기고(알림을 지워도 다시 볼 수 있게), 알림은 하나로 묶어 그 글로 연다.
+  const shown = alerts.slice(0, 6);
+  const turnId = `pa-${Date.now().toString(36)}`;
+  await pushIncomingChat({
+    id: turnId,
+    role: 'assistant',
+    text: '🔎 도로시가 확인했어요\n' + shown.map((a) => `• ${a}`).join('\n') + '\n\n(AI가 새 메시지·메일·부재중을 보고 고른 요약이에요. 원문은 각 앱에서 확인해 주세요.)',
+    createdAt: new Date().toISOString(),
+  });
+  const body = shown.length > 1 ? `${shown[0]} 외 ${shown.length - 1}건` : shown[0];
+  await notifyNow('urgent', '도로시가 챙겨봤어요', body, `/chat?turn=${turnId}`, true);
 }
 
 /** 안 읽은 중요 메일(구글이 연결돼 있을 때). 실패하면 빈 목록 — 챙김 알림은 메일 없이도 돈다. */
