@@ -2,12 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ChatKeyboardFrame } from '../components/ChatKeyboardFrame';
 import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuAction, type MenuAnchor } from '../components/MessageMenu';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { checkImage } from '../lib/imageCheck';
@@ -1180,9 +1180,9 @@ export default function Chat() {
   };
 
   return (
-    // automaticOffset measures where the screen sits (below the header), so no hand-tuned offset is needed.
+    // 키보드가 올라오면 입력창이 키보드 바로 위에 붙게 아래를 비운다(ChatKeyboardFrame).
     // 도로시가 말하는 중에 화면 아무 데나 짧게 누르면 말을 멈춘다(스크롤은 제외).
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" automaticOffset onTouchStart={onRootTouchStart} onTouchEnd={onRootTouchEnd}>
+    <ChatKeyboardFrame onTouchStart={onRootTouchStart} onTouchEnd={onRootTouchEnd}>
       <ScrollView
         ref={list}
         // 목록이 화면을 꽉 채워야(flex:1) 입력창이 바닥에 붙는다.
@@ -1561,7 +1561,7 @@ export default function Chat() {
           { icon: '🎙️', label: '회의 녹음', hint: '녹음하면 받아쓰고 결정 사항·할 일을 정리해요', onPress: () => router.push('/meeting') },
         ]}
       />
-    </KeyboardAvoidingView>
+    </ChatKeyboardFrame>
   );
 }
 
