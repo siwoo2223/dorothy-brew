@@ -46,6 +46,11 @@ export function jumpToTurn(id: string, ctx: Pick<Store, 'getState'>): void {
 
 // 아침 인사는 한 번에 하나씩(앱 열기와 알림 누르기가 겹쳐도 두 번 올리지 않게).
 let morningChain: Promise<void> = Promise.resolve();
+/**
+ * 이 앱 실행 동안 아침 인사를 올린 마닐라 날짜. 저장소(MORNING_KEY)에 적기가 실패해도(저장 공간 부족 등)
+ * 5분마다·앱을 열 때마다 같은 인사가 또 올라오지 않게, 올리기 전에 먼저 적는다.
+ */
+let postedDay = '';
 function runMorning(ctx: Ctx, explicit: boolean): void {
   morningChain = morningChain.then(() => morning(ctx, explicit)).catch((e) => logError('a.morning', e));
 }
@@ -56,13 +61,14 @@ async function morning(ctx: Ctx, explicit: boolean): Promise<void> {
   const rec = await readJson<{ day?: string; turnId?: string }>(MORNING_KEY);
   if (rec === 'error' && !explicit) return; // 적어 둔 걸 못 읽으면 저절로는 올리지 않는다(두 번 올리기 방지)
   const today = rec && rec !== 'error' && rec.day === day ? rec : null;
-  const posted = today?.turnId ? st.chat.find((t) => t.id === today.turnId) : undefined;
+  // 적어 둔 게 없어도(저장 실패) 대화에 오늘 아침 인사가 이미 있으면 그것으로 본다.
+  const posted = (today?.turnId ? st.chat.find((t) => t.id === today.turnId) : undefined) ?? [...st.chat].reverse().find((t) => t.morning?.day === day);
   if (posted) {
     if (explicit) jumpToTurn(posted.id, ctx);
     return;
   }
   // 오늘 이미 올렸다가 대화를 지웠으면 저절로 다시 올리지 않는다(알림을 누르면 다시 올림).
-  if (!explicit && (today || !morningDue(st.briefingHour))) return;
+  if (!explicit && (today || postedDay === day || !morningDue(st.briefingHour))) return;
 
   let cache = await todaysBrief().catch(() => null);
   if (!cache) {
@@ -85,6 +91,7 @@ async function morning(ctx: Ctx, explicit: boolean): Promise<void> {
     }
   }
   const items = pickMorningItems(cache.items);
+  postedDay = day;
   ctx.actions.appendChat({ role: 'assistant', text: morningGreeting(items.length), morning: { day, items } });
   const chat = ctx.getState().chat;
   const turn = chat[chat.length - 1];

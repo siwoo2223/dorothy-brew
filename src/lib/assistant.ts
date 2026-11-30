@@ -2755,7 +2755,8 @@ export async function detectTodos(state: AppState, blob: string, nowIso: string)
         title: String(o.title ?? '').trim(),
         who: String(o.who ?? '').trim(),
         room: String(o.room ?? '').trim(),
-        dueAt: typeof o.dueAt === 'string' && o.dueAt.trim() ? o.dueAt : null,
+        // 읽을 수 없는 날짜('내일쯤' 같은 글)는 버린다: 승인할 때 'Invalid Date' 알림·할 일이 되지 않게. ISO로 맞춘다.
+        dueAt: typeof o.dueAt === 'string' && Number.isFinite(Date.parse(o.dueAt)) ? new Date(Date.parse(o.dueAt)).toISOString() : null,
       }))
       .filter((x: DetectedTodo) => !!x.title)
       .slice(0, 3);

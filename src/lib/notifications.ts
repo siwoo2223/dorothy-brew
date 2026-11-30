@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
@@ -62,8 +63,13 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   return requested.granted;
 }
 
+/** A reminder time that can actually be scheduled: a real Date with a finite time (not 'Invalid Date'). */
+export function validReminderDate(at: unknown): at is Date {
+  return at instanceof Date && Number.isFinite(at.getTime());
+}
+
 /**
- * Schedules a one-off reminder. Returns undefined when the time is in the past or permission is denied.
+ * Schedules a one-off reminder. Returns undefined when the time is invalid or in the past, or permission is denied.
  * With `taskId` the notification carries 완료 / 1시간 뒤 buttons and opens the task list when tapped.
  */
 export async function scheduleReminder(
@@ -72,7 +78,7 @@ export async function scheduleReminder(
   at: Date,
   opts: { taskId?: string; channel?: ChannelKind } = {},
 ): Promise<string | undefined> {
-  if (Platform.OS === 'web' || at.getTime() <= Date.now()) return undefined;
+  if (Platform.OS === 'web' || !validReminderDate(at) || at.getTime() <= Date.now()) return undefined;
   if (!(await ensureNotificationPermission())) return undefined;
   const task = opts.taskId ? { data: { taskId: opts.taskId, url: '/tasks' }, categoryIdentifier: TASK_CATEGORY } : {};
   return Notifications.scheduleNotificationAsync({
@@ -137,6 +143,17 @@ const BRIEF_DAYS = 14;
 const BRIEF_TITLE = '좋은 아침이에요 ☀️';
 const BRIEF_BODY = '눌러서 밤사이 온 것과 오늘 일정·회사 현황 정리를 보세요.';
 
+/** 새로 예약하지 않는 여유(곧 울릴 것은 다시 예약하지 않는다). */
+const BRIEF_RESCHEDULE_MARGIN_MS = 30_000;
+
+/**
+ * 이미 예약된 브리핑 알림 중 그대로 둘 것: 지금 시각 설정의 날짜별 알림 가운데 아직 안 울린 것(시각이 미래).
+ * 곧(30초 안) 울릴 오늘 알림은 다시 예약하지는 않지만 지우지도 않는다 — 지우면 오늘 알림이 안 울린다.
+ */
+export function briefKeepSet(now: number, times: readonly { id: string; at: number }[]): Set<string> {
+  return new Set(times.filter((t) => Number.isFinite(t.at) && t.at > now).map((t) => t.id));
+}
+
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const briefId = (d: Date) => `${BRIEF_PREFIX}${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
 
@@ -155,13 +172,16 @@ export async function armDailyBriefing(hour: number, opts: { todayBody?: string 
   const have = new Map(all.filter((r) => r.identifier.startsWith(BRIEF_PREFIX)).map((r) => [r.identifier, r] as const));
   const now = Date.now();
   const want = new Map<string, Date>();
+  const slots: { id: string; at: number }[] = [];
   for (let i = 0; i < BRIEF_DAYS; i++) {
     const d = new Date();
     d.setDate(d.getDate() + i);
     d.setHours(h, minute, 0, 0);
-    if (d.getTime() > now + 30_000) want.set(briefId(d), d);
+    slots.push({ id: briefId(d), at: d.getTime() });
+    if (d.getTime() > now + BRIEF_RESCHEDULE_MARGIN_MS) want.set(briefId(d), d);
   }
-  for (const id of have.keys()) if (!want.has(id)) await Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
+  const keep = briefKeepSet(now, slots);
+  for (const id of have.keys()) if (!want.has(id) && !keep.has(id)) await Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
   const today = new Date();
   today.setHours(h, minute, 0, 0);
   const todayId = briefId(today);
@@ -235,6 +255,46 @@ export async function scheduleWeeklyReport(weekday: number, hour = 9): Promise<b
 export async function cancelWeeklyReport(): Promise<void> {
   if (Platform.OS === 'web') return;
   await Notifications.cancelScheduledNotificationAsync(WEEKLY_ID).catch(() => {});
+}
+
+// ── 주간 미수금 알림(기본 꺼짐) ──
+const RECEIVABLES_ID = 'receivables-weekly';
+/** 미수금 알림 요일(expo weekday 1=일 … 7=토). 저장소 목록(store.tsx KEYS)과 따로 둔 작은 칸. 백업에 포함된다. */
+export const RECEIVABLES_WEEKDAY_KEY = 'dorothy.receivablesWeekly';
+const RECEIVABLES_BODY = '이번 주 미수금을 확인할 때예요. 눌러서 오래된 순으로 보세요.';
+
+/** 저장해 둔 미수금 알림 요일(없거나 못 읽으면 null = 꺼짐). */
+export async function receivablesWeekday(): Promise<number | null> {
+  try {
+    const raw = await AsyncStorage.getItem(RECEIVABLES_WEEKDAY_KEY);
+    const n = raw == null ? NaN : Number(JSON.parse(raw));
+    return Number.isInteger(n) && n >= 1 && n <= 7 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 매주 그 요일(expo weekday 1=일 … 7=토) 아침 hour시에 미수금 확인 알림. 누르면 미수금 화면이 오래된 순으로 열린다.
+ * 알림 글은 숫자 없이 고정이다(예약할 때의 숫자는 울릴 때 이미 옛 숫자라서) — 최신 숫자는 화면에서 본다.
+ */
+export async function scheduleReceivablesWeekly(weekday: number, hour = 9): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  if (!(await ensureNotificationPermission())) return false;
+  await Notifications.cancelScheduledNotificationAsync(RECEIVABLES_ID).catch(() => {});
+  await Notifications.scheduleNotificationAsync({
+    identifier: RECEIVABLES_ID,
+    content: { title: '💰 주간 미수금 확인', body: RECEIVABLES_BODY, data: { url: '/receivables?sort=oldest' } },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday, hour, minute: 0, channelId: CHANNELS.daily },
+  });
+  await AsyncStorage.setItem(RECEIVABLES_WEEKDAY_KEY, JSON.stringify(weekday)).catch(() => {});
+  return true;
+}
+
+export async function cancelReceivablesWeekly(): Promise<void> {
+  await AsyncStorage.removeItem(RECEIVABLES_WEEKDAY_KEY).catch(() => {});
+  if (Platform.OS === 'web') return;
+  await Notifications.cancelScheduledNotificationAsync(RECEIVABLES_ID).catch(() => {});
 }
 
 const STANDBY_SHORTCUT_ID = 'standby-shortcut';

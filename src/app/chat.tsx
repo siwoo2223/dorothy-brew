@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatKeyboardFrame } from '../components/ChatKeyboardFrame';
 import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuAction, type MenuAnchor } from '../components/MessageMenu';
+import { markExternalLaunch } from '../lib/appReturn';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { checkImage } from '../lib/imageCheck';
 import { plainText, widestTable } from '../lib/markdown';
@@ -29,6 +30,7 @@ const smooth = () => LayoutAnimation.configureNext(LayoutAnimation.Presets.easeI
 /** 📤 공유: 공유창(카카오톡 · 문자 …)을 연다. 글은 마크다운 기호(**, |---|)를 뺀 깔끔한 글로. */
 const shareOut = (raw: string) => {
   const text = plainText(raw);
+  markExternalLaunch();
   if (text) Share.share({ message: text }).catch(() => {});
 };
 /** 📋 클립보드에 바로 복사(공유창 없이). 클립보드 모듈이 없는 옛 빌드면 false → 공유창으로 대신한다. */
@@ -883,6 +885,7 @@ export default function Chat() {
         return;
       }
       // Gallery allows picking several pages of a schedule at once; the camera takes one shot.
+      markExternalLaunch();
       const res = camera
         ? await ImagePicker.launchCameraAsync({ base64: true, quality: 0.5 })
         : await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.5, mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: 8 });
@@ -915,6 +918,7 @@ export default function Chat() {
       return;
     }
     try {
+      markExternalLaunch();
       const res = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
       if (res.canceled || !res.assets?.length) return;
       const read: Attached[] = [];
@@ -1238,6 +1242,7 @@ export default function Chat() {
       try {
         const uri = await captureRef(shotRef, { format: 'png', quality: 1 });
         if (await Sharing.isAvailableAsync()) {
+          markExternalLaunch();
           await Sharing.shareAsync(uri, { mimeType: 'image/png', UTI: 'public.png', dialogTitle: '이미지로 저장' });
         }
       } catch (e) {
@@ -1261,7 +1266,7 @@ export default function Chat() {
     tap();
     if (!text) return;
     if (await copyToClipboard(text)) showToast('복사했어요');
-    else Share.share({ message: text }).catch(() => {});
+    else { markExternalLaunch(); Share.share({ message: text }).catch(() => {}); }
   };
 
   /**
@@ -1612,7 +1617,7 @@ export default function Chat() {
                 onPress={async () => {
                   tap();
                   if (selectText && (await copyToClipboard(selectText))) setSelectText(null);
-                  else if (selectText) Share.share({ message: selectText }).catch(() => {});
+                  else if (selectText) { markExternalLaunch(); Share.share({ message: selectText }).catch(() => {}); }
                 }}
                 hitSlop={8}
                 style={[styles.sheetBtn, { borderColor: t.accent }]}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { acceptRefinement, addQuestionMarks, correctionPairs } from '../src/lib/voiceGuard';
+import { acceptRefinement, addQuestionMarks, chunkSpeech, correctionPairs, flushPartial, joinFinals } from '../src/lib/voiceGuard';
 
 const INVENTED =
   '손팀장, 이번 주 마닐라행 부킹은 완료됐지? 출항일자 확인해서 윤사장님한테 바로 공유해 줘. 그리고 어제 도착한 냉동 컨테이너는 오늘 오전까지 입고 완료하고 통관사에 면장 서류 잘 전달해 줘.';
@@ -52,4 +52,44 @@ test('addQuestionMarks: only clear questions get a "?"', () => {
     ['', ''],
   ];
   for (const [i, o] of CASES) assert.equal(addQuestionMarks(i), o, i);
+});
+
+test('flushPartial / joinFinals: the unconfirmed last words are never dropped', () => {
+  // Session ends with only a partial (some Samsung recognizers never send a final).
+  assert.deepEqual(flushPartial([], '내일 출항 언제야'), ['내일 출항 언제야']);
+  assert.equal(joinFinals(flushPartial([], '내일 출항 언제야')), '내일 출항 언제야?');
+  // A final plus a trailing partial.
+  assert.equal(joinFinals(flushPartial(['손팀장한테 면장 보내'], '  그리고 견적 얼마야 ')), '손팀장한테 면장 보내 그리고 견적 얼마야?');
+  // Empty / whitespace partial adds nothing; the input list is not changed.
+  const finals = ['출항 확인해 줘'];
+  assert.deepEqual(flushPartial(finals, ''), ['출항 확인해 줘']);
+  assert.deepEqual(flushPartial(finals, '   '), ['출항 확인해 줘']);
+  assert.deepEqual(finals, ['출항 확인해 줘']);
+  // Hold-restart: finals collected before the recognizer restarted stay, new ones append.
+  let kept = flushPartial(['첫 문장'], '둘째');
+  kept = flushPartial(kept, '셋째 문장');
+  assert.equal(joinFinals(kept), '첫 문장 둘째 셋째 문장');
+  assert.equal(joinFinals([]), '');
+});
+
+test('chunkSpeech: long text is split on sentence or line boundaries under the limit', () => {
+  const sentence = '오늘 들어온 화물은 모두 정리됐고 내일 출항 일정도 확인했어요. ';
+  const text = sentence.repeat(Math.ceil(4500 / sentence.length));
+  assert.ok(text.length >= 4500);
+  const chunks = chunkSpeech(text, 3900);
+  assert.ok(chunks.length >= 2);
+  for (const c of chunks) {
+    assert.ok(c.length <= 3900, `chunk ${c.length}`);
+    assert.ok(c.endsWith('.'), 'ends on a sentence boundary');
+  }
+  assert.equal(chunks.join(' ').replace(/\s+/g, ' '), text.trim().replace(/\s+/g, ' '));
+  // Newline boundary.
+  const lines = Array.from({ length: 30 }, (_, i) => `${i + 1}번 항목 확인`).join('\n');
+  for (const c of chunkSpeech(lines, 50)) assert.ok(c.length <= 50 && !c.startsWith('\n'));
+  // No boundary at all → hard cut, nothing lost.
+  const solid = '가'.repeat(120);
+  assert.equal(chunkSpeech(solid, 50).join(''), solid);
+  // Short text is one chunk; empty is none.
+  assert.deepEqual(chunkSpeech('안녕하세요.'), ['안녕하세요.']);
+  assert.deepEqual(chunkSpeech('   '), []);
 });

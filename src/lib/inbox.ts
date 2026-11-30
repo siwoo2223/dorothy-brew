@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { PermissionsAndroid, Platform } from 'react-native';
 
+import { markExternalLaunch } from './appReturn';
 import * as contacts from './contacts';
 
 /**
@@ -101,6 +102,7 @@ export function onShareReceived(cb: () => void): () => void {
 export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
   if (!native?.shareToKakao) return null;
   try {
+    markExternalLaunch();
     return native.shareToKakao(text);
   } catch {
     return null;

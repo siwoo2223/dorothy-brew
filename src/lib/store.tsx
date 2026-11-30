@@ -5,6 +5,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { Alert, AppState as RNAppState, Platform } from 'react-native';
 
 import { cancelReminder, scheduleReminder, scheduleRepeatingReminder } from './notifications';
+import { mergeMemoryQueue } from './backup';
 import { setCompanyConfig } from './company';
 import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
@@ -1106,7 +1107,9 @@ function useStoreValue() {
         const title = patch?.title?.trim();
         const c = title ? { ...found, title } : found;
         const from = [c.room, c.shipment].filter(Boolean).join(' · ');
-        if (c.dueAt) await a.addTask({ title: c.title, dueAt: c.dueAt, notes: from || undefined });
+        // 날짜를 못 읽으면(옛 후보·잘못된 값) 할 일 대신 회신 대기로 둔다.
+        const due = c.dueAt ? Date.parse(c.dueAt) : NaN;
+        if (Number.isFinite(due)) await a.addTask({ title: c.title, dueAt: new Date(due).toISOString(), notes: from || undefined });
         else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
@@ -1203,7 +1206,9 @@ function useStoreValue() {
         chatSummary?: string;
         chatSummaryUpto?: number;
         todoCandidates?: TodoCandidate[];
-      }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number }> {
+        /** '확인할 기억'(아직 승인 안 한 것). */
+        memoryQueue?: Memory[];
+      }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number; memoryQueue: number }> {
         const mergeById = <T extends { id: string }>(cur: T[], incoming?: T[]) => {
           const have = new Set(cur.map((x) => x.id));
           const add = (Array.isArray(incoming) ? incoming : []).filter((x) => x && typeof x.id === 'string' && x.id && !have.has(x.id));
@@ -1211,6 +1216,9 @@ function useStoreValue() {
         };
         if (b.profile && (b.profile.name?.trim() || b.profile.about?.trim())) update('profile', { name: b.profile.name ?? '', about: b.profile.about ?? '' });
         const m = mergeById(ref.current.memories, b.memories); update('memories', m.merged);
+        // 확인할 기억: 이미 기억이 됐거나 줄에 있는 id는 빼고, 줄 길이 한도(QUEUE_MAX)를 지킨다.
+        const q = mergeMemoryQueue(ref.current.memoryQueue ?? [], b.memoryQueue, m.merged, QUEUE_MAX);
+        if (q.added) update('memoryQueue', q.merged);
         const f = mergeById(ref.current.followups, b.followups); update('followups', f.merged);
         const ex = mergeById(ref.current.expenses, b.expenses); update('expenses', ex.merged);
 
@@ -1220,7 +1228,7 @@ function useStoreValue() {
         for (const task of t.fresh) {
           const next: Task = { ...task, notificationId: undefined };
           if (!task.done && task.dueAt && new Date(task.dueAt).getTime() > Date.now()) {
-            next.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt)).catch(() => undefined);
+            next.notificationId = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(task.dueAt), { taskId: task.id }).catch(() => undefined);
           }
           tasksIn.push(next);
         }
@@ -1305,7 +1313,7 @@ function useStoreValue() {
         if (typeof st.autoUpgrade === 'boolean') update('autoUpgrade', st.autoUpgrade);
         if (typeof st.voiceHiAccuracy === 'boolean') update('voiceHiAccuracy', st.voiceHiAccuracy);
         if (typeof st.voiceAutoSend === 'boolean') update('voiceAutoSend', st.voiceAutoSend);
-        return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded };
+        return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded, memoryQueue: q.added };
       },
 
       appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>) {

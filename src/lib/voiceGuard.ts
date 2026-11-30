@@ -212,3 +212,45 @@ export function correctionPairs(phone: string, sent: string): Correction[] {
   }
   return out.slice(0, 3);
 }
+
+// ── 받아쓰기 조각 합치기 ───────────────────────────────────────────────────────
+// 인식기는 말을 '확정된 문장(finals)'과 '아직 확정 안 된 지금 문장(partial)'으로 준다. 인식기가 멈추거나
+// 끝날 때 partial을 버리면 마지막 말이 빠진다(삼성 폰은 확정 없이 끝나기도 한다).
+
+/** 확정 안 된 지금 문장을 확정 목록 끝에 넣은 새 목록(비어 있거나 공백뿐이면 그대로). */
+export function flushPartial(finals: readonly string[], partial: string): string[] {
+  const p = (partial ?? '').trim();
+  return p ? [...finals, p] : [...finals];
+}
+
+/** 모은 문장을 한 줄로: 질문 어미에는 '?'를 붙이고 공백을 하나로. */
+export function joinFinals(finals: readonly string[]): string {
+  return finals.map(addQuestionMarks).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+// ── 소리 내어 읽기 나누기 ───────────────────────────────────────────────────────
+// 안드로이드 폰 TTS는 한 번에 약 4000자까지만 읽는다. 그보다 길면 오류만 나고 '끝났다'는 신호가 오지 않아
+// '■ 그만'이 화면에 남았다. 그래서 문장·줄 끝에서 나눠 차례로 읽는다.
+
+/** 글을 max 글자 이하 조각으로 나눈다(줄바꿈이나 문장 끝에서, 없으면 띄어쓰기에서, 그래도 없으면 그 자리에서). */
+export function chunkSpeech(text: string, max = 3900): string[] {
+  const limit = Math.max(20, Math.floor(max));
+  const out: string[] = [];
+  let rest = (text ?? '').trim();
+  while (rest.length > limit) {
+    const win = rest.slice(0, limit + 1);
+    let cut = win.lastIndexOf('\n');
+    const end = /[.!?…。](?=\s)/g;
+    for (let m = end.exec(win); m; m = end.exec(win)) cut = Math.max(cut, m.index + 1);
+    if (cut < limit * 0.3) {
+      const sp = win.lastIndexOf(' ');
+      cut = sp >= limit * 0.3 ? sp : limit;
+    }
+    cut = Math.min(cut, limit);
+    const head = rest.slice(0, cut).trim();
+    if (head) out.push(head);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
