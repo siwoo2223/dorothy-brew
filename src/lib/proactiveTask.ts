@@ -17,6 +17,7 @@ import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingStyle } from
 import { manilaDayKey } from './manilaTime';
 import type { ChannelKind } from './notifications';
 import type { AppState } from './store';
+import * as costMeter from './costMeter';
 
 export const PROACTIVE_TASK = 'dorothy-proactive';
 /** 백그라운드 작업이 마지막으로 돈 시각(ISO). 설정의 '비서 준비 상태'에서 보여 준다. */
@@ -82,11 +83,17 @@ async function step(name: string, fn: () => Promise<void>): Promise<void> {
  */
 export async function runBackgroundJobs(): Promise<void> {
   await AsyncStorage.setItem(BG_LAST_RUN_KEY, new Date().toISOString()).catch(() => {});
-  await step('brief', backgroundMorningBrief);
-  await step('proactive', runProactiveCheck);
-  await step('update', backgroundUpdateCheck);
-  await step('backup', backgroundDriveBackup);
-  await step('recordings', backgroundRecordings);
+  // 사용료 계기판: 월 한도를 알고 시작하고(고급 두뇌 막기), 끝나면 이번에 쓴 몫을 바로 저장한다(앱이 곧 꺼질 수 있다).
+  await costMeter.loadMeter().catch(() => {});
+  try {
+    await step('brief', backgroundMorningBrief);
+    await step('proactive', runProactiveCheck);
+    await step('update', backgroundUpdateCheck);
+    await step('backup', backgroundDriveBackup);
+    await step('recordings', backgroundRecordings);
+  } finally {
+    await costMeter.flushMeterNow().catch(() => {});
+  }
 }
 
 /**

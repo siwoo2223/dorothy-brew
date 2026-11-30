@@ -83,6 +83,7 @@ import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
+import { takeCapNotice, turnCost, usd } from '../lib/costMeter';
 import { useTheme } from '../lib/theme';
 import { extractWakeCommand, isSpeaking, setVoiceHints, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceHints, voiceInputAvailable } from '../lib/voice';
 import { acceptRefinement } from '../lib/voiceGuard';
@@ -859,6 +860,9 @@ export default function Chat() {
       resetStreaming();
       actions.appendChat({ role: 'assistant', text: reply, model: usedModel });
       if (voiceReply) speak(reply, afterReply);
+      // 월 한도 80%·100%에 처음 닿았으면 이번 달 한 번씩 알린다.
+      const capNote = takeCapNotice();
+      if (capNote) actions.appendChat({ role: 'assistant', text: capNote });
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
@@ -1110,7 +1114,21 @@ export default function Chat() {
       reply,
       { key: 'share', label: '공유', icon: 'share', onPress: () => { tap(); shareOut(item.text); } },
       { key: 'image', label: '이미지로 저장', icon: 'image', onPress: () => saveAsImage(item) },
+      { key: 'cost', label: '이 답 비용', icon: 'cost', onPress: () => showTurnCost(item) },
     ];
+  };
+  /** 이 답을 만드는 데 든 사용료(추정): 바로 앞 사장님 말 한 번에 쓴 모든 호출(도구 여러 번 포함)의 합. */
+  const showTurnCost = (item: ChatTurn) => {
+    tap();
+    const list = getState().chat;
+    const at = list.findIndex((x) => x.id === item.id);
+    const asked = at > 0 ? [...list.slice(0, at)].reverse().find((x) => x.role === 'user') : undefined;
+    const c = asked ? turnCost(asked.id) : null;
+    if (!c) {
+      Alert.alert('이 답 비용', '이 답은 비용 기록이 없어요(계기판을 넣기 전 답이거나, 알림·자동으로 만든 말이에요). 하루·한 달 합계는 ☰ → 설정 → 🧠 도로시 두뇌 → 사용료에서 볼 수 있어요.');
+      return;
+    }
+    Alert.alert('이 답 비용 (추정)', `${usd(c.usd)} — ${c.opus ? '고급 두뇌(Opus)를 썼어요.' : '기본 두뇌(Haiku)로 답했어요.'}\n\n도구로 여러 번 확인한 경우 그 몫까지 다 더한 금액이에요. 공개 정가로 계산한 추정이라 콘솔 청구액과 조금 다를 수 있어요.`);
   };
   /** 말풍선 하나(목록과 메뉴에 띄우는 사본이 같이 쓴다). */
   const bubble = (item: ChatTurn, flash = false) =>
