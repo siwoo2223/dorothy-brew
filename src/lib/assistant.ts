@@ -25,6 +25,12 @@ import { recentReleaseNotes } from './update';
 import { devRequestStatusText, draftDevRequest, sendDevDraft } from './devRequest';
 import { publicNames } from './devRequestLogic';
 import { digitRuns, isOutsideBlocked, OTP_BLOCKED, OTP_REFUSAL, OUTSIDE_BLOCKED, otpVerdict, ownerAskedChange } from './otp';
+import { kindForTool, logActivity } from './activityLog';
+import { buildCallBrief, type CallBrief } from './callBrief';
+import { saveBrief } from './callBriefStore';
+import { callTimeOf } from './callStore';
+import { getNeverShare } from './neverShare';
+import { checkOutgoing, unackedRed } from './sendCheck';
 import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
 import { Share } from 'react-native';
 
@@ -1386,8 +1392,11 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
 
 /** A send Dorothy prepared. It only goes out when the owner taps 보내기 on the confirm card in chat. */
 export type PendingAction =
-  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
-  | { id: string; kind: 'kakao'; room: string; text: string }
+  /** acked = 확인 카드에서 '그래도 보내기'로 사장님이 확인한 빨간 경고 코드(sendCheck). */
+  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; acked?: string[] }
+  | { id: string; kind: 'kakao'; room: string; text: string; acked?: string[] }
+  /** 전화 전 브리핑: text = 브리핑 줄들. [전화 걸기]를 눌러야 전화 앱이 열린다(걸기는 그 앱에서 사장님이). */
+  | { id: string; kind: 'call'; who: string; number: string; label: string; text: string; brief: CallBrief }
   /** 개발 요청(GitHub 이슈). text = 사장님이 보고 고치는 부분, appendix = 앱이 붙이는 빌드·기기·최근 오류. */
   /** redactNames = 보내기 직전·[고치기] 뒤에 다시 가릴 거래처·사람 이름(휴대폰 자료에서; 소스에는 안 적음). */
   | { id: string; kind: 'devRequest'; title: string; text: string; appendix: string; appendixNote: string; redactNames?: string[] }
@@ -1512,6 +1521,29 @@ export async function otpBlocked(outgoing: string): Promise<string | null> {
   const sms = await inbox.getSms(Date.now() - 30 * 60 * 1000, 50).catch(() => [] as inbox.SmsEntry[]);
   const bodies = sms.filter((x) => x.type !== 'sent').map((x) => x.body ?? '');
   return otpVerdict(outgoing, bodies) ? OTP_BLOCKED : null;
+}
+
+/** call_phone 이 전화 앱 대신 브리핑 카드를 띄웠을 때 결과 글의 첫머리. */
+const CALL_BRIEF_SHOWN = '전화 앱은 아직 열지 않았어요.';
+
+/** 전화 전 브리핑 재료(이 폰의 회신·받을 것·할 일, 지난 통화 요약, 최근 2주 메시지, 회사 미수 — 미수는 4초 안에 올 때만). */
+async function callBriefFor(who: string, number: string, state: AppState): Promise<CallBrief> {
+  const within = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+  const [sums, msgs, recv] = await Promise.all([
+    within(recordings.getCallSummaries(), 3000, [] as recordings.CallSummary[]),
+    within(inbox.getMessages(Date.now() - 14 * 86_400_000, 300), 3000, [] as inbox.InboxMessage[]),
+    company.companyConfigured() ? within(companyReceivables(), 4000, { kind: 'error' } as ReceivablesResult) : Promise.resolve({ kind: 'error' } as ReceivablesResult),
+  ]);
+  return buildCallBrief({
+    who,
+    number,
+    followups: state.followups ?? [],
+    tasks: state.tasks ?? [],
+    summaries: sums.map((x) => ({ name: x.name, summary: x.summary, at: callTimeOf(x) })),
+    messages: msgs,
+    customers: recv.kind === 'ok' ? recv.data.customers : [],
+    now: Date.now(),
+  });
 }
 
 /** When a time arrives with an offset other than Manila's, say which Manila time it lands on so the model can fix it. */
@@ -2052,6 +2084,12 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       const m = r.matches[0];
       const label = `${m.name ? `${m.name} ` : ''}${m.number}`;
       if (name === 'call_phone') {
+        // 그 사람과 열린 일이 있으면 전화 앱을 바로 열지 않고 브리핑 카드부터(카드의 [전화 걸기]가 연다).
+        const brief = ctx.onPendingAction ? await callBriefFor(m.name || who, m.number, ctx.state).catch(() => null) : null;
+        if (brief && brief.lines.length && ctx.onPendingAction) {
+          ctx.onPendingAction({ id: localId(), kind: 'call', who: m.name || who, number: m.number, label, text: brief.lines.join('\n'), brief });
+          return `${CALL_BRIEF_SHOWN} ${label}와(과) 열린 일이 있어 화면에 '전화 전에' 카드를 띄웠어요:\n${brief.lines.join('\n')}\n사장님이 카드의 [전화 걸기]를 누르면 전화 앱이 열려요. 카드 내용을 짧게 한두 줄로만 말하세요.`;
+        }
         return (await contacts.openDialer(m.number))
           ? `전화 앱에 ${label}을(를) 띄웠어요. 아직 걸지 않았고, 통화 버튼은 사장님이 누르셔야 해요.`
           : '전화 앱을 열지 못했어요. 번호를 알려 드릴 테니 직접 걸어 주세요: ' + m.number;
@@ -2704,6 +2742,10 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
       ran.push(block.name);
       try {
         let content = clean(await runTool(block.name, block.input as Record<string, unknown>, actions, ctx));
+        // 전화 전 브리핑 카드만 띄운 call_phone 은 여기서 적지 않는다(카드의 [전화 걸기]·취소가 적는다).
+        const act = !opts.readOnly && !CONFIRM_TOOLS.has(block.name) && !content.startsWith(CALL_BRIEF_SHOWN) ? kindForTool(block.name) : null;
+        // '도로시가 한 일' 기록: 도구가 돌려준 첫 줄을 그대로 적는다(한 것처럼 지어내지 않게 — 실패 글이면 실패로 남는다).
+        if (act) logActivity({ kind: act, what: `${TOOL_DONE_LABEL[block.name] ?? block.name} — ${content.split('\n')[0].slice(0, 140)}`, turnId: ctx.turnId }).catch(() => {});
         if ((UNTRUSTED_TOOLS.has(block.name) && block.name !== 'search_chat') || OUTSIDE_TEXT_TOOLS.has(block.name)) ctx.outside = true;
         if (UNTRUSTED_TOOLS.has(block.name)) content = wrapUntrusted(block.name, content);
         toolResults.push({ type: 'tool_result', tool_use_id: block.id, content });
@@ -2729,7 +2771,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
 const quoteRateWriters = new Map<string, Pick<StoreActions, 'getPricing' | 'setPricing'>>();
 
 /** Sends what the owner confirmed on the card. Re-checks for one-time codes right before sending. */
-export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string; code?: 'otp' }> {
+export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string; code?: 'otp' | 'check' }> {
   if (a.kind === 'quoteRates') {
     // 밖으로 보내는 게 아니라 폰 설정 저장. 카드를 띄운 뒤 단가가 바뀌었을 수 있어 지금 값에 다시 적용한다.
     const w = quoteRateWriters.get(a.id);
@@ -2739,9 +2781,21 @@ export async function executePendingAction(a: PendingAction): Promise<{ ok: bool
     quoteRateWriters.delete(a.id);
     return { ok: true, message: changes.length ? `견적 단가를 저장했어요.\n${changes.join('\n')}` : '견적 단가가 이미 같은 값이에요(바꾼 것 없음).' };
   }
+  if (a.kind === 'call') {
+    // 전화 전 브리핑 카드의 [전화 걸기]: 전화 앱만 연다(통화 버튼은 사장님이). 통화 뒤 요약과 맞춰 보려고 브리핑을 적어 둔다.
+    await saveBrief(a.brief).catch(() => {});
+    if (!(await contacts.openDialer(a.number))) return { ok: false, message: `전화 앱을 열지 못했어요. 직접 걸어 주세요: ${a.number}` };
+    logActivity({ kind: 'call', what: '전화 앱 열기(브리핑 뒤)', to: a.label }).catch(() => {});
+    return { ok: true, message: `전화 앱에 ${a.label}을(를) 띄웠어요. 통화 버튼은 사장님이 누르셔야 해요.` };
+  }
   const outgoing = a.kind === 'gmail' ? `${a.subject}\n${a.body}` : a.kind === 'devRequest' ? `${a.title}\n${a.text}` : a.text;
   // code 'otp': the card also hides its share fallback for this refusal (OTP_REFUSAL).
   if (await otpBlocked(outgoing)) return { ok: false, code: 'otp', message: OTP_REFUSAL };
+  if (a.kind === 'gmail' || a.kind === 'kakao') {
+    // 보내기 직전 다시: ₱·₩ 합치기, 고객에게 안 보낼 내용. 카드에서 '그래도 보내기'로 확인한 것(acked)만 통과.
+    const left = unackedRed(checkOutgoing(outgoing, { neverShare: await getNeverShare().catch(() => []) }), a.acked);
+    if (left.length) return { ok: false, code: 'check', message: `보내지 않았어요 — ${left.map((w) => w.text).join(' / ')} 내용을 고치거나 [그래도 보내기]를 눌러 주세요.` };
+  }
   if (a.kind === 'devRequest') {
     // Public repo: re-mask right before posting, including whatever the owner typed via 고치기.
     const r = await sendDevDraft({ title: oneLine(a.title), text: a.text, appendix: a.appendix }, a.redactNames ?? []);
