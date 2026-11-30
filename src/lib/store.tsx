@@ -134,18 +134,25 @@ export type AppState = {
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
 export const DEFAULT_STYLE: StyleProfile = { guide: '', mirror: true, learnedAt: '' };
 
-/** 사장님 실제 요율 기준 기본값(설정에서 수정 가능). */
+/**
+ * 견적 단가 기본값: 전부 0(미설정). 공개 저장소라 실제 단가는 코드에 두지 않는다 — 사장님이 설정 →
+ * 즉석 견적 단가에 넣거나 말로 알려 주면(set_quote_rates, 확인 카드) 이 폰에만 저장된다.
+ * 부가세율은 법정 세율이라 기본값으로 둔다.
+ */
 export const DEFAULT_PRICING: PricingProfile = {
-  cbmOnce: 300000,
-  kgOnce: 1500,
-  cbmRegular: 270000,
-  kgRegular: 1400,
-  exportDecl: 50000,
-  koreaPickup: 135000,
-  phDelivery: 20000,
+  cbmOnce: 0,
+  kgOnce: 0,
+  cbmRegular: 0,
+  kgRegular: 0,
+  exportDecl: 0,
+  koreaPickup: 0,
+  phDelivery: 0,
   vatKoreaPct: 10,
   vatPhPct: 12,
   note: '',
+  fclKrw: 0,
+  fclVatIncluded: false,
+  customerRates: [],
 };
 
 export type VoiceOnOpen = 'off' | 'listen' | 'standby';
@@ -1036,7 +1043,7 @@ function useStoreValue() {
       getDocuments: (): SavedDoc[] => ref.current.documents,
 
       // ── 즉석 견적용 표준 단가 ──
-      setPricing: (p: PricingProfile) => update('pricing', p),
+      setPricing: (p: PricingProfile) => update('pricing', { ...DEFAULT_PRICING, ...p, customerRates: Array.isArray(p.customerRates) ? p.customerRates : [] }),
       getPricing: (): PricingProfile => ref.current.pricing,
 
       // ── 사장님 말투·성격 프로필 ──

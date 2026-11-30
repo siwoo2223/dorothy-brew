@@ -12,6 +12,7 @@ import { useTheme } from '../lib/theme';
 export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'gmail') return `메일 · ${a.to}`;
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
+  if (a.kind === 'quoteRates') return '견적 단가 변경 — 저장 안 함';
   return `카톡 · ${a.room}`;
 }
 
@@ -38,6 +39,8 @@ export function SendConfirmCard({
   const t = useTheme();
   const isMail = action.kind === 'gmail';
   const isDev = action.kind === 'devRequest';
+  // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
+  const isRates = action.kind === 'quoteRates';
   const hasSubject = isMail || isDev;
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState(action.kind === 'gmail' ? action.subject : action.kind === 'devRequest' ? action.title : '');
@@ -78,15 +81,19 @@ export function SendConfirmCard({
     }
   };
 
-  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : '💬 이 답장을 보낼까요?';
-  const to = action.kind === 'gmail' ? action.to : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)' : action.room;
+  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : isRates ? '💲 견적 단가를 이렇게 바꿀까요?' : '💬 이 답장을 보낼까요?';
+  const to =
+    action.kind === 'gmail' ? action.to
+      : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)'
+        : action.kind === 'quoteRates' ? '이 폰 · 설정 → 즉석 견적 단가'
+          : action.room;
   // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).
   const shareText = isDev ? `${subject.trim()}\n\n${text.trim()}` : text;
 
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.accent }]}>
       <Text style={[styles.title, { color: t.text }]}>{title}</Text>
-      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : '받는 사람'}</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isRates ? '저장할 곳' : '받는 사람'}</Text>
       <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
       {hasSubject && (
         <>
@@ -98,7 +105,7 @@ export function SendConfirmCard({
           )}
         </>
       )}
-      <Text style={[styles.label, { color: t.subtext }]}>내용</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isRates ? '바뀌는 값 (이전 → 새)' : '내용'}</Text>
       {editing ? (
         <Input value={text} onChangeText={setText} multiline style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
       ) : (
@@ -115,7 +122,7 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && !otpRefused && (
+          {!isMail && !otpRefused && !isRates && (
             <Pressable
               onPress={async () => {
                 // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
@@ -145,18 +152,24 @@ export function SendConfirmCard({
           {sending ? (
             <ActivityIndicator size="small" color={t.accentText} />
           ) : (
-            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : '보내기'}</Text>
+            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : isRates ? '저장' : '보내기'}</Text>
           )}
         </Pressable>
-        <Pressable onPress={toggleEdit} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
-          <Text style={[styles.btnText, { color: t.accent }]}>{editing ? '다 고쳤어요' : '고치기'}</Text>
-        </Pressable>
+        {!isRates && (
+          <Pressable onPress={toggleEdit} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
+            <Text style={[styles.btnText, { color: t.accent }]}>{editing ? '다 고쳤어요' : '고치기'}</Text>
+          </Pressable>
+        )}
         <Pressable onPress={() => onCancel(action)} disabled={sending} style={[styles.btn, { backgroundColor: t.bg, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
           <Text style={[styles.btnText, { color: t.subtext }]}>취소</Text>
         </Pressable>
       </View>
       <Text style={{ color: t.subtext, fontSize: 11 }}>
-        {isDev ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.' : '보내기를 눌러야만 보내져요.'}
+        {isDev
+          ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.'
+          : isRates
+            ? '저장을 눌러야만 바뀌어요. 고객에게는 아무것도 보내지 않아요. 값이 다르면 취소하고 다시 말씀해 주세요.'
+            : '보내기를 눌러야만 보내져요.'}
       </Text>
     </View>
   );

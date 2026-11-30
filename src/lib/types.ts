@@ -237,4 +237,8 @@ export type PricingProfile = {
   vatKoreaPct: number;  // 한국 부가세율(%) 기본 10
   vatPhPct: number;     // 필리핀 부가세율(%) 기본 12
   note: string;         // 메모(유의사항 등)
+  fclKrw: number;       // FCL 컨테이너 1대 운임(원). 0 = 미설정
+  fclVatIncluded: boolean; // FCL 운임에 부가세가 이미 들어 있는지
+  /** 거래처별 단가(이름으로 찾음). 0인 칸은 표준 단가를 쓴다. */
+  customerRates: { customer: string; cbm: number; kg: number; fcl: number }[];
 };

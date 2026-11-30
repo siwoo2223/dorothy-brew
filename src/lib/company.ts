@@ -704,3 +704,62 @@ export async function fetchCompanyPhotos(trackingNo: string): Promise<string> {
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
 }
+
+/** KF 서버 견적 미리보기(dorothy_report.php?mode=quote_preview) 결과. 통화별 합계는 절대 서로 더하지 않는다. */
+export type CompanyQuotePreview = {
+  ok: boolean;
+  as_of?: string;
+  kind?: string;
+  customer?: string | null;
+  /** '고객 계약단가' | '기본 요금표' | '기본 요금표(중량별 자동단가)' */
+  rate_source?: string;
+  rates?: { per_kg: number | null; per_cbm: number | null; currency: string };
+  basis?: string | null;
+  min_charge_note?: string | null;
+  extra_lines?: { label: string; amount: number; currency: string }[];
+  totals?: { currency: string; amount: number }[];
+  warnings?: string[];
+  /** 계산에 더 필요한 값('kg' | 'cbm'). */
+  needs?: string;
+  ambiguous?: boolean;
+  candidates?: string[];
+  message?: string;
+  error?: string;
+};
+
+/**
+ * 새 견적을 회사 요금 계산기로 미리 본다(읽기 전용). 이 모드가 아직 배포되지 않은 서버는 기본 보고서를
+ * 돌려주므로, 견적 응답 모양(rate_source·needs·ambiguous)이 아니면 실패로 던진다 → 호출부가 폰 단가로.
+ */
+export async function fetchCompanyQuotePreview(q: {
+  kind: 'dry' | 'frozen' | 'air' | 'air_food';
+  cbm?: number | null;
+  kg?: number | null;
+  items?: string[];
+  customer?: string | null;
+  region?: string | null;
+}, timeoutMs = 8000): Promise<CompanyQuotePreview> {
+  const p: Record<string, string> = { mode: 'quote_preview', kind: q.kind };
+  if (q.cbm != null && Number.isFinite(q.cbm) && q.cbm > 0) p.cbm = String(q.cbm);
+  if (q.kg != null && Number.isFinite(q.kg) && q.kg > 0) p.kg = String(q.kg);
+  if (q.items?.length) p.items = JSON.stringify(q.items);
+  if (q.customer?.trim()) p.customer = q.customer.trim();
+  if (q.region?.trim()) p.region = q.region.trim();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const text = await Promise.race([
+    get(p),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('회사 서버 응답이 늦어요.')), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  let d: CompanyQuotePreview;
+  try {
+    d = JSON.parse(text) as CompanyQuotePreview;
+  } catch {
+    throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  }
+  if (!d || typeof d !== 'object') throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  if (d.ok === false) throw new Error(d.error || '회사 서버가 견적을 계산하지 못했어요.');
+  if (typeof d.rate_source !== 'string' && !d.needs && !d.ambiguous) throw new Error('회사 서버에 견적 미리보기가 아직 없어요(배포 전).');
+  return d;
+}
