@@ -1082,7 +1082,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates') return '';
     recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
     const aw = awaitingFromSend(a, getState().sailings, Date.now());
     // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
