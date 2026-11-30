@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { Input } from './ui';
@@ -6,6 +6,10 @@ import { otpBlocked, type PendingAction } from '../lib/assistant';
 import { redactForPublic } from '../lib/devRequestLogic';
 import { shareToKakao } from '../lib/inbox';
 import { OTP_REFUSAL } from '../lib/otp';
+import { companyConfigured } from '../lib/company';
+import { companyReceivables } from '../lib/homeSummary';
+import { getNeverShare } from '../lib/neverShare';
+import { checkOutgoing, extractMoney, moneyLine, unackedRed, type CustomerName } from '../lib/sendCheck';
 import { useTheme } from '../lib/theme';
 
 /** 확인 카드를 취소했을 때 남기는 짧은 이름(예: '메일 · a@b.com', '카톡 · 거래처A', '개발 요청 · 제목'). */
@@ -13,6 +17,7 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'gmail') return `메일 · ${a.to}`;
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
   if (a.kind === 'quoteRates') return '견적 단가 변경 — 저장 안 함';
+  if (a.kind === 'call') return `전화 · ${a.label}`;
   return `카톡 · ${a.room}`;
 }
 
@@ -41,6 +46,10 @@ export function SendConfirmCard({
   const isDev = action.kind === 'devRequest';
   // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
   const isRates = action.kind === 'quoteRates';
+  // 전화 전 브리핑: 보내는 게 아니라 [전화 걸기]로 전화 앱만 연다(고치기 없음).
+  const isCall = action.kind === 'call';
+  // 사람에게 나가는 글(메일·카톡)만 금액·내부 정보 검사를 한다.
+  const isOutgoing = action.kind === 'gmail' || action.kind === 'kakao';
   const hasSubject = isMail || isDev;
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState(action.kind === 'gmail' ? action.subject : action.kind === 'devRequest' ? action.title : '');
@@ -48,6 +57,32 @@ export function SendConfirmCard({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [showAppendix, setShowAppendix] = useState(false);
+  const [neverShare, setNeverShareList] = useState<string[]>([]);
+  const [customers, setCustomers] = useState<CustomerName[]>([]);
+  // 빨간 경고가 있으면 첫 [보내기]는 경고를 확인시키고, 두 번째([그래도 보내기])에 보낸다.
+  // armedFor = 사장님이 경고를 본 그때의 빨간 경고 코드들. 고친 뒤 경고가 바뀌면 다시 처음부터(새 경고는 한 번 더 확인).
+  const [armedFor, setArmedFor] = useState('');
+  useEffect(() => {
+    if (!isOutgoing) return;
+    let alive = true;
+    getNeverShare().then((l) => alive && setNeverShareList(l)).catch(() => {});
+    // 다른 거래처 이름: 회사 서버 미수 목록의 거래처(10분 안에 받은 게 있으면 그걸 씀). 못 받으면 이 검사만 빠진다.
+    if (companyConfigured()) {
+      companyReceivables()
+        .then((r) => alive && r.kind === 'ok' && setCustomers(r.data.customers.map((c) => ({ name: c.name, nameEn: c.nameEn }))))
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [isOutgoing]);
+  const recipient = action.kind === 'gmail' ? action.to : action.kind === 'kakao' ? action.room : '';
+  const checkText = isOutgoing ? (action.kind === 'gmail' ? `${subject}\n${text}` : text) : '';
+  const warnings = useMemo(() => (isOutgoing ? checkOutgoing(checkText, { recipient, neverShare, customers }) : []), [isOutgoing, checkText, recipient, neverShare, customers]);
+  const money = useMemo(() => (isOutgoing ? moneyLine(extractMoney(checkText)) : ''), [isOutgoing, checkText]);
+  const red = unackedRed(warnings, []);
+  const redKey = red.map((w) => w.code).join(',');
+  const armed = !!redKey && armedFor === redKey;
 
   // 개발 요청은 공개 저장소에 올라가니, [고치기]로 고친 글도 다 고치면 바로 다시 가려서 보여 준다(보내기 직전에도 한 번 더).
   const names = action.kind === 'devRequest' ? (action.redactNames ?? []) : [];
@@ -70,10 +105,15 @@ export function SendConfirmCard({
 
   const send = async () => {
     if (!text.trim() || sending) return;
+    if (red.length && !armed) {
+      setArmedFor(redKey);
+      return;
+    }
     setSending(true);
     setError('');
     try {
-      await onSend(current());
+      const a = current();
+      await onSend(a.kind === 'gmail' || a.kind === 'kakao' ? { ...a, acked: red.map((w) => w.code) } : a);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -81,19 +121,28 @@ export function SendConfirmCard({
     }
   };
 
-  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : isRates ? '💲 견적 단가를 이렇게 바꿀까요?' : '💬 이 답장을 보낼까요?';
+  const title = isMail
+    ? '✉️ 이 메일을 보낼까요?'
+    : isDev
+      ? '🛠️ 이 개발 요청을 보낼까요?'
+      : isRates
+        ? '💲 견적 단가를 이렇게 바꿀까요?'
+        : action.kind === 'call'
+          ? `📞 전화 전에 — ${action.who || action.label}`
+          : '💬 이 답장을 보낼까요?';
   const to =
     action.kind === 'gmail' ? action.to
       : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)'
         : action.kind === 'quoteRates' ? '이 폰 · 설정 → 즉석 견적 단가'
-          : action.room;
+          : action.kind === 'call' ? action.label
+            : action.room;
   // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).
   const shareText = isDev ? `${subject.trim()}\n\n${text.trim()}` : text;
 
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.accent }]}>
       <Text style={[styles.title, { color: t.text }]}>{title}</Text>
-      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isRates ? '저장할 곳' : '받는 사람'}</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isRates ? '저장할 곳' : isCall ? '전화할 곳' : '받는 사람'}</Text>
       <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
       {hasSubject && (
         <>
@@ -105,11 +154,30 @@ export function SendConfirmCard({
           )}
         </>
       )}
-      <Text style={[styles.label, { color: t.subtext }]}>{isRates ? '바뀌는 값 (이전 → 새)' : '내용'}</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isRates ? '바뀌는 값 (이전 → 새)' : isCall ? '통화 전에 볼 것 (이 폰 기록에서)' : '내용'}</Text>
       {editing ? (
         <Input value={text} onChangeText={setText} multiline style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
       ) : (
         <Text selectable style={[styles.value, { color: t.text }]}>{text}</Text>
+      )}
+      {!!money && (
+        <Text style={{ color: t.subtext, fontSize: 12, marginTop: 4 }}>
+          금액 확인: <Text style={{ color: t.text, fontWeight: '700' }}>{money}</Text> — 견적·인보이스와 같은지 봐 주세요.
+        </Text>
+      )}
+      {warnings.map((w) => (
+        <View key={w.code} style={[styles.warn, { borderColor: w.level === 'red' ? t.danger : t.border, backgroundColor: t.bg }]}>
+          <Text style={{ color: w.level === 'red' ? t.danger : t.text, fontSize: 13, lineHeight: 19, fontWeight: w.level === 'red' ? '700' : '400' }}>
+            {w.level === 'red' ? '⚠️ ' : '💡 '}
+            {w.text}
+          </Text>
+          {w.spans.length > 0 && w.code !== 'NEVER_SHARE' && w.code !== 'OTHER_CUSTOMER' && (
+            <Text selectable style={{ color: t.subtext, fontSize: 12 }}>{w.spans.join('\n')}</Text>
+          )}
+        </View>
+      ))}
+      {armed && red.length > 0 && (
+        <Text style={{ color: t.danger, fontSize: 12 }}>위 경고를 확인하셨으면 [그래도 보내기]를 한 번 더 눌러 주세요. 고치려면 [고치기].</Text>
       )}
       {action.kind === 'devRequest' && (
         <Pressable onPress={() => setShowAppendix((v) => !v)} hitSlop={6} accessibilityRole="button">
@@ -122,7 +190,7 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && !otpRefused && !isRates && (
+          {!isMail && !otpRefused && !isRates && !isCall && (
             <Pressable
               onPress={async () => {
                 // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
@@ -152,10 +220,12 @@ export function SendConfirmCard({
           {sending ? (
             <ActivityIndicator size="small" color={t.accentText} />
           ) : (
-            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : isRates ? '저장' : '보내기'}</Text>
+            <Text style={[styles.btnText, { color: t.accentText }]}>
+              {isDev ? '요청 보내기' : isRates ? '저장' : isCall ? '전화 걸기' : armed && red.length ? '그래도 보내기' : '보내기'}
+            </Text>
           )}
         </Pressable>
-        {!isRates && (
+        {!isRates && !isCall && (
           <Pressable onPress={toggleEdit} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
             <Text style={[styles.btnText, { color: t.accent }]}>{editing ? '다 고쳤어요' : '고치기'}</Text>
           </Pressable>
@@ -169,7 +239,9 @@ export function SendConfirmCard({
           ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.'
           : isRates
             ? '저장을 눌러야만 바뀌어요. 고객에게는 아무것도 보내지 않아요. 값이 다르면 취소하고 다시 말씀해 주세요.'
-            : '보내기를 눌러야만 보내져요.'}
+            : isCall
+              ? '전화 걸기를 누르면 전화 앱이 열려요. 통화 버튼은 사장님이 누르세요. 취소하면 전화 앱을 열지 않아요.'
+              : '보내기를 눌러야만 보내져요.'}
       </Text>
     </View>
   );
@@ -184,4 +256,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 8, marginTop: 10 },
   btn: { flex: 1, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', minHeight: 40 },
   btnText: { fontSize: 14, fontWeight: '700' },
+  warn: { borderWidth: 1, borderRadius: 10, padding: 8, gap: 2, marginTop: 6 },
 });

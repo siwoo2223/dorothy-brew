@@ -1,7 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
+import { readActivity } from './activityLog';
 import * as callStore from './callStore';
+import { maskText } from './secretMask';
 import { archiveChatTurns, readChatArchive } from './chatArchive';
 import { logError } from './errorLog';
 import * as google from './google';
@@ -202,8 +204,12 @@ export function buildBackup(s: AppState, calls?: callStore.CallData | null): Bac
     pricing: s.pricing,
     journal: s.journal ?? [],
     styleProfile: s.styleProfile,
-    chat: chatTail,
-    chatSummary: s.chatSummary ?? '',
+    // 카드번호·비밀번호·인증번호는 드라이브에 올리기 전에 가린다(예전에 가리기 전 저장된 대화도).
+    chat: chatTail.map((t) => {
+      const text = maskText(t.text, { otp: true });
+      return text === t.text ? t : { ...t, text };
+    }),
+    chatSummary: maskText(s.chatSummary ?? '', { otp: true }),
     chatSummaryUpto: Math.max(0, (s.chatSummaryUpto ?? 0) - dropped),
     todoCandidates: s.todoCandidates ?? [],
     calls: calls ?? undefined,
@@ -363,6 +369,8 @@ export async function backupToDrive(s?: AppState): Promise<{ name: string; size:
     ...buildBackup(state, await callStore.exportCallData()),
     device: await readDeviceSettings(),
     meetings: (await meetings.exportMeetings()) ?? undefined,
+    // '도로시가 한 일' 기록(activityLog — 적을 때 이미 가림). 복구하지는 않고 보관용.
+    activity: await readActivity().catch(() => []),
   });
   // 파일 이름 시각은 마닐라 기준(정렬용).
   const m = new Date(Date.now() + 8 * 3600_000);

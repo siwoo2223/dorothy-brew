@@ -47,6 +47,9 @@ function systemPrompt(callAt: string, now: string): string {
 export async function todosFromCallSummary(entry: CallSummary, opts: { notify?: boolean } = {}): Promise<number> {
   const callAt = callTimeOf(entry);
   const callMs = Date.parse(callAt);
+  // 전화 전 브리핑에 있던 열린 일이 이 요약에 안 보이면 알림(키·두뇌와 상관없이, 모델 호출 없음).
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('./callBriefStore') as typeof import('./callBriefStore')).checkMissedAfterCall(entry, callAt).catch((e) => logError('callBrief.check', e));
   if (!isRecentCall(callAt, Date.now())) return 0;
   if (!entry.summary?.trim() || nextStepsNone(entry.summary)) return 0;
   const [model, workspaceId] = await Promise.all([readJson<ModelChoice>('dorothy.model', 'haiku'), readJson<string>('dorothy.workspaceId', '')]);

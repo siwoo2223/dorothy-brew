@@ -3,6 +3,7 @@ import { PermissionsAndroid, Platform } from 'react-native';
 
 import { markExternalLaunch } from './appReturn';
 import * as contacts from './contacts';
+import { maskText } from './secretMask';
 
 /**
  * Messenger notifications and the call log, read through the local `dorothy-inbox` native module
@@ -256,6 +257,14 @@ export async function collectMessages(opts: {
  * notes the message count and tags a chat as "단체방(추정)" when more than one person sent in it
  * (a reliable-enough group signal), else "개인/미상", plus an optional per-room note (reply signals).
  */
+/**
+ * 도로시(AI)에게 넘기는 메시지·문자: 카드번호·비밀번호·CVV는 늘 가리고, 30분 안에 온 인증번호도 가린다(secretMask).
+ * 보내기 전 인증번호 막기(otpBlocked)는 가리기 전 원문 문자를 따로 읽으니 그대로 동작한다.
+ */
+function maskIncoming(text: string, time: number): string {
+  return maskText(String(text ?? ''), { otp: Date.now() - time < 30 * 60_000 });
+}
+
 export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>): string {
   const groups = new Map<string, InboxMessage[]>();
   for (const m of messages) {
@@ -268,7 +277,7 @@ export function formatMessages(messages: InboxMessage[], maxChars = Infinity, no
     const kind = senders.size > 1 ? '단체방(추정)' : '개인/미상';
     // notes: 방마다 휴대폰이 본 답장 흔적(waitingTask.roomReplyNotes) — 있을 때만.
     const note = notes?.[key] ? `, ${notes[key]}` : '';
-    out += `\n[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${m.text.slice(0, 400)}`).join('\n') + '\n';
+    out += `\n[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${maskIncoming(m.text, m.time).slice(0, 400)}`).join('\n') + '\n';
   }
   // Keep the newest part when it has to be cut.
   return out.length > maxChars ? '…(앞부분 생략)\n' + out.slice(-maxChars) : out.trim();
@@ -290,7 +299,7 @@ const SMS_TYPE: Record<SmsEntry['type'], string> = { received: '받음', sent: '
 /** SMS messages as compact lines for the model, newest first. Numbers become names when known. */
 export function formatSms(list: SmsEntry[]): string {
   return list
-    .map((s) => `- ${when(s.time)} [${SMS_TYPE[s.type]}] ${contacts.label(s.address)}: ${s.body.slice(0, 400)}`)
+    .map((s) => `- ${when(s.time)} [${SMS_TYPE[s.type]}] ${contacts.label(s.address)}: ${maskIncoming(s.body, s.time).slice(0, 400)}`)
     .join('\n');
 }
 

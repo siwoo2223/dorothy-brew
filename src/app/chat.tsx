@@ -86,6 +86,8 @@ import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
+import { logActivity } from '../lib/activityLog';
+import { maskNote, maskSecrets } from '../lib/secretMask';
 import { takeCapNotice, turnCost, usd } from '../lib/costMeter';
 import { useTheme, type Theme } from '../lib/theme';
 import { GROW_STEP, missingRows, VISIBLE_RECENT, growWindow, windowForTarget, windowStart } from '../lib/chatWindow';
@@ -928,7 +930,10 @@ export default function Chat() {
     ]);
   };
 
-  const send = async (text: string, spoken = false, extra?: string, hooks?: StopHooks) => {
+  const send = async (rawText: string, spoken = false, extra?: string, hooks?: StopHooks) => {
+    // 카드번호·비밀번호·CVV·인증번호는 도로시(AI)·대화 기록·백업에 들어가기 전에 가린다(secretMask).
+    const masked = maskSecrets(rawText, { otp: true });
+    const text = masked.text;
     const message = text.trim();
     const imgs = images;
     const atts = files;
@@ -966,7 +971,8 @@ export default function Chat() {
     const snapshot = getState();
     const fileTag = atts.length ? `📎${atts.length > 1 ? `×${atts.length}` : ''} ` : '';
     const imgTag = imgs.length ? `📷${imgs.length > 1 ? `×${imgs.length}` : ''} ` : '';
-    const label = `${imgTag}${fileTag}${message || (imgs.length ? '사진' : atts.length ? atts.map((a) => a.name).join(', ') : '')}`;
+    const maskLine = maskNote(masked.kinds);
+    const label = `${imgTag}${fileTag}${message || (imgs.length ? '사진' : atts.length ? atts.map((a) => a.name).join(', ') : '')}${maskLine ? `\n${maskLine}` : ''}`;
     actions.appendChat({ role: 'user', text: label, replyTo: replCtx ?? undefined });
     stickToEnd();
     const sentTurn = getState().chat[getState().chat.length - 1];
@@ -1080,7 +1086,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'call') return '';
     recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
     const aw = awaitingFromSend(a, getState().sailings, Date.now());
     // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
@@ -1088,10 +1094,19 @@ export default function Chat() {
     const f = actions.addFollowup(aw);
     return `\n📥 받을 것에 넣었어요: ${f.who} — ${f.what}${f.dueNote ? ` (${f.dueNote})` : ''}`;
   };
+  /** '도로시가 한 일'에 보낸 것을 적는다(전화 브리핑 카드는 executePendingAction 이 적는다). */
+  const logSent = (a: PendingAction, turnId?: string) => {
+    if (a.kind === 'call') return;
+    const kind = a.kind === 'devRequest' ? 'devRequest' : a.kind === 'quoteRates' ? 'other' : 'sent';
+    const what = a.kind === 'gmail' ? `메일: ${a.subject}` : a.kind === 'devRequest' ? `개발 요청: ${a.title}` : a.kind === 'quoteRates' ? '견적 단가 저장' : a.text;
+    const to = a.kind === 'gmail' ? a.to : a.kind === 'kakao' ? a.room : undefined;
+    logActivity({ kind, what, to, turnId }).catch(() => {});
+  };
   /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
   const confirmSend = async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
+    logSent(a);
     setPending((p) => p.filter((x) => x.id !== a.id));
     actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
     stickToEnd();
@@ -1105,6 +1120,7 @@ export default function Chat() {
   const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
+    logSent(a, turnId);
     actions.setChatDraftStatus(turnId, d.id, 'sent');
     const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
     const own = open.find((f) => f.id === d.followupId);
@@ -1115,6 +1131,7 @@ export default function Chat() {
   const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
     tap();
     actions.setChatDraftStatus(turnId, d.id, 'cancelled');
+    logActivity({ kind: 'cancelled', what: `안 보냄 — ${pendingLabel(a)}`, turnId }).catch(() => {});
     actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'kakao' ? d.who || a.room : pendingLabel(a)})` });
   };
   /** 바로 답장이 안 돼 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
@@ -1144,6 +1161,7 @@ export default function Chat() {
   };
   const cancelSend = (a: PendingAction) => {
     tap();
+    logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
     actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${pendingLabel(a)})` });
     stickToEnd();
