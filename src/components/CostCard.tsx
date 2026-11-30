@@ -2,7 +2,7 @@
  * 설정 → 🧠 도로시 두뇌 → 💵 사용료(추정): 오늘·이번 달 금액(고급/기본 두뇌 몫), 최근 7일 막대, 월 한도.
  * 숫자는 src/lib/costMeter.ts가 응답마다 적은 토큰을 공개 정가로 계산한 추정이다.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 
 import { dayTotals, lastDays, manilaDay, monthOf, monthTotals, overCap, setCapUsd, usd, useCostMeter, type Totals } from '../lib/costMeter';
@@ -23,8 +23,12 @@ export function CostCard() {
   const t = useTheme();
   const data = useCostMeter();
   const [capText, setCapText] = useState('');
-  // 화면을 연 시각 기준(날짜가 바뀌면 설정을 다시 열면 된다).
-  const [now] = useState(() => Date.now());
+  // 설정 화면은 계속 떠 있으니 1분마다 '지금'을 새로 잡는다(날짜·달이 바뀌어도 맞게).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
   const today = manilaDay(now);
   const month = monthOf(today);
   const d = dayTotals(data, today);

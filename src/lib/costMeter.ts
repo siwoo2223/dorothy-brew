@@ -37,17 +37,20 @@ export type UsageLike = {
   cache_read_input_tokens?: number | null;
   cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
   server_tool_use?: { web_search_requests?: number | null } | null;
+  iterations?: unknown;
 };
 
 /** 공개 정가(USD / 100만 토큰). 캐시 쓰기는 5분 1.25배, 1시간 2배. 웹 검색은 1,000번에 10달러. */
-const PRICE: Record<Family, { in: number; out: number; cr: number }> = {
-  opus: { in: 4, out: 20, cr: 0.2 }, // Claude Opus 5.5
-  sonnet: { in: 2, out: 10, cr: 0.1 }, // Claude Sonnet 5.5
-  haiku: { in: 0.1, out: 0.5, cr: 0.01 }, // Claude Haiku 5.5 (입력 10만 토큰까지)
-  other: { in: 4, out: 20, cr: 0.2 }, // 모르는 모델은 비싼 쪽으로(덜 잡히지 않게)
-};
-/** Haiku 5.5는 한 번에 10만 토큰이 넘는 입력이면 비싼 요금(0.50 / 2.50)이 붙는다. */
-const HAIKU_LONG = { in: 0.5, out: 2.5, cr: 0.05 };
+type Rate = { in: number; out: number; cr: number };
+/** 모델 이름별 단가. 안전 대체 모델(Opus 5·4.8 등)은 Opus 5.5보다 비싸다. 모르는 모델은 비싼 쪽으로(덜 잡히지 않게). */
+export function rateFor(model: string | null | undefined, promptTokens = 0): Rate {
+  const m = String(model ?? '').toLowerCase();
+  if (m.includes('haiku')) return promptTokens > HAIKU_LONG_AT ? { in: 0.5, out: 2.5, cr: 0.05 } : { in: 0.1, out: 0.5, cr: 0.01 }; // Haiku 5.5
+  if (m.includes('sonnet')) return { in: 2, out: 10, cr: 0.1 }; // Sonnet 5.5
+  if (m.includes('opus-5-5')) return { in: 4, out: 20, cr: 0.2 }; // Opus 5.5
+  return { in: 5, out: 25, cr: 0.5 }; // Opus 5 / 4.8 / 그 밖
+}
+/** Haiku 5.5는 한 번의 요청 입력이 10만 토큰을 넘으면 비싼 요금(0.50 / 2.50)이 붙는다(요청 하나 = usage.iterations 한 칸). */
 const HAIKU_LONG_AT = 100_000;
 const WEB_SEARCH_USD = 0.01;
 const KEEP_DAYS = 70;
@@ -68,7 +71,7 @@ export function familyOf(model: string | null | undefined): Family {
 const n0 = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
 
 /** 응답 한 번의 usage → 토큰 묶음(+그 금액). */
-export function tokOf(family: Family, u: UsageLike | null | undefined): Tok {
+export function tokOf(model: string | null | undefined, u: UsageLike | null | undefined): Tok {
   const cw = n0(u?.cache_creation_input_tokens);
   const cw1h = Math.min(cw, n0(u?.cache_creation?.ephemeral_1h_input_tokens));
   const t: Tok = {
@@ -81,16 +84,39 @@ export function tokOf(family: Family, u: UsageLike | null | undefined): Tok {
     n: 1,
     usd: 0,
   };
-  t.usd = usdOf(family, t);
+  t.usd = usdOf(model, t);
   return t;
 }
 
-/** 토큰 묶음 하나(한 번의 호출)의 금액. */
-export function usdOf(family: Family, t: Omit<Tok, 'usd' | 'n'>): number {
-  const prompt = t.in + t.cw5 + t.cw1h + t.cr;
-  const p = family === 'haiku' && prompt > HAIKU_LONG_AT ? HAIKU_LONG : PRICE[family];
+/** 토큰 묶음 하나(한 번의 요청)의 금액. */
+export function usdOf(model: string | null | undefined, t: Omit<Tok, 'usd' | 'n'>): number {
+  const p = rateFor(model, t.in + t.cw5 + t.cw1h + t.cr);
   const perTok = (x: number, perM: number) => (x * perM) / 1_000_000;
   return perTok(t.in, p.in) + perTok(t.cw5, p.in * 1.25) + perTok(t.cw1h, p.in * 2) + perTok(t.cr, p.cr) + perTok(t.out, p.out) + t.ws * WEB_SEARCH_USD;
+}
+
+/**
+ * 한 번의 API 호출 안에 여러 요청(웹 검색하며 여러 번 생각, 안전 대체 모델로 다시 실행)이 있으면 usage.iterations에
+ * 칸별로 온다 — 칸마다 자기 모델·자기 크기로 값을 매긴다. 없으면 전체 usage 하나.
+ */
+export function partsOf(model: string, u: (UsageLike & { iterations?: unknown }) | null | undefined): { model: string; tok: Tok }[] {
+  const its = Array.isArray(u?.iterations) ? (u!.iterations as (UsageLike & { type?: string; model?: string })[]) : [];
+  const rows = its.filter((x) => x && typeof x === 'object' && x.type !== 'compaction');
+  if (!rows.length) return [{ model, tok: tokOf(model, u) }];
+  const out = rows.map((x) => {
+    const m = typeof x.model === 'string' && x.model ? x.model : model;
+    return { model: m, tok: tokOf(m, { ...x, server_tool_use: null }) };
+  });
+  // 웹 검색 요금은 호출 전체에 한 번 붙인다(마지막 칸에).
+  const ws = n0(u?.server_tool_use?.web_search_requests);
+  if (ws) {
+    const last = out[out.length - 1].tok;
+    last.ws += ws;
+    last.usd += ws * WEB_SEARCH_USD;
+  }
+  // 여러 칸이어도 호출 수는 1번.
+  out.forEach((o, i) => (o.tok.n = i === out.length - 1 ? 1 : 0));
+  return out;
 }
 
 function addTok(a: Tok | undefined, b: Tok): Tok {
@@ -108,19 +134,25 @@ export type Recorded = { model: string; usage: UsageLike | null | undefined; at:
 
 /** 호출 하나를 더한다(순수 함수). tag가 'turn:<id>'면 그 대화의 금액에도 더한다. */
 export function addUsage(data: MeterData, r: Recorded): MeterData {
-  const fam = familyOf(r.model);
-  const t = tokOf(fam, r.usage);
-  if (t.in + t.cw5 + t.cw1h + t.cr + t.out + t.ws === 0) return data;
+  const parts = partsOf(r.model, r.usage as UsageLike & { iterations?: unknown }).filter(({ tok: t }) => t.in + t.cw5 + t.cw1h + t.cr + t.out + t.ws > 0);
+  if (!parts.length) return data;
   const day = manilaDay(r.at);
-  const days = { ...data.days, [day]: { ...data.days[day], [fam]: addTok(data.days[day]?.[fam], t) } };
+  const dayRow = { ...data.days[day] };
+  for (const { model, tok } of parts) {
+    const fam = familyOf(model);
+    dayRow[fam] = addTok(dayRow[fam], tok);
+  }
+  const days = { ...data.days, [day]: dayRow };
   const keys = Object.keys(days).sort();
   for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_DAYS))) delete days[k];
   let turns = data.turns;
   const id = r.tag?.startsWith('turn:') ? r.tag.slice(5) : '';
   if (id) {
+    const add = parts.reduce((a, p) => a + p.tok.usd, 0);
+    const opus = parts.some((p) => familyOf(p.model) === 'opus');
     const i = turns.findIndex((x) => x.id === id);
     const prev = i >= 0 ? turns[i] : { id, usd: 0, opus: false, at: r.at };
-    const next = { ...prev, usd: prev.usd + t.usd, opus: prev.opus || fam === 'opus' };
+    const next = { ...prev, usd: prev.usd + add, opus: prev.opus || opus };
     turns = i >= 0 ? turns.map((x, j) => (j === i ? next : x)) : [...turns, next].slice(-KEEP_TURNS);
   }
   return { ...data, days, turns };
@@ -239,7 +271,8 @@ export function loadMeter(): Promise<void> {
         emit();
       })
       .catch(() => {
-        loaded = true;
+        // 못 읽었으면 다음에 다시 읽는다(그동안 한도는 모른다 → 막지 않음).
+        loading = null;
       });
   }
   return loading;
@@ -254,7 +287,16 @@ function flush(): Promise<void> {
       const patches = pendingPatch;
       pending = [];
       pendingPatch = [];
-      let base = parseMeter(await AsyncStorage.getItem(METER_KEY).catch(() => null));
+      let raw: string | null;
+      try {
+        raw = await AsyncStorage.getItem(METER_KEY);
+      } catch {
+        // 못 읽었으면 쓰지 않는다(빈 값으로 덮어 기록·한도를 지우지 않게). 다음에 다시.
+        pending = [...recs, ...pending];
+        pendingPatch = [...patches, ...pendingPatch];
+        return;
+      }
+      let base = parseMeter(raw);
       for (const r of recs) base = addUsage(base, r);
       for (const p of patches) base = p(base);
       // 저장하는 사이에 새로 들어온 몫도 화면 값에는 넣어 둔다(다음 저장 때 적힌다).
