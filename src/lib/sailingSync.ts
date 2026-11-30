@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import * as company from './company';
 import type { StoreActions } from './store';
 import type { Sailing } from './types';
@@ -5,7 +7,8 @@ import type { Sailing } from './types';
 /**
  * 선사 사이트에서 매일 수집돼 서버에 적재된 선편(kf_carrier_schedule)을 읽어, 도로시의 출항 스케줄
  * (Sailing)로 자동 공급한다. 폰이 사이트를 직접 긁지 않고 서버만 읽는다. 중복·알림 중복은
- * store.upsertAutoSailings가 carrier+voyageNo 키로 막는다.
+ * store.upsertAutoSailings가 sailingKey(선사+선박명+항차+출발항, 선박명이 없으면 선사+항차+ETD)로 막는다
+ * (sailingKey.ts). 같은 항차 번호를 여러 배가 쓰므로 항차 번호만으로는 키가 되지 않는다.
  */
 
 const str = (v: unknown): string => (v == null ? '' : String(v)).trim();
@@ -108,6 +111,7 @@ export type SailingSyncResult = {
  */
 export async function syncCarrierSchedule(actions: StoreActions): Promise<SailingSyncResult> {
   const { rows, truncated } = await company.fetchUpcomingCarrierRows();
+  await saveCarrierFreshness(carrierFreshness(rows)).catch(() => {});
   const today = new Date();
   const candidates = rows
     .map((r) => rowToSailing(r, today))
@@ -120,4 +124,63 @@ export async function syncCarrierSchedule(actions: StoreActions): Promise<Sailin
 /** 동기화 결과 뒤에 붙일 '다 못 받음' 안내(없으면 ''). */
 export function truncatedNote(r: SailingSyncResult): string {
   return r.truncated ? ' 선편이 많아 일부(200건)만 받았어요.' : '';
+}
+
+// ── 선사별 마지막 수집 시각: 빠진 선사(ONE·HMM 등)가 조용히 없는 것처럼 보이지 않게 ──
+
+/** 사장님이 받아 보려는 선사. 이 중 서버에 행이 없는 선사는 '수집 안 됨'으로 보인다. */
+export const EXPECTED_CARRIERS = ['KMTC', 'HMM', 'ONE'];
+const FRESHNESS_KEY = 'dorothy.carrierFreshness';
+
+/** 선사 → 서버 행의 가장 늦은 scraped_at(행이 들어오거나 바뀐 때). 시각이 없는 행만 있으면 ''. */
+export type CarrierFreshness = { syncedAt: string; carriers: Record<string, string> };
+
+/** 서버 행들에서 선사별 가장 늦은 수집 시각을 고른다(순수 함수). */
+export function carrierFreshness(rows: Record<string, unknown>[], now = new Date()): CarrierFreshness {
+  const carriers: Record<string, string> = {};
+  for (const r of rows) {
+    const c = firstStr(r, ['carrier', 'line', 'scac']).toUpperCase();
+    if (!c) continue;
+    const at = firstStr(r, ['scraped_at', 'fetched_at', 'updated_at']);
+    if (!(c in carriers) || at > carriers[c]) carriers[c] = at;
+  }
+  return { syncedAt: now.toISOString(), carriers };
+}
+
+async function saveCarrierFreshness(f: CarrierFreshness): Promise<void> {
+  await AsyncStorage.setItem(FRESHNESS_KEY, JSON.stringify(f));
+}
+
+/** 마지막 동기화 때 저장한 선사별 수집 시각(없으면 null). */
+export async function loadCarrierFreshness(): Promise<CarrierFreshness | null> {
+  try {
+    const raw = await AsyncStorage.getItem(FRESHNESS_KEY);
+    const v = raw ? (JSON.parse(raw) as CarrierFreshness) : null;
+    return v && typeof v === 'object' && v.carriers && typeof v.carriers === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 화면에 보일 선사별 한 줄: 'KMTC 11/29 14:05 갱신(서버 시각)' / 'HMM 수집 안 됨'. 저장된 서버 시각이 없으면
+ * 자동 수집된 배가 앱에 처음 들어온 시각(createdAt)으로 대신하고 그렇다고 밝힌다. 추측으로 채우지 않는다.
+ */
+export function carrierStatusLines(saved: CarrierFreshness | null, sailings: Pick<Sailing, 'carrier' | 'source' | 'createdAt'>[]): string[] {
+  const fromApp: Record<string, string> = {};
+  for (const s of sailings) {
+    if (s.source !== 'auto') continue;
+    const c = (s.carrier ?? '').trim().toUpperCase();
+    if (c && (!(c in fromApp) || s.createdAt > fromApp[c])) fromApp[c] = s.createdAt;
+  }
+  const names = [...EXPECTED_CARRIERS, ...Object.keys(saved?.carriers ?? {}), ...Object.keys(fromApp)].filter((c, i, a) => a.indexOf(c) === i);
+  const hm = (iso: string) => {
+    const m = iso.match(/^\d{4}-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}:${m[4]}` : iso.slice(0, 16);
+  };
+  return names.map((c) => {
+    if (saved && c in saved.carriers) return saved.carriers[c] ? `${c} ${hm(saved.carriers[c])} 갱신(서버 시각)` : `${c} 수집됨(시각 모름)`;
+    if (!saved && c in fromApp) return `${c} ${hm(new Date(Date.parse(fromApp[c]) + 8 * 3600_000).toISOString())}에 앱에 들어옴(마닐라 시각)`;
+    return `${c} 수집 안 됨`;
+  });
 }

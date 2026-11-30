@@ -1,4 +1,4 @@
-import type { ErrorBoundaryProps } from 'expo-router';
+import { router, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Pressable, Text, useColorScheme, View } from 'react-native';
@@ -36,10 +36,24 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       <Text style={{ fontSize: 34 }}>😵‍💫</Text>
       <Text style={{ color: fg, fontSize: 18, fontWeight: '800', textAlign: 'center' }}>이 화면에서 문제가 생겼어요</Text>
       <Text style={{ color: sub, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
-        잠깐 멈췄어요. 아래 버튼으로 다시 시도하거나, 다른 탭으로 갔다가 돌아와 주세요. 저장된 데이터(기억·할 일·대화)는 안전해요.
+        잠깐 멈췄어요. 아래 버튼으로 다시 시도하거나, 설정을 열어 주세요(대화 기록 지우기는 설정 → 데이터에 있어요). 저장된 데이터(기억·할 일·대화)는 안전해요.
       </Text>
       <Pressable onPress={retry} style={{ backgroundColor: '#6C8EF5', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12 }}>
         <Text style={{ color: '#ffffff', fontWeight: '800' }}>다시 시도</Text>
+      </Pressable>
+      {/* 대화 화면이 계속 멈추면 다시 시도해도 같은 화면이 열린다: 설정으로 바로 간다(A 화면엔 다른 탭이 없다). */}
+      <Pressable
+        onPress={() => {
+          try {
+            router.navigate('/settings');
+          } catch {
+            // 내비게이터가 아직 없으면 아래 retry가 다시 그린다.
+          }
+          retry();
+        }}
+        style={{ borderWidth: 1, borderColor: '#6C8EF5', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 11 }}
+      >
+        <Text style={{ color: '#6C8EF5', fontWeight: '800' }}>설정 열기</Text>
       </Pressable>
       <Text style={{ color: sub, fontSize: 11, textAlign: 'center' }} numberOfLines={3}>
         {String(error?.message || error || '알 수 없는 오류')}

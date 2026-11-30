@@ -1,4 +1,4 @@
-import { useContext, useMemo } from 'react';
+import { memo, useContext, useMemo } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { openCiteUrl } from '../lib/citeLink';
@@ -54,10 +54,12 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
 function Table({ header, rows, align, color, size, fit }: { header: string[] | null; rows: string[][]; align: Align[]; color: string; size: number; fit?: number }) {
   const fs = size - 1;
   const selectable = useContext(MessagePressContext) == null;
-  const all = header ? [header, ...rows] : rows;
-  // 금액·숫자 열은 머리글까지 오른쪽 정렬, 이미지로 맞출 때도 덜 줄인다.
-  const numeric = numericColumns(rows, all[0]?.length ?? 0);
-  const widths = tableWidths(all, fs, { fit, rigid: numeric });
+  // 금액·숫자 열은 머리글까지 오른쪽 정렬, 이미지로 맞출 때도 덜 줄인다. 폭 계산은 표가 바뀔 때만.
+  const { all, numeric, widths } = useMemo(() => {
+    const all = header ? [header, ...rows] : rows;
+    const numeric = numericColumns(rows, all[0]?.length ?? 0);
+    return { all, numeric, widths: tableWidths(all, fs, { fit, rigid: numeric }) };
+  }, [header, rows, fs, fit]);
   const grid = (
     <View style={styles.table}>
       {all.map((r, ri) => {
@@ -91,9 +93,9 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
  * `fit`: draw tables to fit this width (px) instead of scrolling sideways — for the off-screen card
  * that 🖼️ 이미지 captures as a PNG.
  */
-export function Markdown({ text, color, size = 15, fit }: { text: string; color: string; size?: number; fit?: number }) {
+export const Markdown = memo(function Markdown({ text, color, size = 15, fit }: { text: string; color: string; size?: number; fit?: number }) {
   const lh = size * 1.5;
-  const blocks = useMemo(() => parseBlocks(text), [text]);
+  const blocks = useMemo(() => parseBlocks(String(text ?? '')), [text]);
   // 대화 말풍선 안이면 길게 누르기가 메뉴를 연다: OS 글자 선택은 끈다.
   const selectable = useContext(MessagePressContext) == null;
 
@@ -154,7 +156,7 @@ export function Markdown({ text, color, size = 15, fit }: { text: string; color:
       })}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   li: { flexDirection: 'row', gap: 7, alignItems: 'flex-start' },

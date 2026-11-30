@@ -6,6 +6,7 @@
 import { getStoredCalls, isMissed } from './calls';
 import * as company from './company';
 import { collectMessages, getSms } from './inbox';
+import { manilaDayKey } from './manilaTime';
 
 export type Overnight = { kakao: number; sms: number; missed: number };
 
@@ -253,7 +254,8 @@ export async function companyDashboard(): Promise<Dashboard | null> {
 // ── Funds & monthly P&L (dorothy_finance.php), per currency to match the admin accounting page ──
 export type Money = { currency: string; amount: number };
 export type ExpenseCat = { currency: string; items: { category: string; amount: number }[] };
-export type MonthRow = { ym: string; revenue: Money[]; expense: Money[]; net: Money[] };
+/** One month of the 6-month table; a *Missing flag = the server's calculation failed for that cell. */
+export type MonthRow = { ym: string; revenue: Money[]; expense: Money[]; net: Money[]; revenueMissing?: boolean; expenseMissing?: boolean; netMissing?: boolean };
 export type Finance = {
   asOf: string;
   month: string;
@@ -267,21 +269,48 @@ export type Finance = {
   net: Money[]; // 이번 달 손익
   expenseByCategory: ExpenseCat[]; // 이번 달 지출(통장) 분류별, 통화별
   months: MonthRow[]; // 최근 6개월 결산
-  /** true when the server sent no 매출/지출 object (its calculation failed) — show '못 불러왔어요', not '없음'. */
+  /** true when the server's calculation for that section failed (no object, an {error} object, or only
+   *  nulls) — show '못 불러왔어요', not '없음'. '없음' is only for a real empty result. */
   revenueMissing?: boolean;
   expenseMissing?: boolean;
+  fundsMissing?: boolean;
+  netMissing?: boolean;
+  depositsMissing?: boolean;
+  withdrawalsMissing?: boolean;
+  categoriesMissing?: boolean;
+  monthsMissing?: boolean;
 };
 
-/** {PHP:x, KRW:y} → [{currency,amount}], PHP first, dropping missing currencies. */
-function moneyList(o: unknown): Money[] {
-  if (!o || typeof o !== 'object') return [];
+/**
+ * Whether a dorothy_finance.php section failed: section() sends {error: …} when it throws, a missing
+ * calculation comes as null, and the net block is {PHP: null, KRW: null} when its source failed. An
+ * empty PHP array arrives as [] or {} and is a real empty result, not a failure.
+ */
+export function sectionFailed(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0 && v.every((x) => x === null);
+  if (!v || typeof v !== 'object') return true;
+  const rec = v as Row;
+  if ('error' in rec) return true;
+  const vals = Object.values(rec);
+  return vals.length > 0 && vals.every((x) => x === null);
+}
+
+/**
+ * {PHP:x, KRW:y} → [{currency,amount}], PHP first, dropping missing currencies. Only 3-letter currency
+ * codes with a numeric value count: the server puts counts next to the money (other.storage.contracts,
+ * other.fcl.bills) and those must never show up as an amount. dropZero leaves out 0 amounts.
+ */
+function moneyList(o: unknown, opts: { dropZero?: boolean } = {}): Money[] {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return [];
   const rec = o as Row;
-  const order = ['PHP', 'KRW', ...Object.keys(rec).filter((k) => k !== 'PHP' && k !== 'KRW')];
+  const codes = Object.keys(rec).filter((k) => /^[A-Z]{3}$/.test(k));
+  const order = [...codes.filter((k) => k === 'PHP'), ...codes.filter((k) => k === 'KRW'), ...codes.filter((k) => k !== 'PHP' && k !== 'KRW')];
   const out: Money[] = [];
   for (const cur of order) {
-    if (!(cur in rec)) continue;
     const n = int(rec[cur]);
-    if (n !== null) out.push({ currency: cur, amount: n });
+    if (n === null || !Number.isFinite(n)) continue;
+    if (opts.dropZero && Math.abs(n) < 0.005) continue;
+    out.push({ currency: cur, amount: n });
   }
   return out;
 }
@@ -298,7 +327,7 @@ export async function companyFinance(ym?: string): Promise<Finance | null> {
 /** Parses a dorothy_finance.php payload (pure; throws on a payload that is not a JSON object). */
 export function parseFinance(text: string): Finance {
   const d = JSON.parse(text) as Row;
-  const cash = (d.cash_in_out as Row) ?? {};
+  const cash = (d.cash_in_out && typeof d.cash_in_out === 'object' ? d.cash_in_out : null) as Row | null;
   return {
     asOf: str(d.as_of),
     month: str(d.month),
@@ -309,10 +338,16 @@ export function parseFinance(text: string): Finance {
       .filter((a) => a.name !== ''),
     revenue: moneyList(d.revenue),
     expense: moneyList(d.expense),
-    revenueMissing: !d.revenue || typeof d.revenue !== 'object',
-    expenseMissing: !d.expense || typeof d.expense !== 'object',
-    deposits: moneyList(cash.income),
-    withdrawals: moneyList(cash.expense),
+    revenueMissing: sectionFailed(d.revenue),
+    expenseMissing: sectionFailed(d.expense),
+    fundsMissing: sectionFailed(d.funds),
+    netMissing: sectionFailed(d.net),
+    depositsMissing: sectionFailed(cash) || sectionFailed(cash?.income),
+    withdrawalsMissing: sectionFailed(cash) || sectionFailed(cash?.expense),
+    categoriesMissing: sectionFailed(d.expense_by_category),
+    monthsMissing: !Array.isArray(d.months),
+    deposits: moneyList(cash?.income),
+    withdrawals: moneyList(cash?.expense),
     net: moneyList(d.net),
     expenseByCategory: ['PHP', 'KRW']
       .map((cur) => ({
@@ -327,6 +362,9 @@ export function parseFinance(text: string): Finance {
       revenue: moneyList(m.revenue),
       expense: moneyList(m.expense),
       net: moneyList(m.net),
+      revenueMissing: sectionFailed(m.revenue),
+      expenseMissing: sectionFailed(m.expense),
+      netMissing: sectionFailed(m.net),
     })),
   };
 }
@@ -400,7 +438,15 @@ export type Receivables = {
   items: ReceivableItem[]; // that customer's unpaid shipments
   /** Full calls only (newer server): storage and FCL dues, and the per-currency total that equals the
    *  balance-sheet receivable (shipments + storage + FCL). null when the server did not send them. */
-  extra: { storage: Money[]; fcl: Money[]; grandTotal: Money[] } | null;
+  extra: {
+    storage: Money[];
+    fcl: Money[];
+    grandTotal: Money[];
+    /** The server could not compute that part (it sent {error} or null) — say so, never '없음'. */
+    storageMissing: boolean;
+    fclMissing: boolean;
+    grandTotalMissing: boolean;
+  } | null;
 };
 /** ok = exact data; old_server = the server does not know mode=receivables yet; error = could not load. */
 export type ReceivablesResult = { kind: 'ok'; data: Receivables } | { kind: 'old_server' } | { kind: 'error' };
@@ -461,12 +507,17 @@ export function parseReceivables(text: string): Receivables | null {
       }))
       .filter((x) => x.customerId > 0 && x.byCurrency.length > 0),
     unpriced: int((rv.counts as Row)?.unpriced) ?? 0,
+    // A newer server sends other + grand_total on a full call (grand_total is null when storage or FCL
+    // failed); an older one sends neither. Zero dues are left out so storage's fixed KRW:0 never shows.
     extra:
-      rv.grand_total && typeof rv.grand_total === 'object'
+      (rv.other && typeof rv.other === 'object') || (rv.grand_total && typeof rv.grand_total === 'object')
         ? {
-            storage: moneyList((rv.other as Row | undefined)?.storage),
-            fcl: moneyList((rv.other as Row | undefined)?.fcl),
+            storage: moneyList((rv.other as Row | undefined)?.storage, { dropZero: true }),
+            fcl: moneyList((rv.other as Row | undefined)?.fcl, { dropZero: true }),
             grandTotal: moneyList(rv.grand_total),
+            storageMissing: sectionFailed((rv.other as Row | undefined)?.storage),
+            fclMissing: sectionFailed((rv.other as Row | undefined)?.fcl),
+            grandTotalMissing: sectionFailed(rv.grand_total),
           }
         : null,
     customer: c && typeof c === 'object' ? { customerId: int(c.customer_id) ?? 0, name: str(c.name), nameEn: str(c.name_en) } : null,
@@ -499,7 +550,7 @@ export async function companyReceivables(opts: { customerId?: number; fresh?: bo
     return { kind: 'ok', data: receivablesMemo.data };
   }
   try {
-    const text = await company.fetchCompanyReceivables(opts.customerId);
+    const text = await company.fetchCompanyReceivables(opts.customerId, { fresh: !!opts.fresh });
     const data = parseReceivables(text);
     if (!data) {
       const d = JSON.parse(text) as Row;
@@ -514,27 +565,39 @@ export async function companyReceivables(opts: { customerId?: number; fresh?: bo
 }
 
 const moneyJoin = (list: Money[]) => (list.length ? list.map(money).join(' · ') : '없음');
+/** What Dorothy reads for a section the server failed to compute: never a number, never '없음'. */
+export const FAILED_SECTION = '못 불러왔어요(서버 계산 실패 — 숫자를 말하지 말 것)';
+const moneyOrFail = (list: Money[], failed: boolean | undefined) => (failed ? FAILED_SECTION : moneyJoin(list));
 
 /**
  * The finance payload as short Korean lines for Dorothy (chat tool, briefing, weekly report). Every
  * amount keeps its own currency; ₱ and ₩ are never added together.
  */
-export function financeBrief(f: Finance, opts: { accounts?: boolean; months?: boolean } = {}): string {
+export function financeBrief(f: Finance, opts: { accounts?: boolean; months?: boolean; now?: Date } = {}): string {
   const L: string[] = [];
+  // Revenue/expense/net and the bank in/out follow the asked month (ym); funds is always the balance now.
+  const thisYm = manilaDayKey(opts.now ?? new Date()).slice(0, 7);
+  const span = /^\d{4}-\d{2}$/.test(f.month) && f.month !== thisYm ? f.month : '이번 달';
   L.push(`[자금·손익] ${f.month} 기준 (회사 회계 화면과 같은 숫자, 서버 시각 ${f.asOf || '알 수 없음'}). ₱와 ₩는 따로 말하고 절대 더하지 않음.`);
-  L.push(`- 지금 자금: ${moneyJoin(f.funds)}`);
-  L.push(`- 이번 달 매출: ${moneyJoin(f.revenue)}`);
-  L.push(`- 이번 달 지출: ${moneyJoin(f.expense)}`);
-  L.push(`- 이번 달 손익(매출−지출): ${moneyJoin(f.net)}`);
-  L.push(`- 이번 달 통장 입금: ${moneyJoin(f.deposits)} / 출금: ${moneyJoin(f.withdrawals)} (현금 기준이라 매출·지출과 다를 수 있음)`);
+  L.push(`- 지금 자금: ${moneyOrFail(f.funds, f.fundsMissing)}`);
+  L.push(`- ${span} 매출: ${moneyOrFail(f.revenue, f.revenueMissing)}`);
+  L.push(`- ${span} 지출: ${moneyOrFail(f.expense, f.expenseMissing)}`);
+  L.push(`- ${span} 손익(매출−지출): ${moneyOrFail(f.net, f.netMissing)}`);
+  L.push(
+    `- ${span} 통장 입금: ${moneyOrFail(f.deposits, f.depositsMissing)} / 출금: ${moneyOrFail(f.withdrawals, f.withdrawalsMissing)} (현금 기준이라 매출·지출과 다를 수 있음)`,
+  );
+  if (f.categoriesMissing) L.push(`- ${span} 지출 분류: ${FAILED_SECTION}`);
   for (const c of f.expenseByCategory) {
-    L.push(`- 이번 달 ${c.currency === 'PHP' ? '₱' : '₩'} 지출 분류(통장 기준) 상위: ${c.items.slice(0, 6).map((i) => `${i.category} ${money({ currency: c.currency, amount: i.amount })}`).join(', ')}`);
+    L.push(`- ${span} ${c.currency === 'PHP' ? '₱' : '₩'} 지출 분류(통장 기준) 상위: ${c.items.slice(0, 6).map((i) => `${i.category} ${money({ currency: c.currency, amount: i.amount })}`).join(', ')}`);
   }
   if (opts.accounts) {
     for (const a of f.accounts) L.push(`- 계좌 ${a.name}: ${money({ currency: a.currency, amount: a.balance })}`);
   }
-  if (opts.months !== false && f.months.length) {
-    L.push(`- 월별 손익: ${f.months.map((m) => `${m.ym} ${moneyJoin(m.net)}`).join(' / ')}`);
+  if (opts.months !== false) {
+    if (f.monthsMissing) L.push(`- 월별 손익: ${FAILED_SECTION}`);
+    else if (f.months.length) {
+      L.push(`- 월별 손익: ${f.months.map((m) => `${m.ym} ${m.netMissing ? '못 불러옴' : moneyJoin(m.net)}`).join(' / ')}`);
+    }
   }
   return L.join('\n');
 }
@@ -553,8 +616,8 @@ export function receivablesBrief(r: Receivables, maxCustomers = 15): string {
   L.push(`[미수금] 받을 돈, 서버가 실제 영수증 계산으로 냄(서버 시각 ${r.asOf || '알 수 없음'}). 경과일은 창고 도착일부터. ₱와 ₩는 따로.`);
   L.push(`- 화물 미수 합계: ${r.totals.length ? r.totals.map(agingText).join(' / ') : '없음'}`);
   if (r.extra) {
-    L.push(`- 그 밖에 보관료 미수 ${moneyJoin(r.extra.storage)} · FCL 미수 ${moneyJoin(r.extra.fcl)}`);
-    L.push(`- 전체 미수(화물+보관료+FCL, 재무상태표 미수금과 같은 기준): ${moneyJoin(r.extra.grandTotal)}`);
+    L.push(`- 그 밖에 보관료 미수 ${moneyOrFail(r.extra.storage, r.extra.storageMissing)} · FCL 미수 ${moneyOrFail(r.extra.fcl, r.extra.fclMissing)}`);
+    L.push(`- 전체 미수(화물+보관료+FCL, 재무상태표 미수금과 같은 기준): ${moneyOrFail(r.extra.grandTotal, r.extra.grandTotalMissing)}`);
   }
   const list = r.customers.slice(0, Math.max(0, maxCustomers));
   if (list.length) {

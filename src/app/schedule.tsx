@@ -1,10 +1,10 @@
 import { useFocusEffect, useNavigation } from 'expo-router';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card } from '../components/ui';
 import { companyConfigured, triggerCarrierFetch } from '../lib/company';
-import { syncCarrierSchedule, truncatedNote } from '../lib/sailingSync';
+import { carrierStatusLines, CarrierFreshness, loadCarrierFreshness, syncCarrierSchedule, truncatedNote } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import type { Sailing } from '../lib/types';
 import { useTheme } from '../lib/theme';
@@ -25,7 +25,14 @@ export default function Schedule() {
   const [cursor, setCursor] = useState(() => new Date());
   const [selected, setSelected] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [freshness, setFreshness] = useState<CarrierFreshness | null>(null);
   const lastSync = useRef(0);
+
+  // 선사별 마지막 수집 시각(동기화 때 저장). 동기화가 끝날 때마다 다시 읽는다.
+  useEffect(() => {
+    if (!syncing) loadCarrierFreshness().then(setFreshness).catch(() => {});
+  }, [syncing]);
+  const carrierLines = useMemo(() => carrierStatusLines(freshness, sailings), [freshness, sailings]);
 
   useLayoutEffect(() => {
     navigation.setOptions({ title: '출항 스케줄' });
@@ -101,6 +108,9 @@ export default function Schedule() {
         <Pressable onPress={() => doSync(false)} disabled={syncing} style={[styles.refresh, { borderColor: t.border, backgroundColor: t.card }]}>
           {syncing ? <ActivityIndicator size="small" color={t.accent} /> : <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>🔄 선사 새로고침</Text>}
         </Pressable>
+      )}
+      {companyConfigured() && (
+        <Text style={{ color: t.subtext, fontSize: 12, width: '100%', textAlign: 'center' }}>{`선사별 수집: ${carrierLines.join(' · ')}`}</Text>
       )}
     </View>
   );
