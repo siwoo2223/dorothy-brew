@@ -3,8 +3,8 @@ import { router } from 'expo-router';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useKeyboardState } from 'react-native-keyboard-controller';
 
+import { useKeyboardHeight } from '../lib/keyboardPad';
 import { handOffToChat, type DraftHandoff } from '../lib/draftHandoff';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
@@ -44,7 +44,7 @@ export function ComposerDock({ state, insets }: BottomTabBarProps) {
   const t = useTheme();
   const { state: app } = useStore();
   const route = state.routes[state.index]?.name ?? '';
-  const keyboard = useKeyboardState((k) => k.isVisible);
+  const keyboard = useKeyboardHeight() > 0;
   const hidden = NO_DOCK.has(route) || keyboard;
   const [canListen] = useState(() => voiceInputAvailable());
 
