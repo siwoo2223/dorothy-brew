@@ -25,8 +25,8 @@ export type ChatRate = {
   combinedCount: number;
 } | null;
 
-// 사장님이 고른 환전방 기본값(부분 일치). 설정에서 바꿀 수 있다.
-const DEFAULT_FX_ROOMS = ['손대손', '환전/호텔방'];
+// 환전방 기본값은 없다(공개 저장소라 실제 방 이름을 적지 않는다). 설정 → 단톡방 환율 방에서 사장님이 넣은 방만 본다.
+const DEFAULT_FX_ROOMS: string[] = [];
 
 const NAVER_URLS = [
   'https://m.stock.naver.com/front-api/marketIndex/prices?category=exchange&reutersCode=FX_PHPKRW&page=1&pageSize=1',
@@ -104,7 +104,7 @@ export async function naverPhpKrw(): Promise<NaverRate> {
 // 숫자 경계를 지키고 날짜·수량·시각(25일, 2500만, 24시 …)은 버리며, 소수점 값을 우선한다.
 
 /**
- * 단톡방 평균 환율: 사장님이 고른 환전방(기본 2곳)에서만, 최근 days일 메시지 알림의 환율 숫자를 모아
+ * 단톡방 평균 환율: 사장님이 설정에서 고른 환전방에서만, 최근 days일 메시지 알림의 환율 숫자를 모아
  * 방별로 평균을 낸다(두 개의 평균 + 합친 평균). 메시지 권한이 없거나 환율 언급이 없으면 null.
  * 방마다 최근 20건만 쓴다. 지어내지 않는다.
  */
@@ -114,6 +114,7 @@ export async function chatAverageRate(days = 14): Promise<ChatRate> {
   try {
     const raw = await AsyncStorage.getItem('dorothy.fxRooms');
     if (raw) { const arr = JSON.parse(raw); if (Array.isArray(arr) && arr.length) fxRooms = arr; }
+    if (!fxRooms.length) return null; // 고른 방이 없으면 읽지 않는다
     const st = await inbox.inboxStatus();
     if (!st.messages) return null;
     msgs = await inbox.getMessages(Date.now() - days * 86400000, 1500);

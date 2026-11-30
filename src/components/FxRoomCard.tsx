@@ -6,9 +6,6 @@ import { inboxSupported, notificationAccessGranted } from '../lib/inbox';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
-// 사장님이 쓰는 환전방(부분 일치로 찾음). 방 이름이 길어 핵심 단어만 넣는다.
-const PRESETS = ['손대손', '환전/호텔방'];
-
 /**
  * "단톡방 평균 환율": 여기 적은 방(환전방)에서만 올라온 환율 숫자를 모아 자금·손익 화면에서
  * 방별 평균 + 합친 평균으로 보여준다. 메시지 원문은 저장하지 않는다. Android만(알림 접근 필요).
@@ -48,15 +45,7 @@ export function FxRoomCard() {
       <Input value={input} onChangeText={setInput} placeholder="방 이름(일부) 입력 후 추가" autoCapitalize="none" onSubmitEditing={() => add(input)} />
       <Button label="방 추가" variant="ghost" onPress={() => add(input)} disabled={!input.trim()} />
 
-      <Body muted>자주 쓰는 방:</Body>
-      <View style={styles.wrap}>
-        {PRESETS.filter((p) => !rooms.includes(p)).map((p) => (
-          <Pressable key={p} onPress={() => add(p)} style={[styles.chip, { backgroundColor: t.card, borderColor: t.border }]}>
-            <Text style={{ color: t.text }}>+ {p}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <Body muted>방 이름 전체가 아니라 핵심 단어(예: &apos;손대손&apos;, &apos;환전/호텔방&apos;)만 넣어도 부분 일치로 찾아요.</Body>
+      <Body muted>방 이름 전체가 아니라 핵심 단어(예: &apos;환전&apos;)만 넣어도 부분 일치로 찾아요.</Body>
     </Card>
   );
 }

@@ -11,13 +11,13 @@ import { describeError } from '../lib/assistant';
 import { CallRecord, isMissed, syncCalls, todaysCalls } from '../lib/calls';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { openDialer, openSmsDraft } from '../lib/contacts';
-import { handOffToChat } from '../lib/draftHandoff';
+import { useFollowupDraft } from '../lib/followupDraft';
+import { waitingItems } from '../layouts/a/logic';
 import {
   awaitingDueLabel,
   awaitingIsNow,
   cachedTodayEvents,
   companyWeek,
-  followupDraftPrompt,
   isAwaiting,
   freshTodayEvents,
   manilaDateLabel,
@@ -41,9 +41,6 @@ import { Theme, useTheme } from '../lib/theme';
 import type { Followup, Task } from '../lib/types';
 import { speak, stopSpeaking, useSpeaking } from '../lib/voice';
 
-// 저녁엔 하루를 마무리하며 '놓친 것'을 점검하도록 도로시에게 보낼 글(입력칸에만 넣는다 — 보내기는 사장님이).
-const MISSED_REVIEW =
-  '오늘 내가 놓친 게 있는지 점검해줘. 기한이 오늘이거나 지난 할 일, 아직 회신 안 한 사람, 등록 안 한 할 일 후보, 부재중 전화를 짧게 모아서 내일로 넘길지 지금 처리할지 알려줘. 없으면 "오늘 놓친 건 없어요"라고만 해줘.';
 /**
  * 전화로 갚을 회신(부재중 전화에서 온 것)은 '연락 대기'에, 나머지 회신은 '지금 할 일'에. 받을 것은 따로.
  * 통화 요약에서 찾아 등록한 할 일(출처 '통화: 상대')은 전화 회신이 아니라 해 줄 일이라 '지금 할 일'에.
@@ -69,6 +66,7 @@ export default function Today() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { state, loaded, getState, actions } = useStore();
+  const draft = useFollowupDraft();
   const params = useLocalSearchParams<{ brief?: string }>();
   const speaking = useSpeaking();
 
@@ -223,10 +221,6 @@ export default function Today() {
   const endOfToday = new Date(now);
   endOfToday.setHours(23, 59, 59, 999);
   const go = (href: Href) => router.navigate(href);
-  const toChatDraft = (text: string) => {
-    handOffToChat({ text });
-    router.navigate('/chat');
-  };
 
   // ── 1. 지금 할 일 ──
   const open = state.tasks.filter((x) => !x.done && x.dueAt && Date.parse(x.dueAt) <= endOfToday.getTime());
@@ -278,8 +272,8 @@ export default function Today() {
         dot: longWait ? t.danger : t.warn,
         title: `${f.who} · ${f.what}`,
         sub: [f.source, waited ? `${waited} 회신 대기` : '회신 대기'].filter(Boolean).join(' · '),
-        label: '초안',
-        onPress: () => toChatDraft(followupDraftPrompt(f)),
+        label: draft.busyId === f.id ? '쓰는 중…' : '초안',
+        onPress: () => draft.make(f),
       };
     }),
     ...awaitingNow.map((f) => {
@@ -289,8 +283,8 @@ export default function Today() {
         dot: due.late ? t.danger : t.warn,
         title: `${f.who} · ${f.what}`,
         sub: ['받을 것', due.text || `${waitedLabel(f.createdAt, nowMs)} 기다림`, f.dueNote].filter(Boolean).join(' · '),
-        label: '재촉',
-        onPress: () => toChatDraft(followupDraftPrompt(f)),
+        label: draft.busyId === f.id ? '쓰는 중…' : '재촉',
+        onPress: () => draft.make(f),
       };
     }),
     ...deadlines.filter((d) => d.days > 0).map((d) => ({ key: d.key, dot: t.warn, title: d.title, sub: d.sub, onPress: () => go('/schedule') })),
@@ -432,6 +426,7 @@ export default function Today() {
   };
 
   const isEvening = now.getHours() >= 18;
+  const eveningItems = isEvening ? waitingItems(state, nowMs) : [];
   const companyLoading = configured && (week === null || (rcv === null && fin === null));
 
   return (
@@ -627,7 +622,22 @@ export default function Today() {
           {cal.kind === 'off' && <QuietLink t={t} text="구글 캘린더를 연결하면 오늘 일정이 보여요 · 설정" onPress={() => go('/settings')} />}
           {callsOn === false && <QuietLink t={t} text="통화 기록을 허용하면 부재중 전화도 챙겨요 · 설정" onPress={() => go('/settings')} />}
           {isEvening ? (
-            <QuietLink t={t} text="🌙 오늘 마무리 — 놓친 것 점검을 도로시 입력칸에 넣기" onPress={() => toChatDraft(MISSED_REVIEW)} />
+            // 저녁: 아직 확인을 기다리는 것(초안·받을 것·기한 지난 할 일·후보·기억)을 바로 보여 준다(요청 글 없이).
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700' }}>🌙 오늘 마무리 — 아직 남은 것</Text>
+              {eveningItems.length ? (
+                eveningItems.map((it) => (
+                  <QuietLink
+                    key={it.key}
+                    t={t}
+                    text={`${it.title}${it.value ? ` · ${it.value}` : ''}`}
+                    onPress={() => (it.turnId ? router.navigate({ pathname: '/chat', params: { turn: it.turnId } }) : go((it.href ?? '/tasks') as Href))}
+                  />
+                ))
+              ) : (
+                <Text style={{ color: t.subtext, fontSize: 12 }}>✓ 확인을 기다리는 건 없어요</Text>
+              )}
+            </View>
           ) : (
             !!state.apiKey &&
             !brief &&

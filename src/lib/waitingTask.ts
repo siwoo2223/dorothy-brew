@@ -216,14 +216,22 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
   const roomItems: w.RoomItem[] = replyRooms.map(({ r, gist }) => ({ room: r.room, app: r.app, gist, lastAt: r.lastAt }));
   const hasDrafts = drafts.length > 0;
   const text = w.digestText({ rooms: roomItems, nudges: nudgeItems, alerts: ctx.alerts, unverified, hasDrafts, now });
-  await pushIncomingChat({ id: `pt-${now.toString(36)}`, role: 'assistant', text, createdAt: new Date(now).toISOString(), drafts: drafts.length ? drafts : undefined });
+  const turnId = `pt-${now.toString(36)}`;
+  await pushIncomingChat({ id: turnId, role: 'assistant', text, createdAt: new Date(now).toISOString(), drafts: drafts.length ? drafts : undefined });
   await AsyncStorage.setItem(LAST_TURN, String(now)).catch(() => {});
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const notifications: typeof import('./notifications') = require('./notifications');
     const copy = w.notifyCopy({ rooms: roomItems, nudges: nudgeItems, hasDrafts, alerts: ctx.alerts });
-    await notifications.notifyNow('urgent', { title: copy.title, body: copy.body, url: '/chat', ai: true });
+    // 누르면 이 글로 바로 간다. 초안이 있으면 '답장 쓰기' 버튼도(그 글을 열 뿐, 보내지 않음 — 보내기는 확인 카드에서).
+    await notifications.notifyNow('urgent', {
+      title: copy.title,
+      body: copy.body,
+      url: `/chat?turn=${turnId}`,
+      ai: true,
+      ...(hasDrafts ? { categoryIdentifier: notifications.ALERT_CATEGORY, data: { turnId } } : {}),
+    });
   } catch (e) {
     logError('waiting.notify', e);
   }

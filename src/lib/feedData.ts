@@ -274,11 +274,3 @@ export function awaitingIsNow(f: Followup, now = Date.now()): boolean {
   return Number.isFinite(c) && now - c > DAY;
 }
 
-/** 회신 대기 줄의 '초안' 버튼이 입력칸에 넣을 글(보내지 않음). 받을 것이면 정중한 재촉 문구. */
-export function followupDraftPrompt(f: Followup): string {
-  if (isAwaiting(f)) {
-    const thing = f.what.replace(/\s*받기$/, '');
-    return `${f.who}님께 "${thing}" 보내 달라고 정중하게 한 번 재촉하는 문구를 내 말투로 하나 써줘. 바로 복사해서 보낼 수 있게.`;
-  }
-  return `${f.who}님에게 "${f.what}" 관련 답장 문구를 한국어로 깔끔하게 하나 써줘. 바로 복사해서 보낼 수 있게.`;
-}
