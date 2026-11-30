@@ -763,3 +763,45 @@ export async function fetchCompanyQuotePreview(q: {
   if (typeof d.rate_source !== 'string' && !d.needs && !d.ambiguous) throw new Error('회사 서버에 견적 미리보기가 아직 없어요(배포 전).');
   return d;
 }
+
+/**
+ * (wave4 PB) dorothy_report.php 옆의 다른 도로시 주소(dorothy_watch.php·dorothy_kakao_send.php·dorothy_mail.php·
+ * dorothy_call.php)를 같은 토큰 헤더로 부른다. body 가 있으면 POST JSON. 서버의 {ok:false,message} 는 그대로 돌려준다
+ * (호출부가 이유를 보여 주게). 연결 실패·토큰 거절·배포 전(404)은 한국어 오류로 던진다.
+ */
+export async function companyCall<T = Record<string, unknown>>(
+  file: string,
+  opts: { params?: Record<string, string>; body?: Record<string, unknown>; timeoutMs?: number } = {},
+): Promise<T & { ok?: boolean; error?: string; message?: string }> {
+  if (!endpointUrl || !token) {
+    throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
+  }
+  const base = endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
+  const qs = Object.entries(opts.params ?? {})
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  const url = qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: opts.body ? 'POST' : 'GET',
+      headers: { 'X-Dorothy-Token': token, Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
+      signal: ctrl.signal,
+    });
+  } catch {
+    throw new Error('회사 서버에 연결할 수 없어요(인터넷 또는 응답 늦음).');
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = await res.text();
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  if (res.status === 404 && !text.trim().startsWith('{')) throw new Error(`이 기능의 서버 파일(${file})이 아직 배포되지 않았어요.`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`회사 서버 응답을 읽지 못했어요 (${res.status}).`);
+  }
+}

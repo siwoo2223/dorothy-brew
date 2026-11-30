@@ -15,6 +15,7 @@ import { autoBackupIfDue as recordingsIfDue } from '../lib/recordings';
 import { syncCarrierSchedule } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
+import { pullDorothyEvents } from '../lib/watches';
 import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
 
@@ -111,6 +112,8 @@ export function AppStartJobs() {
             text: `⚠️ 구글 계정 ${email} 연결이 끊겼어요(구글이 다시 로그인을 요구해요). 설정 → 구글 연결에서 다시 연결해 주세요. 그동안 이 계정의 일정·메일·드라이브는 못 봐요.`,
           });
         }
+        // 회사 서버의 예약·감시 소식·사무실 PC 카톡 결과(wave4 PB)를 대화로(가벼워서 매번, 45초에 한 번까지).
+        if (companyConfigured()) await step('watchEvents', () => pullDorothyEvents());
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
         if (Date.now() - last < EVERY_MS) return;
         await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});

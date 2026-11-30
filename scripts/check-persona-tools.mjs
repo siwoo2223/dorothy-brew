@@ -32,7 +32,10 @@ while (end < src.length && !(src[end] === '`' && src[end - 1] !== '\\')) end++;
 const persona = src.slice(at + open.length, end);
 
 // Top-level tool descriptions: the text between `description:` and that tool's `input_schema:`.
-const descriptions = [...src.matchAll(/description:([\s\S]*?)input_schema:/g)].map((m) => m[1]).join('\n');
+// Only string descriptions: `description: str(input.description)` in executor code is not a tool description.
+// A match must not run past the next tool (`name: '…'`) — e.g. a parameter description in the last tool of one list
+// would otherwise run on through code to the next list's input_schema.
+const descriptions = [...src.matchAll(/description:(\s*['"`](?:(?!\bname:\s*')[\s\S])*?)input_schema:/g)].map((m) => m[1]).join('\n');
 
 // Every tool that exists: client tools declare `name: '...'`; server tools are added in code.
 const tools = new Set([...src.matchAll(/\bname:\s*'([a-z][a-z0-9_]*)'/g)].map((m) => m[1]));
@@ -43,7 +46,8 @@ const params = new Set([...src.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s*:\s
 // weight_kg, has_more), a Gmail search operator (newer_than), a map-link URL parameter (dir_action)
 // company DB column names given as examples to company_aggregate (txn_date, txn_type, customer_id)
 // and company_pattern's "owner was guessed" fields (who_guessed, app_note).
-const ALLOWED = new Set(['tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action', 'txn_date', 'txn_type', 'customer_id', 'who_guessed', 'app_note']);
+// add_watch's kind values (voyage_dates, shipment_status, carrier_sailing) are enum values, not tools.
+const ALLOWED = new Set(['voyage_dates', 'shipment_status', 'carrier_sailing', 'tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action', 'txn_date', 'txn_type', 'customer_id', 'who_guessed', 'app_note']);
 // Tools other work lanes add (they land when those branches merge). Mentioned in PERSONA on purpose.
 const PENDING = new Set([]);
 
