@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -117,6 +117,11 @@ export default function Tasks() {
           ))}
         </>
       )}
+
+      {/* (wave4 PB) 회사 서버의 예약 실행·변화 감시는 따로 화면에. 여기 반복 알림은 이 폰에서 울리기만 한다. */}
+      <Pressable onPress={() => router.navigate('/watches')} hitSlop={6} accessibilityRole="link">
+        <Text style={{ color: t.accent, fontSize: 14, fontWeight: '700' }}>👀 예약·감시 보기 (바뀌면 알려줘 · 정해진 때 정리)</Text>
+      </Pressable>
 
       {open.length === 0 && <Body muted>할 일이 없어요. 여유로운 하루 보내세요 🌿</Body>}
 

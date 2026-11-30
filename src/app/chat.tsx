@@ -1080,9 +1080,11 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates') return '';
-    recordDorothySend(a.kind === 'gmail' ? { kind: 'gmail', to: a.to, text: `${a.subject}\n${a.body}` } : { kind: 'kakao', to: a.room, text: a.text }).catch(() => {});
-    const aw = awaitingFromSend(a, getState().sailings, Date.now());
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'aiCall') return '';
+    // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
+    const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text } : a;
+    recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
+    const aw = awaitingFromSend(sent, getState().sailings, Date.now());
     // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
     if (!aw || getState().followups.some((x) => !x.done && x.direction === 'awaiting' && sameName(x.who, aw.who) && x.what === aw.what)) return '';
     const f = actions.addFollowup(aw);

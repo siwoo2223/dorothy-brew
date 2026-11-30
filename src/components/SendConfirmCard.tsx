@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'rea
 
 import { Input } from './ui';
 import { otpBlocked, type PendingAction } from '../lib/assistant';
+import { callScript } from '../lib/aiCall';
 import { redactForPublic } from '../lib/devRequestLogic';
 import { shareToKakao } from '../lib/inbox';
 import { OTP_REFUSAL } from '../lib/otp';
@@ -13,6 +14,8 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'gmail') return `메일 · ${a.to}`;
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
   if (a.kind === 'quoteRates') return '견적 단가 변경 — 저장 안 함';
+  if (a.kind === 'aiCall') return `대신 전화 · ${a.to} — 걸지 않음`;
+  if (a.kind === 'kakaoPc') return `사무실 PC 카톡 · ${a.room}`;
   return `카톡 · ${a.room}`;
 }
 
@@ -41,6 +44,8 @@ export function SendConfirmCard({
   const isDev = action.kind === 'devRequest';
   // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
   const isRates = action.kind === 'quoteRates';
+  // (wave4 PB) 사무실 PC 카톡 / 대신 전화(보류). 대신 전화는 공유로 넘기지 않는다.
+  const isCall = action.kind === 'aiCall';
   const hasSubject = isMail || isDev;
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState(action.kind === 'gmail' ? action.subject : action.kind === 'devRequest' ? action.title : '');
@@ -81,12 +86,15 @@ export function SendConfirmCard({
     }
   };
 
-  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : isRates ? '💲 견적 단가를 이렇게 바꿀까요?' : '💬 이 답장을 보낼까요?';
+  const title = isMail ? '✉️ 이 메일을 보낼까요?' : isDev ? '🛠️ 이 개발 요청을 보낼까요?' : isRates ? '💲 견적 단가를 이렇게 바꿀까요?'
+    : isCall ? '📞 (시범) AI가 대신 전화를 걸까요?' : action.kind === 'kakaoPc' ? '🖥️ 사무실 PC 카톡으로 보낼까요?' : '💬 이 답장을 보낼까요?';
   const to =
     action.kind === 'gmail' ? action.to
       : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)'
         : action.kind === 'quoteRates' ? '이 폰 · 설정 → 즉석 견적 단가'
-          : action.room;
+          : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not })}`
+            : action.kind === 'kakaoPc' ? `${action.room}\n🖥️ 사무실 PC 카카오톡(그 PC에 로그인된 계정)으로 보냄 · ${action.agentNote}`
+              : action.room;
   // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).
   const shareText = isDev ? `${subject.trim()}\n\n${text.trim()}` : text;
 
@@ -122,7 +130,7 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && !otpRefused && !isRates && (
+          {!isMail && !otpRefused && !isRates && !isCall && (
             <Pressable
               onPress={async () => {
                 // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
@@ -152,7 +160,7 @@ export function SendConfirmCard({
           {sending ? (
             <ActivityIndicator size="small" color={t.accentText} />
           ) : (
-            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : isRates ? '저장' : '보내기'}</Text>
+            <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : isRates ? '저장' : isCall ? '전화 걸기' : '보내기'}</Text>
           )}
         </Pressable>
         {!isRates && (
@@ -169,7 +177,11 @@ export function SendConfirmCard({
           ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.'
           : isRates
             ? '저장을 눌러야만 바뀌어요. 고객에게는 아무것도 보내지 않아요. 값이 다르면 취소하고 다시 말씀해 주세요.'
-            : '보내기를 눌러야만 보내져요.'}
+            : isCall
+              ? '전화 걸기를 눌러야만 걸려요. 내용 = 통화 목적(고치기로 바꿀 수 있음). 상대가 끊거나 안 받을 수 있어요.'
+              : action.kind === 'kakaoPc'
+                ? '보내기를 누르면 사무실 PC 보낼 줄에 들어가요(PC가 꺼지면 20분 뒤 저절로 취소). 결과는 대화에 알려 드려요.'
+                : '보내기를 눌러야만 보내져요.'}
       </Text>
     </View>
   );

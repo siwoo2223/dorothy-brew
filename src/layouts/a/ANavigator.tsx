@@ -163,6 +163,7 @@ export function ANavigator() {
         {/* 회의 녹음은 전체 화면(머리줄 없음), 회의 기록은 목록·상세. */}
         <Tabs.Screen name="meeting" options={{ headerShown: false, sceneStyle: { backgroundColor: theme.bg } }} />
         <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
+        <Tabs.Screen name="watches" options={{ title: '예약·감시' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
         <Tabs.Screen name="c-cargo" options={{ title: '화물' }} />

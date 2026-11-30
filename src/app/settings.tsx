@@ -10,6 +10,8 @@ import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
 import { CompanyCard } from '../components/CompanyCard';
 import { TelegramCard } from '../components/TelegramCard';
+import { MailboxCard } from '../components/MailboxCard';
+import { AiCallCard } from '../components/AiCallCard';
 import { WeeklyReportCard } from '../components/WeeklyReportCard';
 import { GoogleCard } from '../components/GoogleCard';
 import { BackupCard } from '../components/BackupCard';
@@ -135,6 +137,8 @@ export default function Settings() {
         <SheetsCard />
         <CompanyCard />
         <TelegramCard />
+        <MailboxCard />
+        <AiCallCard />
         <PricingCard />
         <WeeklyReportCard />
       </Section>
