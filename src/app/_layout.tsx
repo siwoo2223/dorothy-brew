@@ -2,7 +2,6 @@ import { router, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Pressable, Text, useColorScheme, View } from 'react-native';
-import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import '../lib/notifications';
@@ -69,10 +68,8 @@ export default function RootLayout() {
   }, []);
   return (
     <SafeAreaProvider>
-      {/* Android draws edge-to-edge, so the keyboard is tracked natively instead of by window resizing.
-          Translucent bars stated explicitly (edge-to-edge already implies them): the content fills the whole screen and
-          the keyboard height includes the navigation bar, which ChatKeyboardFrame relies on. */}
-      <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
+      {/* 키보드는 안드로이드 기본 신호로 따라간다(components/ChatKeyboardFrame). 예전 KeyboardProvider(Reanimated)는
+          대화 화면이 눌러야만 새로 그려지는 문제 때문에 뺐다. */}
         <StoreProvider>
           <StatusBar style="auto" />
           <VoiceLauncher />
@@ -85,7 +82,6 @@ export default function RootLayout() {
           {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). A = 대화가 홈 + 왼쪽 서랍(본앱 기본), B = 오늘 피드 + 아래 고정 입력창, C = 업무별 공간(도로시 v2). */}
           {LAYOUT === 'c' ? <CNavigator /> : LAYOUT === 'b' ? <BNavigator /> : <ANavigator />}
         </StoreProvider>
-      </KeyboardProvider>
     </SafeAreaProvider>
   );
 }
