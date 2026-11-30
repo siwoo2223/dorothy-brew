@@ -1,12 +1,29 @@
-import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useCallback, useLayoutEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card } from '../components/ui';
 import { ImageBlock } from '../components/ImageBlock';
-import { companyConfigured, fetchCompanyPhotos, loadCompanyConfig } from '../lib/company';
-import { boxLabel } from '../lib/homeSummary';
+import { companyConfigured, fetchCompanyPhotos, fetchCompanyQuote, loadCompanyConfig } from '../lib/company';
+import { boxLabel, money } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
+
+type Quote = { kind: 'ok'; currency: string; total: number | null; paid: number | null; outstanding: number | null; basis: string } | { kind: 'none' | 'error'; note: string };
+
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+
+/** 회사 서버 mode=quote 답 → 화면에 보일 금액(한 화물은 한 통화. 다른 통화와 더하지 않는다). */
+function readQuote(raw: string): Quote {
+  const d = JSON.parse(raw) as Record<string, unknown>;
+  if (d.ok === false) return { kind: 'error', note: String(d.error ?? '금액을 불러오지 못했어요.') };
+  if (d.found !== true) return { kind: 'none', note: String(d.message ?? '금액을 계산하지 못했어요(단가 미설정일 수 있음).') };
+  const currency = typeof d.currency === 'string' && d.currency ? d.currency : '';
+  if (!currency) return { kind: 'none', note: '통화가 없어 금액을 보여 드릴 수 없어요.' };
+  return { kind: 'ok', currency, total: num(d.total), paid: num(d.paid_amount), outstanding: num(d.outstanding), basis: typeof d.basis === 'string' ? d.basis : '' };
+}
 
 /**
  * One shipment's detail + its intake photos. Opened by tapping a row in the shipment list. Basic
@@ -15,7 +32,6 @@ import { useTheme } from '../lib/theme';
 export default function ShipmentDetail() {
   const t = useTheme();
   const navigation = useNavigation();
-  const router = useRouter();
   const p = useLocalSearchParams<{
     no?: string; customer?: string; voyage?: string; status?: string; days?: string;
     items?: string; boxes?: string; lines?: string; cbm?: string; weight?: string; unpaid?: string;
@@ -25,6 +41,7 @@ export default function ShipmentDetail() {
   const [photos, setPhotos] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [note, setNote] = useState('');
+  const [quote, setQuote] = useState<Quote | null>(null);
 
   useLayoutEffect(() => {
     navigation.setOptions({ title: no || '화물 상세' });
@@ -38,6 +55,10 @@ export default function ShipmentDetail() {
       setLoading(false);
       return;
     }
+    // 금액(영수증 계산기와 같은 서버 계산)은 사진과 따로 — 한쪽이 실패해도 다른 쪽은 보인다.
+    fetchCompanyQuote(no)
+      .then((raw) => setQuote(readQuote(raw)))
+      .catch((e) => setQuote({ kind: 'error', note: `금액을 불러오지 못했어요: ${e instanceof Error ? e.message : String(e)}` }));
     try {
       const d = JSON.parse(await fetchCompanyPhotos(no)) as { photos?: { url?: unknown }[]; found?: boolean };
       const urls = Array.isArray(d.photos) ? d.photos.map((x) => (typeof x.url === 'string' ? x.url : '')).filter(Boolean) : [];
@@ -88,13 +109,19 @@ export default function ShipmentDetail() {
         <Body muted>{note || '등록된 사진이 없어요.'}</Body>
       )}
 
-      <Pressable
-        // 입력칸에만 채운다(바로 보내지 않음) — 고치거나 ↑를 눌러야 보내진다.
-        onPress={() => router.navigate({ pathname: '/chat', params: { fill: `${no} 화물 영수증 금액(견적)이랑 미수금 정확히 계산해줘.` } })}
-        style={({ pressed }) => [styles.askBtn, { borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
-      >
-        <Text style={{ color: t.accent, fontWeight: '700' }}>💵 이 화물 영수증·금액 계산받기</Text>
-      </Pressable>
+      <Text style={[styles.section, { color: t.text }]}>💵 금액</Text>
+      {quote == null ? (
+        loading ? <View style={{ paddingVertical: 12 }}><ActivityIndicator color={t.accent} /></View> : <Body muted>{companyConfigured() ? '금액을 불러오지 못했어요.' : '회사 서버를 연결하면 금액이 보여요.'}</Body>
+      ) : quote.kind === 'ok' ? (
+        <Card>
+          {line('청구', quote.total != null ? money({ currency: quote.currency, amount: quote.total }) : '없음')}
+          {line('입금', quote.paid != null ? money({ currency: quote.currency, amount: quote.paid }) : '없음')}
+          {line('미수', quote.outstanding != null ? money({ currency: quote.currency, amount: quote.outstanding }) : '없음')}
+          {!!quote.basis && <Text style={{ color: t.subtext, fontSize: 12, marginTop: 6 }}>{quote.basis}</Text>}
+        </Card>
+      ) : (
+        <Body muted>{quote.note}</Body>
+      )}
     </ScrollView>
   );
 }
@@ -103,5 +130,4 @@ const styles = StyleSheet.create({
   container: { padding: 16, gap: 12 },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 6 },
   section: { fontSize: 15, fontWeight: '800', letterSpacing: -0.2, marginTop: 4 },
-  askBtn: { borderWidth: 1, borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginTop: 4 },
 });

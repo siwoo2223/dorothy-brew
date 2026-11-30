@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { router as appRouter, useFocusEffect, useLocalSearchParams, useRouter, type ErrorBoundaryProps } from 'expo-router';
+import { router as appRouter, useFocusEffect, useLocalSearchParams, useRouter, type ErrorBoundaryProps, type Href } from 'expo-router';
 import { Component, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Alert, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -67,12 +67,13 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
     </View>
   );
 }
-import { chat, describeError, describeToolRun, executePendingAction, PLAN_REQUEST, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
+import { chat, describeError, describeToolRun, executePendingAction, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
 import { pendingLabel, SendConfirmCard } from '../components/SendConfirmCard';
 import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
-import { planData } from '../lib/inbox';
+import { nightlyPlanTurn } from '../lib/followupDraft';
+import type { ScreenHref, ScreenName } from '../lib/screenLinks';
 import { watchShares } from '../lib/sharedIntake';
 import { deleteRecording, isOwner } from '../lib/speaker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -399,7 +400,7 @@ export default function Chat() {
     return () => clearTimeout(tm);
   }, [loaded, lastTurnId, toEnd]);
   const router = useRouter();
-  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; fill?: string; ask?: string; turn?: string }>();
+  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; turn?: string }>();
   // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
   // router.setParams가 오류를 낸다. 아래 링크 파라미터 처리는 내비게이터가 준비된 뒤에만 한다.
   const navReady = useNavReady();
@@ -673,31 +674,19 @@ export default function Chat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.voice, navReady]);
 
-  // Opened with ?plan=1 (the "내일 할 일" button or the nightly reminder): ask for tomorrow's plan
-  // with the day's messages and calls attached to this one turn.
+  // Opened with ?plan=1 (the nightly reminder): posts a short local summary for tomorrow — no API call,
+  // nothing is asked on the owner's behalf. A fuller plan comes only when he asks for it himself.
   useEffect(() => {
-    if (!params.plan || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
+    if (!params.plan || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다
     router.setParams({ plan: undefined });
     (async () => {
-      const data = await planData(getState().model === 'local' ? 2500 : 12000).catch(() => null);
-      sendRef.current(PLAN_REQUEST, false, data ?? undefined);
+      const text = await nightlyPlanTurn(getState()).catch(() => null);
+      if (!text) return;
+      actions.appendChat({ role: 'assistant', text });
+      stickToEnd();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.plan, loaded, navReady]);
-
-  // Opened with ?fill=<글> (e.g. a shipment page button): only puts the text in the input — nothing
-  // is sent until the owner edits or taps ↑ (no one-tap canned prompts).
-  useEffect(() => {
-    if (!params.fill || !navReady) return;
-    const text = params.fill;
-    router.setParams({ fill: undefined });
-    // 한 박자 뒤에 넣는다(파라미터를 지우는 렌더와 겹치지 않게). 정리 함수로 취소하지 않는다: 위 setParams가 곧바로 다시 돌린다.
-    setTimeout(() => {
-      setDraft((d) => (d.trim() ? `${d.replace(/\s*$/, '')}\n${text}` : text));
-      inputRef.current?.focus();
-    }, 80);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.fill, navReady]);
 
   // 다른 화면(오늘 피드의 줄·아래 고정 입력창)에서 넘긴 것: 글은 입력칸에만 넣고(보내지 않음),
   // 필요하면 키보드를 띄우거나 ＋ 첨부 메뉴를 연다. 매 렌더의 최신 함수를 ref로 부른다(오래된 state를 쓰지 않게).
@@ -728,15 +717,6 @@ export default function Chat() {
       return subscribeDraftHandoff(run);
     }, []),
   );
-
-  // Opened with ?ask=<질문> (e.g. a dashboard shortcut): send that exact question once.
-  useEffect(() => {
-    if (!params.ask || !loaded || !navReady) return; // 저장소를 다 읽기 전엔 기다린다(빈 상태로 보내지 않게)
-    const text = params.ask;
-    router.setParams({ ask: undefined });
-    sendRef.current(text);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.ask, loaded, navReady]);
 
   // Opened with ?call=1 after a call recording was transcribed: summarize it and pull out tasks.
   useEffect(() => {
@@ -992,6 +972,8 @@ export default function Chat() {
     const sentTurn = getState().chat[getState().chat.length - 1];
     inflight.current = { controller, turnId: sentTurn?.role === 'user' ? sentTurn.id : undefined, text, imgs, atts, wrote: [], extra, replyTo: replCtx ?? undefined, hooks };
     let usedModel: ModelChoice | undefined;
+    // open_screen·read_aloud(사장님 말에서만): 답이 끝난 뒤 화면을 열거나 소리로 읽는다.
+    const after: { open?: { href: ScreenHref; screen: ScreenName }; speak?: boolean } = {};
     const voiceReply = spoken || phase.current !== 'off';
     // 대기 모드: 답하는 동안 듣기를 멈춘다(도로시가 자기 목소리를 '도로시야'로 듣지 않게). 답한 뒤 afterReply가 다시 듣는다.
     if (phase.current !== 'off') {
@@ -1047,6 +1029,12 @@ export default function Chat() {
         // 오늘 메시지·통화 녹음 같은 자료(extra)는 남이 쓴 글이다. '화면 기준' 요약(scoped)은 아니다 — 회의 받아쓰기는 남의 말.
         outsideText: !!extra || !!scope?.outside,
         onMemoryNote: (n) => setMemNotes((l) => [...l, { note: n }]),
+        onOpenScreen: (href, screen) => {
+          after.open = { href, screen };
+        },
+        onSpeak: () => {
+          after.speak = true;
+        },
         onModel: (m) => {
           usedModel = m;
         },
@@ -1061,7 +1049,13 @@ export default function Chat() {
       actions.appendChat({ role: 'assistant', text: full, model: usedModel, ...(costTurnId ? { costTurnId } : {}) });
       // 보낸 뒤 손으로 올려 읽고 있지 않으면 답이 보이게 맨 아래로(스트리밍 없이 한 번에 온 답·도구 답 포함).
       if (!draggedSinceSend.current) stickToEnd();
-      if (voiceReply) speak(full, afterReply);
+      const go = after.open;
+      // 말로 부탁한 카메라는 연속 듣기로 연다(답은 읽지 않고 바로 — 카메라 화면이 듣는다).
+      const openNow = () => go && router.navigate(go.screen === 'camera' && voiceReply ? { pathname: '/camera', params: { voice: '1' } } : (go.href as Href));
+      const talk = voiceReply || !!after.speak;
+      // 화면을 옮기면 읽던 말이 끊기니, 읽을 답이면 다 읽고 나서 연다.
+      if (go && (go.screen === 'camera' || !talk)) openNow();
+      else if (talk) speak(full, go ? openNow : voiceReply ? afterReply : undefined);
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다

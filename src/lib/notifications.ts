@@ -216,14 +216,14 @@ export async function cancelDailyBriefing(): Promise<void> {
 
 const PLAN_ID = 'nightly-plan';
 
-/** Every evening: "shall I sort out tomorrow?" Tapping it opens the chat and asks for the plan (see NotificationRouter). */
+/** Every evening: tomorrow at a glance. Tapping it opens the chat, which posts a short local summary (no API call, nothing sent on the owner's behalf). */
 export async function scheduleNightlyPlan(hour: number): Promise<boolean> {
   if (Platform.OS === 'web') return false;
   if (!(await ensureNotificationPermission())) return false;
   await Notifications.cancelScheduledNotificationAsync(PLAN_ID).catch(() => {});
   await Notifications.scheduleNotificationAsync({
     identifier: PLAN_ID,
-    content: { title: '🌙 내일 할 일 정리할까요?', body: '오늘 받은 메시지와 통화를 보고 내일 할 일을 정리해 드릴게요.', data: { url: '/chat?plan=1' } },
+    content: { title: '🌙 내일 준비', body: '누르면 내일 할 일·답장할 곳·받을 것을 대화에 짧게 모아 드려요.', data: { url: '/chat?plan=1' } },
     trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: CHANNELS.daily },
   });
   return true;
