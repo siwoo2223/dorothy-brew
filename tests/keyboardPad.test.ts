@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { keyboardPad } from '../src/lib/keyboardPad.ts';
+import { keyboardPad } from '../src/lib/keyboardPad';
 
 test('키보드 닫힘이면 비우지 않는다', () => {
   assert.equal(keyboardPad(0, 0), 0);
