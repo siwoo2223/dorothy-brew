@@ -602,7 +602,7 @@ export default function MeetingScreen() {
             <TextInput
               value={title}
               onChangeText={setTitle}
-              placeholder="예: 손팀장 부킹 회의"
+              placeholder="예: 담당자 부킹 회의"
               placeholderTextColor={t.subtext}
               maxLength={80}
               autoFocus

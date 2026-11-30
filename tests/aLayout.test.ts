@@ -21,12 +21,12 @@ test('nothing waiting → no items', () => {
 });
 
 test('unsent reply drafts count, sent/cancelled/expired/answered ones do not', () => {
-  const owe: Followup = { id: 'wr-1', who: '윤사장님', what: '답장: 반입 언제', done: false, createdAt: iso(now - 3 * H), direction: 'owe' };
+  const owe: Followup = { id: 'wr-1', who: '강사장님', what: '답장: 반입 언제', done: false, createdAt: iso(now - 3 * H), direction: 'owe' };
   const chat = [
     turn({
       id: 't1',
       drafts: [
-        { id: 'd1', kind: 'kakao', room: '윤사장님', text: '12/02 오전 10시 전에 반입됩니다', who: '윤사장님', followupId: 'wr-1' },
+        { id: 'd1', kind: 'kakao', room: '강사장님', text: '12/02 오전 10시 전에 반입됩니다', who: '강사장님', followupId: 'wr-1' },
         { id: 'd2', kind: 'kakao', room: '김대표', text: 'x', who: '김대표', followupId: 'wr-2', status: 'sent' },
       ],
     }),
@@ -34,7 +34,7 @@ test('unsent reply drafts count, sent/cancelled/expired/answered ones do not', (
   ];
   const items = a.waitingItems({ ...empty, chat, followups: [owe] }, now);
   assert.equal(items.length, 1);
-  assert.equal(items[0].title, '윤사장님 답장');
+  assert.equal(items[0].title, '강사장님 답장');
   assert.equal(items[0].value, '3시간');
   assert.equal(items[0].tone, 'danger');
   assert.equal(items[0].turnId, 't1');
@@ -43,13 +43,13 @@ test('unsent reply drafts count, sent/cancelled/expired/answered ones do not', (
 });
 
 test('nudge drafts need an open 받을 것; late 받을 것 without a draft is listed once', () => {
-  const aw: Followup = { id: 'f1', who: '킹스푸드', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - H) };
-  const aw2: Followup = { id: 'f2', who: '국가대패', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - 2 * H) };
-  const chat = [turn({ id: 't1', drafts: [{ id: 'n1', kind: 'kakao', room: '킹스푸드', text: '패킹리스트 부탁드려요', who: '킹스푸드' }] })];
+  const aw: Followup = { id: 'f1', who: '가나푸드', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - H) };
+  const aw2: Followup = { id: 'f2', who: '누리식당', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - 2 * H) };
+  const chat = [turn({ id: 't1', drafts: [{ id: 'n1', kind: 'kakao', room: '가나푸드', text: '패킹리스트 부탁드려요', who: '가나푸드' }] })];
   const items = a.waitingItems({ ...empty, chat, followups: [aw, aw2] }, now);
   assert.deepEqual(
     items.map((i) => i.title),
-    ['킹스푸드 재촉', '국가대패 · 패킹리스트'],
+    ['가나푸드 재촉', '누리식당 · 패킹리스트'],
   );
   // 받을 것을 이미 받았으면 재촉 초안도 기다리는 게 아니다.
   assert.deepEqual(a.waitingItems({ ...empty, chat, followups: [] }, now), []);
@@ -64,8 +64,8 @@ test('tasks, candidates and memory queue', () => {
     { id: 'e', title: '끝남', done: true, createdAt: '', dueAt: iso(now - H) },
   ];
   const cands: TodoCandidate[] = [
-    { id: 'c1', title: '패킹리스트 받기', who: '김관엽', room: '통화: 김관엽 대표', createdAt: '', source: 'call' },
-    { id: 'c2', title: 'CBM 견적 문자', who: '김관엽', room: '통화: 김관엽 대표', createdAt: '', source: 'call' },
+    { id: 'c1', title: '패킹리스트 받기', who: '홍길동', room: '통화: 홍길동 대표', createdAt: '', source: 'call' },
+    { id: 'c2', title: 'CBM 견적 문자', who: '홍길동', room: '통화: 홍길동 대표', createdAt: '', source: 'call' },
   ];
   const chat = [turn({ id: 'tc', todoIds: ['c1', 'c2'] })];
   const items = a.waitingItems({ ...empty, chat, tasks, todoCandidates: cands, memoryQueue: [{ id: 'm', category: '일', content: 'x', createdAt: '' }] }, now);
@@ -88,7 +88,7 @@ test('candidate titles and intro lines', () => {
   assert.equal(a.candidateTitle([call('1', '통화: 김 대표')]), '통화에서 나온 할 일 1개');
   assert.equal(a.candidateTitle([kakao('1', '거래처방')]), '카톡에서 온 할 일 1개');
   assert.equal(a.candidateTitle([kakao('1', 'x'), call('2', 'y')]), '등록할 할 일 2개');
-  assert.match(a.candidateIntro([call('1', '통화: 김관엽 대표'), call('2', '통화: 김관엽 대표')]), /^📞 김관엽 대표 통화에서 나온 할 일 2개예요\./);
+  assert.match(a.candidateIntro([call('1', '통화: 홍길동 대표'), call('2', '통화: 홍길동 대표')]), /^📞 홍길동 대표 통화에서 나온 할 일 2개예요\./);
   assert.match(a.candidateIntro([call('1', '통화: A'), call('2', '통화: B')]), /^📞 통화에서 나온 할 일 2개예요\./);
   assert.match(a.candidateIntro([kakao('1', '거래처방')]), /^💬 '거래처방' 방에서 부탁받은 할 일 1개예요\./);
 });
@@ -105,7 +105,7 @@ test('morning: due after the briefing time (Manila), items from the top section'
   assert.equal(a.morningDue(7.5, at('2026-11-30T07:30:00')), true);
   assert.equal(a.morningDue(null, now), false);
   const item = (text: string, top: boolean, indent = 0): BriefItem => ({ id: text, text, section: top ? '🔑 오늘 먼저 할 일' : '이번 주', top, indent });
-  assert.deepEqual(a.pickMorningItems([item('서류마감 DRY34', true), item('세부', true, 1), item('날씨 맑음', false), item('킹스푸드 입금', true)]), ['서류마감 DRY34', '킹스푸드 입금']);
+  assert.deepEqual(a.pickMorningItems([item('서류마감 DRY34', true), item('세부', true, 1), item('날씨 맑음', false), item('가나푸드 입금', true)]), ['서류마감 DRY34', '가나푸드 입금']);
   assert.deepEqual(a.pickMorningItems([item('날씨 맑음', false), item('세부', false, 1)]), ['날씨 맑음']);
   assert.deepEqual(a.pickMorningItems(undefined), []);
   assert.equal(a.morningGreeting(4), '좋은 아침이에요, 사장님. 오늘 처리할 건 4개예요.');
@@ -113,8 +113,8 @@ test('morning: due after the briefing time (Manila), items from the top section'
 
 test('brief item → screen', () => {
   assert.equal(a.briefItemHref('**DRY 34차 서류마감** 12/01 14:00'), '/schedule');
-  assert.equal(a.briefItemHref('킹스푸드 ₱48,200 입금 확인'), '/receivables');
-  assert.equal(a.briefItemHref('윤사장님 카톡 3시간 미회신'), '/tasks');
+  assert.equal(a.briefItemHref('가나푸드 ₱1,000 입금 확인'), '/receivables');
+  assert.equal(a.briefItemHref('강사장님 카톡 3시간 미회신'), '/tasks');
   assert.equal(a.briefItemHref('통관 9일째 멈춘 화물'), '/company');
   assert.equal(a.briefItemHref('오늘 마닐라 맑음 31도'), '/today');
 });
@@ -124,7 +124,7 @@ test('recent topics: first real message of each earlier day, newest day first', 
   const chat = [
     u('a', '2026-11-27T10:00:00', '따가이따이 숙소 추천해줘'),
     u('b', '2026-11-29T09:00:00', '응'),
-    u('c', '2026-11-29T09:05:00', '📎 밀크스파 FCL 견적 1,700만원으로 정리해줘 아주 길게 길게'),
+    u('c', '2026-11-29T09:05:00', '📎 하늘스파 FCL 견적 100만원으로 정리해줘 아주 길게 길게'),
     u('d', '2026-11-29T11:00:00', '다른 이야기'),
     u('e', '2026-11-30T08:00:00', '오늘 이야기는 빼요'),
   ];
@@ -136,7 +136,7 @@ test('recent topics: first real message of each earlier day, newest day first', 
       ['a', '11/27'],
     ],
   );
-  assert.ok(topics[0].text.startsWith('밀크스파 FCL'));
+  assert.ok(topics[0].text.startsWith('하늘스파 FCL'));
   assert.ok(topics[0].text.length <= 30);
   assert.deepEqual(a.recentTopics([], now), []);
 });

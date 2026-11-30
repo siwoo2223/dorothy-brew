@@ -98,7 +98,7 @@ export function shortLabel(item: Pick<BriefItem, 'text'>): string {
 
 /**
  * 알림 본문: '🔑 오늘 먼저 할 일' 항목 2~3개의 짧은 이름을 ' · '로. 그 칸이 없으면 ''(알림은 기본 문구).
- * 예: '서류마감 DRY35 14:00 · 윤사장님 회신 대기 · 미수 90일+ 2곳'.
+ * 예: '서류마감 DRY35 14:00 · 강사장님 회신 대기 · 미수 90일+ 2곳'.
  */
 export function notifyBody(items: BriefItem[], max = 3): string {
   const labels = items

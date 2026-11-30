@@ -18,6 +18,7 @@ import {
   linkPulls,
   mainBuilds,
   requestAppendix,
+  requestBody,
   requestText,
   requestTitle,
   shippedBuild,
@@ -211,8 +212,11 @@ export async function draftDevRequest(input: {
   photoNotes?: string | null;
   photos?: number;
   model?: string;
+  /** 가릴 거래처·사람 이름(publicNames(state)). 소스에는 이름을 적지 않는다. */
+  names?: readonly string[];
 }): Promise<DevDraft | null> {
-  const text = requestText({ what: input.what, where: input.where, example: input.example, photoNotes: input.photoNotes });
+  const names = input.names ?? [];
+  const text = requestText({ what: input.what, where: input.where, example: input.example, photoNotes: input.photoNotes }, names);
   if (!text.trim()) return null;
   const errors = await readErrorLog().catch(() => []);
   const errLines = errors.slice(-10).map((e) => `${String(e.at ?? '').slice(0, 16).replace('T', ' ')} ${e.where}: ${e.message}`);
@@ -226,7 +230,7 @@ export async function draftDevRequest(input: {
     },
     errLines,
   );
-  return { title: requestTitle(input.title, input.what), text, appendix: markdown, appendixNote: note };
+  return { title: requestTitle(input.title, input.what, names), text, appendix: markdown, appendixNote: note };
 }
 
 type SentRecord = { number: number; title: string; url: string; createdAt: string };
@@ -253,6 +257,17 @@ export async function sendDevRequest(title: string, body: string): Promise<{ num
   const rec: SentRecord = { number: j.number, title, url: j.html_url, createdAt: j.created_at ?? new Date().toISOString() };
   await rememberSent(rec).catch(() => {});
   return { number: j.number, url: j.html_url };
+}
+
+/**
+ * 확인 카드의 글(사장님이 [고치기]로 고쳤을 수 있음)을 보내기 직전에 한 번 더 가리고 보낸다 — 채팅·건의 화면 공통.
+ * 공개 저장소라 키·토큰·금액·거래처 이름(names)은 여기서 꼭 가려진다.
+ */
+export async function sendDevDraft(
+  a: { title: string; text: string; appendix: string },
+  names: readonly string[] = [],
+): Promise<{ number: number; url: string }> {
+  return sendDevRequest(requestTitle(a.title, a.text, names), requestBody(a.text, a.appendix, names));
 }
 
 /** '다시 시도': 요청에 '@claude' 댓글을 달아 AI 작업을 다시 시작한다(사장님이 버튼을 눌렀을 때만). */

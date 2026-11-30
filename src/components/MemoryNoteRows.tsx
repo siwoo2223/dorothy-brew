@@ -6,7 +6,7 @@ import { useTheme } from '../lib/theme';
 export type ShownNote = { note: MemoryNote; done?: string };
 
 /**
- * 답 아래 한 줄: '🧠 기억했어요 · 킹스푸드는 냉동 고객   보기 / 취소'. 보기 = 기억 화면에서 그 기억,
+ * 답 아래 한 줄: '🧠 기억했어요 · 가나푸드는 냉동 고객   보기 / 취소'. 보기 = 기억 화면에서 그 기억,
  * 취소 = 방금 한 일 되돌리기(한 번 누르면 '취소했어요'로 바뀐다). 다음 메시지를 보내면 사라진다.
  */
 export function MemoryNoteRows({ notes, onOpen, onUndo }: { notes: ShownNote[]; onOpen: (n: MemoryNote) => void; onUndo: (n: MemoryNote) => void }) {
