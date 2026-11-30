@@ -166,29 +166,82 @@ export function buildRows(issues: GhIssue[], pulls: GhPull[], builds: Map<number
 
 // ---------- 요청 글 만들기 ----------
 
+/** 정규식에 그대로 넣을 수 있게 특수 문자를 이스케이프. */
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * GitHub에 올라가는 글이라(공개 저장소일 수 있음) 개인 정보로 보이는 것을 가린다: 메일 주소, 한국·필리핀 휴대폰 번호,
- * 국제 전화번호, 9자리 이상 이어진 숫자(계좌·카드 등), 키·토큰. 확인 카드에 가린 결과가 그대로 보이고 사장님이 고칠 수 있다.
+ * 가릴 이름 목록(거래처·사람): 회신 대기의 상대, 할 일 감지 후보의 상대·방, '관계' 기억의 첫 낱말.
+ * 이름은 소스에 적지 않고 사장님 휴대폰의 자료에서 그때그때 만든다(공개 저장소라서).
  */
-export function redactForPublic(text: string): string {
-  return String(text ?? '')
+export function publicNames(input: {
+  followups?: { who?: string | null }[] | null;
+  todoCandidates?: { who?: string | null; room?: string | null }[] | null;
+  memories?: { category?: string | null; content?: string | null }[] | null;
+  extra?: (string | null | undefined)[] | null;
+}): string[] {
+  const out = new Set<string>();
+  const add = (raw?: string | null) => {
+    const name = String(raw ?? '').replace(/\(.*?\)/g, '').replace(/^(통화|회의)\s*:\s*/, '').trim();
+    // 너무 짧은 말(한 글자)·문장처럼 긴 것·숫자만인 것은 뺀다(보통 글까지 가려지지 않게).
+    if (name.length < 2 || name.length > 20 || /^[\d\s.-]+$/.test(name)) return;
+    out.add(name);
+  };
+  for (const f of input.followups ?? []) add(f?.who);
+  for (const c of input.todoCandidates ?? []) {
+    add(c?.who);
+    add(c?.room);
+  }
+  for (const m of input.memories ?? []) {
+    if (String(m?.category ?? '').trim() !== '관계') continue;
+    // '○○상사는 냉동 고객' → '○○상사' (첫 낱말에서 조사를 뗀다).
+    const first = String(m?.content ?? '').trim().split(/[\s,=:·]+/)[0] ?? '';
+    add(first.replace(/(은|는|이|가|을|를|과|와|랑|이랑|하고|에게|한테|께|의|도)$/, ''));
+  }
+  for (const e of input.extra ?? []) add(e);
+  // 긴 이름부터(○○글로벌이 ○○보다 먼저 가려지게).
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * GitHub에 올라가는 글이라(공개 저장소) 개인 정보·비밀값으로 보이는 것을 가린다: 키·토큰(Anthropic, GitHub, 텔레그램 봇,
+ * Google AIza·ya29., wrkspc_, 주소의 key=/token=, 24자 이상 글자·숫자 섞인 값), 메일 주소, 한국·필리핀 휴대폰 번호,
+ * 국제 전화번호, 9자리 이상 이어진 숫자(계좌·카드 등), ₱/PHP/₩/원 금액, 그리고 names(거래처·사람 이름 — 부를 때 넘긴다).
+ * 확인 카드에 가린 결과가 그대로 보이고 사장님이 고칠 수 있다(고친 글도 보내기 직전에 다시 가린다).
+ */
+export function redactForPublic(text: string, names: readonly string[] = []): string {
+  let out = String(text ?? '')
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, '(키 가림)')
     .replace(/github_pat_[A-Za-z0-9_]+/g, '(토큰 가림)')
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '(토큰 가림)')
+    // 텔레그램 봇 토큰(123456789:AA…): 앞의 숫자가 '긴 번호'로만 가려지고 뒤 비밀이 남지 않게 먼저.
+    .replace(/\d{5,16}:[A-Za-z0-9_-]{30,}/g, '(토큰 가림)')
+    .replace(/AIza[0-9A-Za-z_-]{30,}/g, '(키 가림)')
+    .replace(/ya29\.[0-9A-Za-z._-]{10,}/g, '(토큰 가림)')
+    .replace(/wrkspc_[A-Za-z0-9_-]+/g, '(키 가림)')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer (가림)')
+    .replace(/([?&](?:key|token|api_key|apikey|access_token|auth|secret|sig|signature)=)[^&\s#]+/gi, '$1(가림)')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '(메일 주소 가림)')
+    // 24자 이상, 글자와 숫자가 섞인 값(회사 토큰 32자리 hex 등). 낱말·경로는 숫자가 없어 그대로.
+    .replace(/[A-Za-z0-9_-]{24,}/g, (m) => (/[A-Za-z]/.test(m) && /\d/.test(m) ? '(비밀값 가림)' : m))
+    // 금액: ₱12,500 / PHP 12,500 / ₩300,000 / 30만원 / 1,700만 원 / 12,000원
+    .replace(/(?:₱|₩|\bPHP|\bKRW|\bphp)\s?-?\d[\d,]*(?:\.\d+)?(?:\s?(?:만|천|억)+)?/g, '(금액)')
+    .replace(/\d[\d,]*(?:\.\d+)?\s?(?:만|천|억)*\s?원/g, '(금액)')
+    .replace(/\d[\d,]*(?:\.\d+)?\s?(?:pesos?|페소|PHP|KRW)\b/gi, '(금액)')
     .replace(/\+\d{1,3}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}/g, '(전화번호 가림)')
     // (앞이 숫자가 아닌 자리에서만: 앞 글자를 $1로 되살린다 — 뒤돌아보기 정규식 없이.)
     .replace(/(^|\D)01[016789][\s.-]?\d{3,4}[\s.-]?\d{4}(?!\d)/g, '$1(전화번호 가림)')
     .replace(/(^|\D)09\d{2}[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/g, '$1(전화번호 가림)')
     .replace(/(^|\D)\d{9,}(?!\d)/g, '$1(긴 번호 가림)');
+  const list = [...new Set((names ?? []).map((n) => String(n ?? '').trim()).filter((n) => n.length >= 2))].sort((a, b) => b.length - a.length);
+  if (list.length) out = out.replace(new RegExp(list.map(escapeRe).join('|'), 'gi'), '(거래처)');
+  return out;
 }
 
 const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 /** 이슈 제목: 한 줄, 80자 안쪽. 비면 본문 첫 줄. */
-export function requestTitle(title: string | null | undefined, fallback: string): string {
-  const t = oneLine(redactForPublic(String(title ?? ''))) || oneLine(redactForPublic(String(fallback ?? '').split('\n')[0] ?? ''));
+export function requestTitle(title: string | null | undefined, fallback: string, names: readonly string[] = []): string {
+  const t = oneLine(redactForPublic(String(title ?? ''), names)) || oneLine(redactForPublic(String(fallback ?? '').split('\n')[0] ?? '', names));
   const clipped = t.length > 80 ? `${t.slice(0, 79)}…` : t;
   return clipped || '도로시 개발 요청';
 }
@@ -201,14 +254,14 @@ export type RequestParts = {
 };
 
 /** 사장님이 확인 카드에서 보고 고치는 부분(무엇을·어디서·예시·사진 내용). */
-export function requestText(p: RequestParts): string {
+export function requestText(p: RequestParts, names: readonly string[] = []): string {
   const lines: string[] = [];
   const what = String(p.what ?? '').trim();
   if (what) lines.push(`무엇을: ${what}`);
   if (p.where && String(p.where).trim()) lines.push(`어디서: ${String(p.where).trim()}`);
   if (p.example && String(p.example).trim()) lines.push(`예시: ${String(p.example).trim()}`);
   if (p.photoNotes && String(p.photoNotes).trim()) lines.push(`사진 내용: ${String(p.photoNotes).trim()}`);
-  return redactForPublic(lines.join('\n'));
+  return redactForPublic(lines.join('\n'), names);
 }
 
 export type AppInfo = {
@@ -245,9 +298,9 @@ export function requestAppendix(info: AppInfo, errors: string[]): { markdown: st
   return { markdown: md, note };
 }
 
-/** 이슈 본문 = 사장님이 확인한 글 + 자동 첨부. */
-export function requestBody(text: string, appendixMarkdown: string): string {
-  return `${redactForPublic(String(text ?? '').trim())}\n\n${appendixMarkdown}`.slice(0, 60000);
+/** 이슈 본문 = 사장님이 확인한 글 + 자동 첨부. 보내기 직전에 부른다: [고치기]로 고친 글도 여기서 다시 가린다. */
+export function requestBody(text: string, appendixMarkdown: string, names: readonly string[] = []): string {
+  return `${redactForPublic(String(text ?? '').trim(), names)}\n\n${redactForPublic(String(appendixMarkdown ?? ''), names)}`.slice(0, 60000);
 }
 
 /** 두뇌 이름(설정의 모델 값 → 사람이 읽는 말). */

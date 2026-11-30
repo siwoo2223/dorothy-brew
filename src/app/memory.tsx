@@ -117,7 +117,7 @@ export default function MemoryScreen() {
           </Card>
         )}
 
-        {memories.length > 0 && <Input value={query} onChangeText={setQuery} placeholder="🔎 기억 찾기 (예: 킹스푸드, FROZEN, 가족)" returnKeyType="search" />}
+        {memories.length > 0 && <Input value={query} onChangeText={setQuery} placeholder="🔎 기억 찾기 (예: 가나푸드, FROZEN, 가족)" returnKeyType="search" />}
 
         {!query.trim() && (
           <Card>

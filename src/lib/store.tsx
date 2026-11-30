@@ -173,7 +173,8 @@ const initialState: AppState = {
   voiceHiAccuracy: true,
   sailings: [],
   todoRooms: [],
-  fxRooms: ['손대손', '환전/호텔방'],
+  // 기본값 없음(공개 저장소라 실제 방 이름을 적지 않는다): 설정 → 단톡방 환율 방에서 사장님이 넣는다.
+  fxRooms: [],
   expenses: [],
   todoCandidates: [],
   chatSummary: '',

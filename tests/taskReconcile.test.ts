@@ -15,16 +15,16 @@ test('voyageCodes: English and Korean forms, units are not voyages', () => {
   assert.deepEqual(voyageCodes(''), []);
 });
 
-const MEMS = [{ content: '홈마트 2차 물량은 DRY 34차로 나감' }, { content: '홈마트 1차는 DRY30, 홈마트 3차는 DRY36' }];
+const MEMS = [{ content: '바다마트 2차 물량은 DRY 34차로 나감' }, { content: '바다마트 1차는 DRY30, 바다마트 3차는 DRY36' }];
 
 test('aliases resolve through memories only when unambiguous', () => {
-  assert.deepEqual(aliasPhrases('홈마트 2차 확인'), ['홈마트2차']);
+  assert.deepEqual(aliasPhrases('바다마트 2차 확인'), ['바다마트2차']);
   assert.deepEqual(aliasPhrases('DRY34차'), []);
   assert.deepEqual(aliasPhrases('냉동 17차'), []);
-  assert.equal(resolveAlias('홈마트2차', MEMS), 'DRY34');
-  assert.equal(resolveAlias('홈마트3차', MEMS), 'DRY36');
-  assert.equal(resolveAlias('조선치킨1차', MEMS), null);
-  assert.equal(resolveAlias('홈마트2차', [...MEMS, { content: '홈마트 2차 FROZEN18도 같이' }]), null);
+  assert.equal(resolveAlias('바다마트2차', MEMS), 'DRY34');
+  assert.equal(resolveAlias('바다마트3차', MEMS), 'DRY36');
+  assert.equal(resolveAlias('미소치킨1차', MEMS), null);
+  assert.equal(resolveAlias('바다마트2차', [...MEMS, { content: '바다마트 2차 FROZEN18도 같이' }]), null);
   assert.deepEqual(taskVoyages({ id: 'x', title: '', done: false, createdAt: '' }, []), []);
 });
 
@@ -38,7 +38,7 @@ const DEPARTURES = new Map([
 const T = (id: string, title: string, o: Partial<ReconcileTask> = {}): ReconcileTask => ({ id, title, done: false, createdAt: '2026-11-12T03:00:00.000Z', ...o });
 const TASKS = [
   T('1', 'dry 34차 확인'),
-  T('2', '홈마트 2차 확인'),
+  T('2', '바다마트 2차 확인'),
   T('3', 'DRY35 서류'), // departs today: not yet
   T('4', 'DRY34 도착 후 통관 확인'), // after-departure work
   T('5', 'DRY34 확인', { createdAt: '2026-11-25T03:00:00.000Z' }), // made after the ship left

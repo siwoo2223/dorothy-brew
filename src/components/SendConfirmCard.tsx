@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { Input } from './ui';
-import type { PendingAction } from '../lib/assistant';
+import { otpBlocked, type PendingAction } from '../lib/assistant';
+import { redactForPublic } from '../lib/devRequestLogic';
 import { shareToKakao } from '../lib/inbox';
+import { OTP_REFUSAL } from '../lib/otp';
 import { useTheme } from '../lib/theme';
 
-/** 확인 카드를 취소했을 때 남기는 짧은 이름(예: '메일 · a@b.com', '카톡 · 기나', '개발 요청 · 제목'). */
+/** 확인 카드를 취소했을 때 남기는 짧은 이름(예: '메일 · a@b.com', '카톡 · 거래처A', '개발 요청 · 제목'). */
 export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'gmail') return `메일 · ${a.to}`;
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
@@ -44,11 +46,23 @@ export function SendConfirmCard({
   const [error, setError] = useState('');
   const [showAppendix, setShowAppendix] = useState(false);
 
+  // 개발 요청은 공개 저장소에 올라가니, [고치기]로 고친 글도 다 고치면 바로 다시 가려서 보여 준다(보내기 직전에도 한 번 더).
+  const names = action.kind === 'devRequest' ? (action.redactNames ?? []) : [];
+  const toggleEdit = () => {
+    if (editing && isDev) {
+      setSubject((v) => redactForPublic(v, names));
+      setText((v) => redactForPublic(v, names));
+    }
+    setEditing((e) => !e);
+  };
+  // 인증번호로 막힌 건 공유로도 보내지 않는다(우회 길을 숨김).
+  const otpRefused = error === OTP_REFUSAL;
+
   const current = (): PendingAction =>
     action.kind === 'gmail'
       ? { ...action, subject: subject.trim(), body: text }
       : action.kind === 'devRequest'
-        ? { ...action, title: subject.trim() || action.title, text: text.trim() }
+        ? { ...action, title: redactForPublic(subject.trim() || action.title, names), text: redactForPublic(text.trim(), names) }
         : { ...action, text: text.trim() };
 
   const send = async () => {
@@ -101,9 +115,14 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && (
+          {!isMail && !otpRefused && (
             <Pressable
-              onPress={() => {
+              onPress={async () => {
+                // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
+                if (await otpBlocked(shareText).catch(() => null)) {
+                  setError(OTP_REFUSAL);
+                  return;
+                }
                 // 개발 요청은 카톡이 아니라 휴대폰 공유창으로만(공유는 요청을 보낸 게 아니라서 onShared도 안 부름).
                 const viaKakao = shareVia === 'kakao' && !isDev;
                 const opened = viaKakao ? shareToKakao(shareText) : null;
@@ -129,7 +148,7 @@ export function SendConfirmCard({
             <Text style={[styles.btnText, { color: t.accentText }]}>{isDev ? '요청 보내기' : '보내기'}</Text>
           )}
         </Pressable>
-        <Pressable onPress={() => setEditing((e) => !e)} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
+        <Pressable onPress={toggleEdit} disabled={sending} style={[styles.btn, { backgroundColor: t.accentSoft }]}>
           <Text style={[styles.btnText, { color: t.accent }]}>{editing ? '다 고쳤어요' : '고치기'}</Text>
         </Pressable>
         <Pressable onPress={() => onCancel(action)} disabled={sending} style={[styles.btn, { backgroundColor: t.bg, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>

@@ -66,6 +66,13 @@ jobs:
       - name: Tests
         run: npm test
 
+      # Public-repo check: business names/emails must not be in src/ or tests/. The denylist is a list of
+      # SHA-256 hashes kept in the repository secret PUBLIC_DATA_DENYLIST (never the words). Empty = skipped.
+      - name: Public data check
+        env:
+          PUBLIC_DATA_DENYLIST: ${{ secrets.PUBLIC_DATA_DENYLIST }}
+        run: npm run check:public
+
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install
 
