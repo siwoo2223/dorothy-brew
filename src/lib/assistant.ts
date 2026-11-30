@@ -2737,7 +2737,7 @@ export async function detectTodos(state: AppState, blob: string, nowIso: string)
         '사용자 본인이 보낸 메시지는 제외합니다. 광고·홍보·단순 안내·잡담·인증번호·이미 지난 일은 제외합니다. ' +
         `날짜·시각 표현("내일 아침","오늘 중","11/24까지","다음 주 화요일" 등)은 현재 시각 ${nowIso}(필리핀 시간 UTC+8) 기준으로 해석해 dueAt(ISO 8601)에 넣고, 날짜가 전혀 없으면 dueAt을 null로 둡니다(날짜를 추측하지 않습니다). ` +
         '각 후보: title(한국어 한 문장 30자 이내, 무엇을 해야 하는지), who(요청한 상대/방), room(방 이름), dueAt(ISO 또는 null). ' +
-        '최대 3개. 요청이 없으면 빈 배열. 반드시 JSON 배열만 출력합니다. 예: [{"title":"킹스푸드 배송 확인·발송","who":"한아름마트","room":"한아름마트","dueAt":"2026-11-17T09:00:00+08:00"}]',
+        '최대 3개. 요청이 없으면 빈 배열. 반드시 JSON 배열만 출력합니다. 예: [{"title":"가나상사 배송 확인·발송","who":"다라마트","room":"다라마트","dueAt":"2026-11-17T09:00:00+08:00"}]',
     },
   ];
   const response = await client.beta.messages.create({
