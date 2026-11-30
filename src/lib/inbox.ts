@@ -109,24 +109,8 @@ export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
   }
 }
 
-/**
- * Messages asking to pay into a changed or new bank account (a common scam), in Korean, English and
- * Tagalog. The phone warns on these on its own (DorothyAlerts.kt, same phrases); this copy lets other
- * scans (e.g. Gmail) flag them too. Dorothy only warns: she never acts on such a message.
- */
-const BANK_CHANGE: RegExp[] = [
-  /계좌\s*(번호)?\s*(가|를|이|도|는)?\s*(변경|바뀌|바뀐|바꼈|바꿨|바꾸|교체)/,
-  /(변경된|변경한|바뀐|새|새로운|신규)\s*(입금\s*|은행\s*)?계좌/,
-  /\b(new|change[ds]?|changing|update[ds]?|updating|different)\s+(of\s+)?((our|my|the|your)\s+)?(bank\s*account|banking\s*details|bank\s*details|account\s*(number|no\.?|details)|beneficiary)/i,
-  /(bank\s*account|banking\s*details|bank\s*details|account\s*(number|details))\s+((has|have)\s+)?(been\s+)?(changed|updated)/i,
-  /\bpay\s+(in)?to\s+this\s+(new\s+)?account\s+instead/i,
-  /\b(bagong|ibang|pinalitang|panibagong)\s+(bank\s+)?(account|acct)\b/i,
-  /\b(pinalitan|pinapalitan|binago|nagbago|nagpalit|palitan|papalitan|magpapalit|lumipat)\s+(na\s+)?(po\s+)?(kami\s+|namin\s+|ko\s+)?(ng|ang|sa)\s+(aming\s+|bank\s+)?(account|acct)\b/i,
-  /\b(change|palit)\s+(ng\s+)?(bank\s+)?(account|acct)\b/i,
-];
-export function isBankChangeText(text: string): boolean {
-  return !!text && BANK_CHANGE.some((r) => r.test(text));
-}
+// 계좌 변경 문구 검사는 화면 없는 백그라운드도 쓰므로 순수 파일(bankAlert.ts)에 두고 여기서 다시 내보낸다.
+export { isBankChangeText } from './bankAlert';
 
 /** ② 알림 답장: 지금 바로 답장 가능한 방(최근 알림이 있는 방). */
 export const notificationReplySupported = () => !!native && typeof native.replyToRoom === 'function';

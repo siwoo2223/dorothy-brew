@@ -80,6 +80,20 @@ export function splitBrief(text: string): BriefPart[] {
   return parts;
 }
 
+export const SCHED_CHANGE_HEADING = '**🚢 최근 24시간 일정 변경**';
+
+/**
+ * 브리핑 글 끝에 '최근 24시간 일정 변경' 칸을 붙인다(도로시가 회사 서버 일정 변경 표에서 본 줄 그대로, 최대 5줄).
+ * 줄이 없거나 이미 붙어 있으면 그대로 둔다.
+ */
+export function withScheduleChanges(text: string, lines: string[]): string {
+  const good = (lines ?? []).map((l) => String(l ?? '').trim()).filter(Boolean);
+  if (!good.length || String(text ?? '').includes(SCHED_CHANGE_HEADING)) return text;
+  const shown = good.slice(0, 5);
+  const more = good.length > shown.length ? [`- 그 밖에 ${good.length - shown.length}건 더 (대화에 올린 글 참고)`] : [];
+  return `${String(text ?? '').replace(/\s+$/, '')}\n\n${SCHED_CHANGE_HEADING}\n${[...shown.map((l) => `- ${l}`), ...more].join('\n')}\n`;
+}
+
 /** 브리핑 글의 항목들(최대 40개). */
 export function briefItems(text: string): BriefItem[] {
   return splitBrief(text)

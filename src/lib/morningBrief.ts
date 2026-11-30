@@ -9,7 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-import { applyVote, briefItems, feedbackNote, isPrebuildWindow, notifyBody, type BriefFeedback, type BriefItem, type BriefVote } from './briefItems';
+import { applyVote, briefItems, feedbackNote, isPrebuildWindow, notifyBody, withScheduleChanges, type BriefFeedback, type BriefItem, type BriefVote } from './briefItems';
 import { logError } from './errorLog';
 import { manilaDayKey } from './manilaTime';
 import type { AppState } from './store';
@@ -52,7 +52,16 @@ export async function todaysBrief(now = new Date()): Promise<BriefCache | null> 
   return c && c.day === manilaDayKey(now) ? c : null;
 }
 
-async function saveCache(text: string, by: BriefCache['by'], now = new Date()): Promise<BriefCache> {
+async function saveCache(raw: string, by: BriefCache['by'], now = new Date()): Promise<BriefCache> {
+  // 도로시가 회사 서버에서 본 최근 24시간 배 일정 변경을 끝에 붙인다(모델이 쓴 글이 아니라 저장된 줄 그대로).
+  let text = raw;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sched: typeof import('./scheduleChanges') = require('./scheduleChanges');
+    text = withScheduleChanges(raw, await sched.recentChangeLines(now.getTime()));
+  } catch {
+    text = raw;
+  }
   const cache: BriefCache = { day: manilaDayKey(now), text, items: briefItems(text), builtAt: now.toISOString(), by };
   await AsyncStorage.setItem(BRIEF_CACHE_KEY, JSON.stringify(cache)).catch((e) => logError('brief.cache', e));
   return cache;
@@ -90,7 +99,7 @@ export async function buildAndCache(state: AppState): Promise<{ text: string; ca
   if (!text.trim() || assistant.isBriefFailure(text)) return { text, cache: null };
   const cache = await saveCache(text, 'app');
   keepBriefingArmed().catch((e) => logError('brief.arm', e));
-  return { text, cache };
+  return { text: cache.text, cache };
 }
 
 /** 백그라운드에서 브리핑에 쓸 상태를 저장소에서 직접 읽는다(React store 없이). 못 읽은 칸은 빈 값. */
