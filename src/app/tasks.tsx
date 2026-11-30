@@ -203,11 +203,14 @@ export function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; on
   const when = c.dueAt
     ? new Date(c.dueAt).toLocaleString('ko-KR', { month: 'short', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })
     : '시각 없음 → 회신 대기';
+  // 메일에서 찾은 후보: 어디서 왔는지와, 날짜는 도로시가 메일 글에서 읽은 것임을 밝힌다.
+  const from = c.source === 'mail' ? `✉️ ${c.room || c.who}` : c.room || c.who;
+  const whenLabel = c.source === 'mail' && c.dueAt ? `${when} (메일 글에서 읽음)` : when;
   return (
     <View style={[styles.row, { backgroundColor: t.card, borderColor: t.accent }]}>
       <View style={{ flex: 1 }}>
         <Text style={{ color: t.text, fontSize: 15, fontWeight: '600' }}>{c.title}</Text>
-        <Text style={{ color: t.subtext, fontSize: 12 }}>{[c.room || c.who, c.shipment, when].filter(Boolean).join(' · ')}</Text>
+        <Text style={{ color: t.subtext, fontSize: 12 }}>{[from, c.shipment, whenLabel].filter(Boolean).join(' · ')}</Text>
       </View>
       <Pressable onPress={onApprove} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent, backgroundColor: t.accent }]}>
         <Text style={{ color: t.accentText, fontSize: 12, fontWeight: '700' }}>등록</Text>
