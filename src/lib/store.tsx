@@ -11,6 +11,7 @@ import type { ModelChoice } from './assistant';
 import type { ServerBrainConfig } from './serverBrain';
 import type { ChatTurn, Expense, Followup, JournalEntry, Memory, MemorySource, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
 import { archiveChatTurns } from './chatArchive';
+import { sanitizeChat } from './chatWindow';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
 import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
@@ -463,7 +464,7 @@ function useStoreValue() {
         followups: followups ? JSON.parse(followups) : [],
         memories: memories ? JSON.parse(memories) : [],
         profile: profile ? JSON.parse(profile) : initialState.profile,
-        chat: chat ? JSON.parse(chat) : [],
+        chat: chat ? sanitizeChat(JSON.parse(chat)) : [],
         briefingHour: hour ? Number(hour) : null,
         planHour: planHour ? JSON.parse(planHour) : null,
         speakerMatch: speakerMatch ? JSON.parse(speakerMatch) : false,

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, Keyboard, Modal, Platform, Pressable, StyleSheet, Text, useColorScheme, View, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
@@ -37,16 +37,23 @@ export type MenuAnchor = { rect: BubbleRect; touchY: number; align: 'left' | 'ri
  */
 export function LongPressBubble({ onOpen, canOpen, children }: { onOpen: (rect: BubbleRect, touchY: number) => void; canOpen?: () => boolean; children: ReactNode }) {
   const ref = useRef<View>(null);
-  const open = (e: GestureResponderEvent) => {
-    if (canOpen && !canOpen()) return;
+  // 최신 onOpen·canOpen은 ref로 읽는다: open과 Provider 값이 렌더마다 바뀌면 말풍선 안 글(Markdown)이 전부 다시 그려진다.
+  const latest = useRef({ onOpen, canOpen });
+  useEffect(() => {
+    latest.current = { onOpen, canOpen };
+  });
+  const open = useCallback((e: GestureResponderEvent) => {
+    const { canOpen: can } = latest.current;
+    if (can && !can()) return;
     const y = e?.nativeEvent?.pageY;
     const touchY = typeof y === 'number' ? y : NaN;
     ref.current?.measureInWindow((x, top, width, height) => {
-      if (width > 0 && height > 0) onOpen({ x, y: top, width, height }, touchY);
+      if (width > 0 && height > 0) latest.current.onOpen({ x, y: top, width, height }, touchY);
     });
-  };
+  }, []);
+  const press = useMemo<MessagePress>(() => ({ onLongPress: open }), [open]);
   return (
-    <MessagePressContext.Provider value={{ onLongPress: open }}>
+    <MessagePressContext.Provider value={press}>
       <Pressable
         ref={ref}
         onPress={() => {
