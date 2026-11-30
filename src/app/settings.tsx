@@ -36,6 +36,7 @@ import { ElevenLabsCard } from '../components/ElevenLabsCard';
 import { VoiceMatchCard } from '../components/VoiceMatchCard';
 import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
+import { CostCard } from '../components/CostCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { checkApiKey } from '../lib/assistant';
@@ -107,6 +108,7 @@ export default function Settings() {
           <WorkspaceField />
         </Card>
         <ModelCard />
+        <CostCard />
         <ServerBrainCard />
       </Section>
 

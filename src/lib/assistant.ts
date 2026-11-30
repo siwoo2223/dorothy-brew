@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Anthropic from '@anthropic-ai/sdk';
 import { fetch as expoFetch } from 'expo/fetch';
 import { apiErrorReason, apiKeyShapeProblem, cleanApiKey, maskApiKey } from './apiKeyShape';
+import * as costMeter from './costMeter';
 
 import * as calls from './calls';
 import * as company from './company';
@@ -65,7 +66,9 @@ const MODELS = {
 } as const;
 
 function modelParams(choice: ModelChoice) {
-  const m = MODELS[choice as ClaudeChoice] ?? MODELS.haiku;
+  // 월 한도에 닿았으면 백그라운드 작업(아침 정리 등)도 고급 두뇌 대신 기본 두뇌로.
+  const capped = choice === 'opus' && costMeter.opusBlockedByCap();
+  const m = MODELS[(capped ? 'haiku' : choice) as ClaudeChoice] ?? MODELS.haiku;
   return m.fallback
     ? { model: m.id, betas: ['server-side-fallback-2026-07-01'] as Anthropic.AnthropicBeta[], fallbacks: 'default' as const }
     : { model: m.id };
@@ -1009,6 +1012,14 @@ const MEETINGS_TOOL: Anthropic.Beta.BetaToolUnion = {
   },
 };
 
+/** 사용료 계기판(src/lib/costMeter.ts): 이 폰에서 Claude API에 쓴 추정 금액. */
+const API_COST_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'api_cost',
+  description:
+    '도로시가 이 폰에서 Claude API를 쓴 사용료(추정, USD)를 본다: 오늘·이번 달 금액, 고급 두뇌(Opus)와 기본 두뇌(Haiku) 몫, 웹 검색 횟수, 월 한도와 남은 금액. "이번 달 비용 얼마야?", "오늘 얼마 썼어?", "한도 얼마 남았어?" 같은 질문에 쓴다. 공개 정가로 계산한 추정이라 콘솔 청구액과 조금 다를 수 있다고 함께 말한다. 한도를 바꾸는 건 설정 → 🧠 도로시 두뇌 → 사용료에서 한다.',
+  input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+};
+
 /** 개발 요청: 도로시 앱 자체를 고쳐 달라는 말을 AI 개발자(GitHub)에게 보낼 요청으로 정리한다 — 확인 카드로만 보낸다. */
 const DEV_REQUEST_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
@@ -1370,7 +1381,7 @@ function wrapUntrusted(name: string, content: string): string {
 }
 
 const TOOL_STATUS: Record<string, string> = {
-  web_search: '웹 검색 중…', web_fetch: '링크 읽는 중…', my_location: '현재 위치 확인 중…',
+  web_search: '웹 검색 중…', web_fetch: '링크 읽는 중…', my_location: '현재 위치 확인 중…', api_cost: '사용료 계산 중…',
   gmail_search: 'Gmail 확인 중…', gmail_read: 'Gmail 읽는 중…', gmail_create_draft: '메일 초안 저장 중…', gmail_send: '보낼 메일 준비 중…',
   calendar_list_events: '캘린더 확인 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
   read_messages: '메시지 확인 중…', read_sms: '문자 확인 중…', read_calls: '통화 기록 확인 중…', call_history: '통화 기록 확인 중…',
@@ -1907,6 +1918,10 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       if (!list.length) return '저장된 통화 요약이 없음 (설정에서 통화 녹음 백업+요약을 켜면 쌓여요)';
       return list.map((s) => `[통화 ${recordings.callTimeLabel(s)} · 필리핀 시간] ${s.name}\n${s.summary}`).join('\n\n');
     }
+    case 'api_cost': {
+      await costMeter.loadMeter();
+      return costMeter.costSummaryText();
+    }
     case 'read_meetings': {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const meetings: typeof import('./meetings') = require('./meetings');
@@ -2131,9 +2146,13 @@ export async function checkApiKey(state: Pick<AppState, 'apiKey' | 'workspaceId'
   }
 }
 
-function createClient({ apiKey, workspaceId }: Pick<AppState, 'apiKey' | 'workspaceId'>) {
+/**
+ * meterTag: 사용료 계기판에 적을 이름. 'turn:<사장님 말 id>'면 그 대화 한 번의 비용으로도 모인다.
+ * 이 클라이언트로 보낸 모든 요청(대화·아침 정리·제안·백그라운드)의 사용량이 자동으로 계기판에 적힌다.
+ */
+function createClient({ apiKey, workspaceId }: Pick<AppState, 'apiKey' | 'workspaceId'>, meterTag = 'bg') {
   // The key lives only on this device (SecureStore). Fine for a personal app; put a backend in front before sharing it.
-  return new Anthropic({
+  const client = new Anthropic({
     apiKey,
     dangerouslyAllowBrowser: true,
     // Expo's fetch hands the SDK a readable response body, which is what lets replies appear as they are written.
@@ -2141,6 +2160,49 @@ function createClient({ apiKey, workspaceId }: Pick<AppState, 'apiKey' | 'worksp
     // Organization-level keys must name the workspace to bill on every request.
     defaultHeaders: workspaceId ? { 'anthropic-workspace-id': workspaceId } : undefined,
   });
+  meterClient(client, meterTag);
+  return client;
+}
+
+/**
+ * client.beta.messages의 create·stream을 감싸, 응답이 오면 usage를 사용료 계기판에 적는다.
+ * 스트리밍은 도중에 멈춰도(⏹) 그때까지 받은 usage를 적는다(입력 토큰은 이미 청구된다).
+ */
+function meterClient(client: Anthropic, tag: string) {
+  const msgs = client.beta.messages;
+  const create = msgs.create.bind(msgs);
+  const stream = msgs.stream.bind(msgs);
+  const patched = msgs as unknown as { create: unknown; stream: unknown };
+  patched.create = (body: { model?: string; stream?: boolean }, options?: unknown) => {
+    const p = (create as (b: unknown, o?: unknown) => Promise<unknown>)(body, options);
+    if (!body?.stream) {
+      p.then(
+        (r) => {
+          const m = r as { model?: string; usage?: costMeter.UsageLike } | null;
+          if (m?.usage) costMeter.recordUsage(m.model ?? String(body.model ?? ''), m.usage, tag);
+        },
+        () => {},
+      );
+    }
+    return p;
+  };
+  patched.stream = (body: { model?: string }, options?: unknown) => {
+    const s = (stream as (b: unknown, o?: unknown) => ReturnType<typeof msgs.stream>)(body, options);
+    let last: { model?: string; usage?: costMeter.UsageLike } | null = null;
+    let done = false;
+    s.on('streamEvent', (_event: Anthropic.Beta.BetaRawMessageStreamEvent, snapshot: Anthropic.Beta.BetaMessage) => {
+      last = snapshot as unknown as { model?: string; usage?: costMeter.UsageLike };
+    });
+    const fin = () => {
+      if (done || !last?.usage) return;
+      done = true;
+      costMeter.recordUsage(last.model ?? String(body.model ?? ''), last.usage, tag);
+    };
+    s.on('end', fin);
+    s.on('abort', fin);
+    s.on('error', fin);
+    return s;
+  };
 }
 
 function textOf(content: Anthropic.Beta.BetaContentBlock[]): string {
@@ -2201,6 +2263,12 @@ function isHeavyTurn(userText: string, hasAttachments: boolean): boolean {
  * worse (and prompt caches are per model).
  */
 function pickModel(userText: string, state: AppState, hasAttachments: boolean): ModelChoice {
+  const m = pickModelUncapped(userText, state, hasAttachments);
+  // 월 한도(설정 → 사용료)에 닿았으면 이번 달은 고급 두뇌를 쓰지 않는다 — 직접 고른 Opus도.
+  return m === 'opus' && costMeter.opusBlockedByCap() ? 'haiku' : m;
+}
+
+function pickModelUncapped(userText: string, state: AppState, hasAttachments: boolean): ModelChoice {
   if (state.model !== 'haiku') return state.model;
   if (state.autoUpgrade === false) return 'haiku'; // 사장이 비용 절약으로 자동 승급을 꺼 둠
   if (isHeavyTurn(userText, hasAttachments)) return 'opus';
@@ -2317,7 +2385,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     if (opts.images?.length) return '사진은 내 두뇌(폰·내 서버)로는 못 봐요. 설정에서 두뇌를 Claude로 바꾸면 사진을 읽을 수 있어요.';
     return offlineChat(userText, state, opts);
   }
-  const client = createClient(state);
+  const client = createClient(state, opts.turnId ? `turn:${opts.turnId}` : 'chat');
   const hasAttachments = opts.freshAttachments ?? (!!opts.images?.length || !!opts.documents?.length || (userText ?? '').includes('<첨부파일 '));
   // Company/data/research turns (and attachments) run on Opus so Dorothy aggregates and reasons like a full Claude.
   let model = pickModel(userText, state, hasAttachments);
@@ -2372,6 +2440,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     ...(company.companyConfigured() ? [COMPANY_FINANCE_TOOL, COMPANY_RECEIVABLES_TOOL, COMPANY_AGGREGATE_TOOL] : []),
     CALL_SUMMARY_TOOL,
     MEETINGS_TOOL,
+    API_COST_TOOL,
     ...DEV_REQUEST_TOOLS,
   ];
   // Fixed for the whole turn: a tool list that changed between rounds would throw away the prompt cache.
@@ -2383,7 +2452,9 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     );
   let tools = toolsFor(model);
   const system: Anthropic.Beta.BetaTextBlockParam[] = [
-    { type: 'text', text: PERSONA, cache_control: { type: 'ephemeral' } },
+    // 도구 설명 + PERSONA(수만 토큰)는 1시간 캐시: 사장님이 10~50분 간격으로 물어도 매번 정가로 다시 쓰지 않고
+    // 싼 '캐시 읽기'로 재사용한다(5분 캐시는 다음 질문 때 이미 지워져 있었다). 효과는 사용료 계기판에서 확인.
+    { type: 'text', text: PERSONA, cache_control: { type: 'ephemeral', ttl: '1h' } },
     { type: 'text', text: buildContext(state, googleEmails, releaseNotes) },
   ];
   const own = opts.ownText ?? userText ?? '';

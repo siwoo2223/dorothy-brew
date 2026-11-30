@@ -16,6 +16,7 @@ import { syncCarrierSchedule } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
+import { loadMeter } from '../lib/costMeter';
 
 /**
  * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
@@ -91,6 +92,8 @@ export function AppStartJobs() {
 
   useEffect(() => {
     if (!loaded) return;
+    // 사용료 계기판·월 한도를 첫 대화 전에 읽어 둔다(한도에 닿았으면 고급 두뇌를 쓰지 않게).
+    loadMeter();
     // 지난번 확인 결과를 먼저 보여 준다(30분 안에 다시 열면 새로 확인하지 않으므로).
     AsyncStorage.getItem(UPDATE_KEY)
       .then((raw) => setUpdateBuild(raw ? Number(raw) || null : null))

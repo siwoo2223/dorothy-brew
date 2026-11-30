@@ -62,7 +62,7 @@ export function LongPressBubble({ onOpen, canOpen, children }: { onOpen: (rect: 
   );
 }
 
-export type MenuIconName = 'copy' | 'select' | 'reply' | 'edit' | 'share' | 'image';
+export type MenuIconName = 'copy' | 'select' | 'reply' | 'edit' | 'share' | 'image' | 'cost';
 export type MenuAction = { key: string; label: string; icon: MenuIconName; onPress: () => void };
 
 const ROW_H = 48; // 손가락으로 누르기 넉넉한 줄 높이(44dp 이상)
@@ -228,6 +228,12 @@ function MenuIcon({ name, color }: { name: MenuIconName; color: string }) {
       {name === 'reply' && <Path d="M9.5 7 4.5 12l5 5M5 12h9.5a5 5 0 0 1 5 5v1" {...p} />}
       {name === 'edit' && <Path d="M4.5 19.5h4l10-10a2.83 2.83 0 0 0-4-4l-10 10v4zM13 7l4 4" {...p} />}
       {name === 'share' && <Path d="M12 15V4.5M8 8.5l4-4 4 4M5 12.5v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" {...p} />}
+      {name === 'cost' && (
+        <>
+          <Circle cx={12} cy={12} r={8.5} {...p} />
+          <Path d="M14.6 9.3c-.5-.9-1.5-1.4-2.6-1.4-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2 2.7.8 2.7 2.1-1.2 2.1-2.7 2.1c-1.2 0-2.2-.5-2.7-1.4M12 6.4v1.5M12 16.6v1.4" {...p} />
+        </>
+      )}
       {name === 'image' && (
         <>
           <Rect x={3.5} y={5} width={17} height={14} rx={2.5} {...p} />
