@@ -16,6 +16,7 @@ import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
 import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
 import { memoryKey } from './recall';
+import { dedupeBatch, matchStoredSailings } from './sailingKey';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -959,26 +960,24 @@ function useStoreValue() {
         return sailing;
       },
       /**
-       * 선사 사이트에서 자동 수집한 선편들을 Sailing에 공급한다(매일). carrier+voyageNo(없으면 선박명/ETD)로
-       * 중복을 막아, 같은 선편이 날마다 쌓이거나 알림이 중복되지 않게 한다. ETD·마감이 바뀌면 갱신(알림 재예약),
+       * 선사 사이트에서 자동 수집한 선편들을 Sailing에 공급한다(매일). sailingKey(선사+선박명+항차+출발항,
+       * 선박명이 없으면 선사+항차+ETD)로 중복을 막아, 같은 선편이 날마다 쌓이거나 알림이 중복되지 않게 한다.
+       * 항차 번호만으로는 같은 번호를 쓰는 다른 배끼리 서로 덮어써서 키에 선박명을 넣는다. ETD·마감이 바뀌면 갱신(알림 재예약),
        * 날짜가 그대로면 선박명·소요일 등만 조용히 갱신. 사진으로 직접 등록한(source='manual') 건은 덮지 않는다.
        * 자동 수집분은 사장님이 '부킹함'(booked)으로 표시한 배만 알림을 건다 — 수집된 모든 배에 '하루 전' 알림이
        * 울리던 문제. 예전 버전이 걸어 둔 알림은 이번 동기화 때 지운다.
        */
       async upsertAutoSailings(incoming: Omit<Sailing, 'id' | 'createdAt'>[]): Promise<{ added: number; updated: number; unchanged: number }> {
-        const keyOf = (s: { carrier?: string; voyageNo?: string; vessel?: string; etd?: string }) =>
-          `${(s.carrier ?? '').trim().toLowerCase()}|${(s.voyageNo || s.vessel || s.etd || '').trim().toLowerCase()}`;
         const cur = [...ref.current.sailings];
-        const byKey = new Map<string, number>();
-        cur.forEach((s, i) => byKey.set(keyOf(s), i));
+        const batch = dedupeBatch(incoming);
+        const matches = matchStoredSailings(cur, batch);
         let added = 0, updated = 0, unchanged = 0;
-        for (const raw of incoming) {
+        for (let j = 0; j < batch.length; j++) {
+          const raw = batch[j];
           const inc: Sailing = { id: newId(), createdAt: new Date().toISOString(), ...raw, source: 'auto' };
-          const k = keyOf(inc);
-          const idx = byKey.get(k);
+          const idx = matches[j];
           if (idx == null) {
             cur.push(inc);
-            byKey.set(k, cur.length - 1);
             added++;
           } else {
             const ex = cur[idx];

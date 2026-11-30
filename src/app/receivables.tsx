@@ -10,6 +10,7 @@ import {
   CurrencyAging,
   CustomerReceivable,
   money,
+  Money,
   ReceivableItem,
   Receivables,
   ReceivablesResult,
@@ -21,6 +22,8 @@ type Detail = { loading: boolean; items: ReceivableItem[]; failed: boolean };
 
 const md = (iso: string) => (iso && iso.length >= 10 ? `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}` : iso);
 const m = (currency: string, amount: number) => money({ currency, amount });
+/** A storage/FCL/total line: '못 불러왔어요' when the server could not compute it, '없음' only for a real zero. */
+const extraText = (list: Money[], failed: boolean) => (failed ? '못 불러왔어요' : list.length ? list.map(money).join(' · ') : '없음');
 
 /** Bucket colors: older debt reads warmer. */
 function bucketColor(t: Theme, key: 'b0' | 'b30' | 'b60' | 'b90'): string {
@@ -228,7 +231,7 @@ export default function ReceivablesScreen() {
           <Body muted>
             {`회사 서버가 실제 영수증 계산으로 낸 화물 미수금이에요. 경과일은 창고 도착일부터 세고, 아직 도착 전인 건은 0일로 쳐요. ₱와 ₩는 따로 보여드려요.`}
             {data.extra
-              ? `\n보관료 미수 ${data.extra.storage.length ? data.extra.storage.map(money).join(' · ') : '없음'} · FCL 미수 ${data.extra.fcl.length ? data.extra.fcl.map(money).join(' · ') : '없음'}\n전체(화물+보관료+FCL, 재무상태표 미수금과 같은 기준): ${data.extra.grandTotal.length ? data.extra.grandTotal.map(money).join(' · ') : '없음'}`
+              ? `\n보관료 미수 ${extraText(data.extra.storage, data.extra.storageMissing)} · FCL 미수 ${extraText(data.extra.fcl, data.extra.fclMissing)}\n전체(화물+보관료+FCL, 재무상태표 미수금과 같은 기준): ${extraText(data.extra.grandTotal, data.extra.grandTotalMissing)}`
               : ''}
             {data.unpriced > 0 ? `\n단가가 안 정해진 화물 ${data.unpriced}건은 금액을 못 내서 빠져 있어요.` : ''}
             {data.asOf ? `\n서버 기준 ${data.asOf.slice(5, 16).replace('-', '/')}` : ''}
