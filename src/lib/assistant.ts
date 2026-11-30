@@ -65,10 +65,13 @@ const MODELS = {
   opus: { id: 'claude-opus-5-5', fallback: true, webSearch: 'web_search_20260209', webFetch: 'web_fetch_20260209' },
 } as const;
 
+/** 월 한도에 닿았으면 고급 두뇌 대신 기본 두뇌. 요청 하나를 만들기 전에 한 번 정하고, 모델·도구 둘 다 이 값으로. */
+function capChoice(choice: ModelChoice): ModelChoice {
+  return choice === 'opus' && costMeter.opusBlockedByCap() ? 'haiku' : choice;
+}
+
 function modelParams(choice: ModelChoice) {
-  // 월 한도에 닿았으면 백그라운드 작업(아침 정리 등)도 고급 두뇌 대신 기본 두뇌로.
-  const capped = choice === 'opus' && costMeter.opusBlockedByCap();
-  const m = MODELS[(capped ? 'haiku' : choice) as ClaudeChoice] ?? MODELS.haiku;
+  const m = MODELS[choice as ClaudeChoice] ?? MODELS.haiku;
   return m.fallback
     ? { model: m.id, betas: ['server-side-fallback-2026-07-01'] as Anthropic.AnthropicBeta[], fallbacks: 'default' as const }
     : { model: m.id };
@@ -2691,7 +2694,7 @@ export async function updateChatSummary(state: AppState, actions: StoreActions):
   ];
   try {
     const response = await client.beta.messages.create({
-      ...modelParams(state.model),
+      ...modelParams(capChoice(state.model)),
       max_tokens: 900,
       output_config: { effort: 'low' },
       system,
@@ -2733,7 +2736,7 @@ export async function detectTodos(state: AppState, blob: string, nowIso: string)
     },
   ];
   const response = await client.beta.messages.create({
-    ...modelParams(state.model),
+    ...modelParams(capChoice(state.model)),
     max_tokens: 700,
     output_config: { effort: 'low' },
     system,
@@ -2789,7 +2792,7 @@ export async function mineOwnerFacts(state: AppState, contextBlob: string): Prom
     },
   ];
   const response = await client.beta.messages.create({
-    ...modelParams(state.model),
+    ...modelParams(capChoice(state.model)),
     max_tokens: 700,
     output_config: { effort: 'low' },
     system,
@@ -2836,7 +2839,7 @@ export async function mineOwnerStyle(state: AppState, contextBlob: string, prev 
     },
   ];
   const response = await client.beta.messages.create({
-    ...modelParams(state.model),
+    ...modelParams(capChoice(state.model)),
     max_tokens: 900,
     output_config: { effort: 'low' },
     system,
@@ -2864,7 +2867,7 @@ export async function triageAlerts(state: AppState, contextBlob: string): Promis
     },
   ];
   const response = await client.beta.messages.create({
-    ...modelParams(state.model),
+    ...modelParams(capChoice(state.model)),
     max_tokens: 500,
     output_config: { effort: 'low' },
     system,
@@ -3026,12 +3029,12 @@ export async function briefing(state: AppState, opts: { background?: boolean } =
   const parts: string[] = [];
   for (let round = 0; round < 4; round++) {
     const response = await client.beta.messages.create({
-      ...modelParams(state.model),
+      ...modelParams(capChoice(state.model)),
       max_tokens: 8000,
       // Briefing runs at most once a day; medium effort buys sharper "먼저 할 일" prioritization.
       output_config: { effort: 'medium' },
       system,
-      tools: [webSearchTool(state.model, 3, place)],
+      tools: [webSearchTool(capChoice(state.model), 3, place)],
       messages,
     });
     if (response.stop_reason === 'refusal') return BRIEF_FAILED;
@@ -3169,7 +3172,7 @@ export async function weeklyReport(state: AppState, signal?: AbortSignal): Promi
   ];
   const response = await client.beta.messages.create(
     {
-      ...modelParams(state.model),
+      ...modelParams(capChoice(state.model)),
       max_tokens: 8000,
       output_config: { effort: 'low' },
       system,

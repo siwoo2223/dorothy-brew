@@ -176,6 +176,8 @@ export type ChatTurn = {
   morning?: { day: string; items: string[] };
   /** A 화면: 이 말에 붙은 '등록 전 할 일 후보' id들. 아직 남은 후보만 체크 줄로 보인다(할 일로 넣기·고치기·나중에). */
   todoIds?: string[];
+  /** 사용료 계기판: 이 답을 만든 사장님 말의 id(꾹 눌러 '이 답 비용'). 계기판 이후의 대화 답에만 있다. */
+  costTurnId?: string;
 };
 
 /**

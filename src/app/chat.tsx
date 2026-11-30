@@ -858,11 +858,12 @@ export default function Chat() {
       });
       if (controller.signal.aborted) return; // 사장이 ⏹ 로 멈춤 — 결과는 버린다
       resetStreaming();
-      actions.appendChat({ role: 'assistant', text: reply, model: usedModel });
-      if (voiceReply) speak(reply, afterReply);
-      // 월 한도 80%·100%에 처음 닿았으면 이번 달 한 번씩 알린다.
+      // 월 한도 80%·100%에 처음 닿았으면 이번 달 한 번씩, 이 답 끝에 붙여 알린다(따로 말풍선을 만들면 다음 짧은 질문의 두뇌 이어짐이 끊긴다).
       const capNote = takeCapNotice();
-      if (capNote) actions.appendChat({ role: 'assistant', text: capNote });
+      const full = capNote ? `${reply}\n\n${capNote}` : reply;
+      const costTurnId = sentTurn?.role === 'user' ? sentTurn.id : undefined;
+      actions.appendChat({ role: 'assistant', text: full, model: usedModel, ...(costTurnId ? { costTurnId } : {}) });
+      if (voiceReply) speak(full, afterReply);
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
@@ -1114,22 +1115,20 @@ export default function Chat() {
       reply,
       { key: 'share', label: '공유', icon: 'share', onPress: () => { tap(); shareOut(item.text); } },
       { key: 'image', label: '이미지로 저장', icon: 'image', onPress: () => saveAsImage(item) },
-      { key: 'cost', label: '이 답 비용', icon: 'cost', onPress: () => showTurnCost(item) },
+      ...(item.costTurnId ? [{ key: 'cost', label: '이 답 비용', icon: 'cost' as const, onPress: () => showTurnCost(item.costTurnId!) }] : []),
     ];
   };
-  /** 이 답을 만드는 데 든 사용료(추정): 바로 앞 사장님 말 한 번에 쓴 모든 호출(도구 여러 번 포함)의 합. */
-  const showTurnCost = (item: ChatTurn) => {
+  /** 이 답을 만드는 데 든 사용료(추정): 그 질문 한 번에 쓴 모든 호출(도구로 여러 번 확인한 몫 포함)의 합. */
+  const showTurnCost = (askedId: string) => {
     tap();
-    const list = getState().chat;
-    const at = list.findIndex((x) => x.id === item.id);
-    const asked = at > 0 ? [...list.slice(0, at)].reverse().find((x) => x.role === 'user') : undefined;
-    const c = asked ? turnCost(asked.id) : null;
+    const c = turnCost(askedId);
     if (!c) {
-      Alert.alert('이 답 비용', '이 답은 비용 기록이 없어요(계기판을 넣기 전 답이거나, 알림·자동으로 만든 말이에요). 하루·한 달 합계는 ☰ → 설정 → 🧠 도로시 두뇌 → 사용료에서 볼 수 있어요.');
+      Alert.alert('이 답 비용', '이 답의 비용 기록을 찾지 못했어요(오래된 답은 기록이 지워져요). 하루·한 달 합계는 ☰ → 설정 → 🧠 도로시 두뇌 → 사용료에서 볼 수 있어요.');
       return;
     }
     Alert.alert('이 답 비용 (추정)', `${usd(c.usd)} — ${c.opus ? '고급 두뇌(Opus)를 썼어요.' : '기본 두뇌(Haiku)로 답했어요.'}\n\n도구로 여러 번 확인한 경우 그 몫까지 다 더한 금액이에요. 공개 정가로 계산한 추정이라 콘솔 청구액과 조금 다를 수 있어요.`);
   };
+
   /** 말풍선 하나(목록과 메뉴에 띄우는 사본이 같이 쓴다). */
   const bubble = (item: ChatTurn, flash = false) =>
     item.role === 'user' ? (
