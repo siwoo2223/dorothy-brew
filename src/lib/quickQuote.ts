@@ -223,7 +223,8 @@ export function serverQuoteText(input: Record<string, unknown>, p: PricingProfil
     return `⚠️ ${d.message || (d.needs === 'kg' ? '실중량(kg)이 필요해요.' : 'CBM이 필요해요.')}\n(도로시에게: 빠진 값은 짐작하지 말고 사장님께 확인하세요.)`;
   }
   const kind = cargoKind(input);
-  const money = (c: string, n: number) => (c === 'PHP' ? peso(n) : won(n));
+  // 페소·원이 아닌 통화(예: USD)는 원 표시를 붙이지 않고 통화 코드로.
+  const money = (c: string, n: number) => (c === 'PHP' ? peso(n) : c === 'KRW' || !c ? won(n) : `${c} ${n.toLocaleString('en-US')}`);
   const cbm = Math.max(0, Number(input.cbm) || 0);
   const kg = input.kg != null && Number.isFinite(Number(input.kg)) ? Number(input.kg) : null;
   const dest = typeof input.destination === 'string' && input.destination.trim() ? input.destination.trim() : '필리핀';

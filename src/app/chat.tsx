@@ -1055,7 +1055,7 @@ export default function Chat() {
       const talk = voiceReply || !!after.speak;
       // 화면을 옮기면 읽던 말이 끊기니, 읽을 답이면 다 읽고 나서 연다.
       if (go && (go.screen === 'camera' || !talk)) openNow();
-      else if (talk) speak(full, go ? openNow : voiceReply ? afterReply : undefined);
+      else if (talk) speak(full, go ? () => { openNow(); if (voiceReply) afterReply(); } : voiceReply ? afterReply : undefined);
     } catch (e) {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
