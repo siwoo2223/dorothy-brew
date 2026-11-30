@@ -9,8 +9,8 @@
  */
 import type { ReactNode } from 'react';
 import type { GestureResponderEvent } from 'react-native';
-import { KeyboardAvoidingView, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Reanimated, { useAnimatedStyle } from 'react-native-reanimated';
+import { View } from 'react-native';
+import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LAYOUT } from '../lib/layout';
@@ -23,20 +23,20 @@ type Props = {
 
 /** 키보드 높이(내비게이션 바 포함)에서 화면 아래 여백을 뺀 만큼 비운다. 음수면 0. */
 export function keyboardGap(keyboardHeight: number, bottomInset: number): number {
-  'worklet';
   return Math.max(0, keyboardHeight - bottomInset);
 }
 
 function AFrame({ children, onTouchStart, onTouchEnd }: Props) {
   const insets = useSafeAreaInsets();
-  // height: 키보드가 열린 만큼의 음수(닫히면 0), 키보드 애니메이션을 따라 매 프레임 바뀐다.
-  const { height } = useReanimatedKeyboardAnimation();
-  const bottom = insets.bottom;
-  const pad = useAnimatedStyle(() => ({ paddingBottom: keyboardGap(-height.value, bottom) }), [bottom]);
+  // 키보드 높이는 '다 열렸을 때' 한 번 받는 보통 상태값으로 쓴다. 빌드 307~316은 Reanimated 애니메이션 스타일로
+  // 아래 여백을 매 프레임 바꿨는데, 그 뒤로 안드로이드에서 새로 붙은 말풍선이 자리만 차지하고 그려지지 않아
+  // 마지막 답 아래가 긴 빈칸이 됐다(사장님 영상). 애니메이션 없이 보통 레이아웃으로만 비운다.
+  const kb = useKeyboardState((s) => (s.isVisible ? s.height : 0));
+  const pad = keyboardGap(kb, insets.bottom);
   return (
-    <Reanimated.View style={[{ flex: 1 }, pad]} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+    <View style={{ flex: 1, paddingBottom: pad }} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       {children}
-    </Reanimated.View>
+    </View>
   );
 }
 
