@@ -14,6 +14,8 @@ import { LAYOUT } from './layout';
 // 비공개 레포일 때, 설치 주소는 다운로드 직전에 회사 서버에서 새로 받는다(서명 URL은 금방 만료되므로).
 // url 자리에 이 표식을 넣어 두고, 설치 시 실제 주소로 바꾼다.
 const COMPANY_SENTINEL = 'company://latest-apk';
+/** The same for the 도로시 v2 app: its installer address comes from the relay's channel=v2. */
+const COMPANY_SENTINEL_V2 = 'company://latest-apk-v2';
 
 const REPO = 'siwoo2223/dorothy-brew';
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -105,8 +107,27 @@ export function mainApk(assets: ReleaseAsset[]): ReleaseAsset | null {
   );
 }
 
-/** v2 앱: 최근 릴리스 20개 중 'v2-build-'로 시작하는 가장 새 빌드와 그 .apk. */
+/**
+ * v2 앱: 회사 서버가 연결돼 있으면 중계기에 channel=v2로 먼저 묻는다. 중계기가 v2를 모르면 본앱 최신을
+ * 돌려줄 수 있으니, 태그가 'v2-build-'로 시작할 때만 믿는다. 아니면(없음·실패 포함) GitHub로 간다:
+ * 최근 릴리스 20개 중 'v2-build-'로 시작하는 가장 새 빌드와 그 .apk.
+ */
 async function checkV2Update(): Promise<UpdateCheck> {
+  if (companyConfigured()) {
+    try {
+      const info = await checkUpdateViaCompany('v2');
+      if (info && info.tag.startsWith(V2_TAG_PREFIX)) {
+        const build = Number(info.tag.slice(V2_TAG_PREFIX.length)) || 0;
+        if (build > 0) {
+          const latest: UpdateInfo = { build, tag: info.tag, name: info.name || info.tag, url: COMPANY_SENTINEL_V2, notes: info.notes };
+          rememberNotes(latest.build, latest.notes).catch(() => {});
+          return { available: build > CURRENT_BUILD, current: CURRENT_BUILD, latest };
+        }
+      }
+    } catch {
+      // relay missing or failed: the public GitHub list below
+    }
+  }
   const res = await fetchLatestRelease(3, RELEASES_LIST_API);
   if (!res.ok) throw new Error(`업데이트 확인 실패 (${res.status})`);
   const list = (await res.json()) as unknown;
@@ -129,7 +150,7 @@ async function checkV2Update(): Promise<UpdateCheck> {
 
 /** Ask GitHub for the newest release and whether it is newer than this app. */
 export async function checkForUpdate(): Promise<UpdateCheck> {
-  // v2 시험판은 회사 서버 경유(본앱 최신만 알려 줌)를 건너뛰고 v2 릴리스만 본다.
+  // v2 시험판은 v2 릴리스만 본다(회사 서버 경유도 channel=v2로만).
   if (IS_V2) return checkV2Update();
   // 회사 서버가 연결돼 있으면 그쪽으로 확인한다(비공개 레포 지원 — GitHub 토큰은 서버에만, 폰엔 없음).
   if (companyConfigured()) {
@@ -262,7 +283,8 @@ export async function recentReleaseNotes(max = 3): Promise<string> {
 export async function downloadAndInstall(url: string, onProgress?: (fraction: number) => void): Promise<void> {
   if (Platform.OS !== 'android') throw new Error('안드로이드에서만 앱 설치가 가능해요.');
   // 비공개 레포면 다운로드 직전에 회사 서버에서 새 서명 URL을 받아 온다(폰엔 토큰이 없다).
-  const realUrl = url === COMPANY_SENTINEL ? await resolveUpdateUrlViaCompany() : url;
+  const realUrl =
+    url === COMPANY_SENTINEL ? await resolveUpdateUrlViaCompany() : url === COMPANY_SENTINEL_V2 ? await resolveUpdateUrlViaCompany('v2') : url;
   if (!realUrl) throw new Error('설치 파일 주소를 찾지 못했어요.');
 
   const target = `${FileSystem.cacheDirectory}dorothy-update.apk`;
