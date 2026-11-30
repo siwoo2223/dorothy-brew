@@ -59,7 +59,8 @@ async function get(params: Record<string, string>): Promise<string> {
     throw new Error('회사 서버에 연결할 수 없어요. 주소가 맞는지, 인터넷이 되는지 확인해 주세요.');
   }
   const text = await res.text();
-  if (res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  // Every dorothy_*.php answers a wrong token with 401; older relays used 403.
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
 }
@@ -74,26 +75,75 @@ function updateEndpoint(): string {
     : endpointUrl.replace(/[^/]*$/, 'dorothy_update.php');
 }
 
-/** 회사 서버를 통해 최신 빌드 정보를 받는다(비공개 레포 지원). 미연결이면 null. */
-export async function checkUpdateViaCompany(): Promise<{ build: number; tag: string; name: string; notes: string } | null> {
+// The relay (dorothy_update.php) is not on every company server. When it answers 404 (not deployed) or
+// 503, every update check would hit it again and again before falling back to GitHub — so the failure is
+// remembered for 24 hours (in memory and in AsyncStorage, so the background check sees it too) and the
+// relay is skipped until then. Any 200 from it clears the mark.
+const RELAY_SKIP_KEY = 'dorothy.updateRelaySkipAt';
+const RELAY_SKIP_MS = 24 * 60 * 60_000;
+let relaySkipAt: number | null = null; // null = not read from storage yet
+
+async function relaySkipped(): Promise<boolean> {
+  if (relaySkipAt === null) {
+    try {
+      relaySkipAt = Number(await AsyncStorage.getItem(RELAY_SKIP_KEY)) || 0;
+    } catch {
+      relaySkipAt = 0;
+    }
+  }
+  return relaySkipAt > 0 && Date.now() - relaySkipAt < RELAY_SKIP_MS;
+}
+
+async function markRelay(status: number): Promise<void> {
+  try {
+    if (status === 404 || status === 503) {
+      relaySkipAt = Date.now();
+      await AsyncStorage.setItem(RELAY_SKIP_KEY, String(relaySkipAt));
+    } else if (status === 200 && relaySkipAt !== 0) {
+      relaySkipAt = 0;
+      await AsyncStorage.removeItem(RELAY_SKIP_KEY);
+    }
+  } catch {
+    // the in-memory mark still holds for this run
+  }
+}
+
+/** Tests only: forget the remembered relay state. */
+export function _resetRelaySkipForTests(): void {
+  relaySkipAt = null;
+}
+
+/** The relay URL for one action; channel 'v2' asks for the separate 도로시 v2 app's prerelease. */
+function relayUrl(action: string, channel?: 'v2'): string {
+  const base = updateEndpoint();
+  return `${base}${base.includes('?') ? '&' : '?'}action=${action}${channel ? `&channel=${channel}` : ''}`;
+}
+
+/**
+ * 회사 서버를 통해 최신 빌드 정보를 받는다(비공개 레포 지원). 미연결이거나 중계기가 없다고 기억된
+ * 24시간 동안은 null(그러면 호출하는 쪽이 GitHub로 바로 간다).
+ */
+export async function checkUpdateViaCompany(channel?: 'v2'): Promise<{ build: number; tag: string; name: string; notes: string } | null> {
   if (!endpointUrl || !token) return null;
-  const sep = updateEndpoint().includes('?') ? '&' : '?';
-  const res = await fetch(`${updateEndpoint()}${sep}action=check`, {
+  if (await relaySkipped()) return null;
+  const res = await fetch(relayUrl('check', channel), {
     headers: { 'X-Dorothy-Token': token, Accept: 'application/json' },
   });
-  if (res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치).');
+  await markRelay(res.status);
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치).');
   if (!res.ok) throw new Error(`업데이트 확인 실패 (${res.status})`);
   const j = JSON.parse(await res.text());
   return { build: Number(j.build) || 0, tag: String(j.tag ?? ''), name: String(j.name ?? ''), notes: String(j.notes ?? '') };
 }
 
 /** 회사 서버에서 '지금만 쓸 수 있는' 설치파일(APK) 다운로드 주소를 받아 온다(짧게 유효한 서명 URL). */
-export async function resolveUpdateUrlViaCompany(): Promise<string> {
+export async function resolveUpdateUrlViaCompany(channel?: 'v2'): Promise<string> {
   if (!endpointUrl || !token) throw new Error('회사 서버가 연결되어 있지 않아요.');
-  const sep = updateEndpoint().includes('?') ? '&' : '?';
-  const res = await fetch(`${updateEndpoint()}${sep}action=download`, {
+  if (await relaySkipped()) throw new Error('회사 서버에 업데이트 중계기(dorothy_update.php)가 없어요. 잠시 뒤 다시 확인해 주세요.');
+  const res = await fetch(relayUrl('download', channel), {
     headers: { 'X-Dorothy-Token': token, Accept: 'application/json' },
   });
+  await markRelay(res.status);
   if (!res.ok) throw new Error(`설치 파일 주소를 받지 못했어요 (${res.status}).`);
   const j = JSON.parse(await res.text());
   const url = String(j.url ?? '');
@@ -378,8 +428,13 @@ export async function fetchCompanyFinance(accountId?: number, ym?: string): Prom
  * the balance-sheet receivable. customerId → that customer's unpaid shipments too. An old server ignores
  * mode=receivables and answers with the plain finance payload, which has no "receivables" key.
  */
-export async function fetchCompanyReceivables(customerId?: number): Promise<string> {
-  return getFinance({ mode: 'receivables', ...(customerId ? { customer: String(customerId) } : {}) });
+export async function fetchCompanyReceivables(customerId?: number, opts: { fresh?: boolean } = {}): Promise<string> {
+  // fresh=1 makes the server skip its 5-minute cache. Only the all-customers call sends it (that is the
+  // pull-to-refresh case); a one-customer call is cheap and never cached that way.
+  return getFinance({
+    mode: 'receivables',
+    ...(customerId ? { customer: String(customerId) } : opts.fresh ? { fresh: '1' } : {}),
+  });
 }
 
 async function getFinance(params: Record<string, string>): Promise<string> {
