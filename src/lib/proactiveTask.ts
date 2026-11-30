@@ -94,6 +94,12 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('update', backgroundUpdateCheck);
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
+    // 회사 서버 예약·감시 소식(wave4 PB): 바뀐 것만 대화 글 + 알림(밤에는 알림 없이 대화에만).
+    await step('watchEvents', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const watches: typeof import('./watches') = require('./watches');
+      await watches.pullDorothyEvents({ force: true });
+    });
   } finally {
     await costMeter.flushMeterNow().catch(() => {});
   }

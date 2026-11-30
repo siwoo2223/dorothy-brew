@@ -109,6 +109,7 @@ export function BNavigator() {
         {/* 회의 녹음: 전체 화면(머리줄·입력창 없음). 회의 기록은 목록+상세. */}
         <Tabs.Screen name="meeting" options={{ headerShown: false }} />
         <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
+        <Tabs.Screen name="watches" options={{ title: '예약·감시' }} />
         <Tabs.Screen name="shipments" options={{ title: '화물 목록' }} />
         <Tabs.Screen name="shipment" options={{ title: '화물 상세' }} />
         <Tabs.Screen name="finance" options={{ title: '자금 · 손익' }} />

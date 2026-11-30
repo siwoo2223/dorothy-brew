@@ -20,7 +20,7 @@ export function filterOf(kind: ActivityKind): Exclude<ActivityFilter, 'all'> {
 
 /** 도구 이름 → 기록 종류(기록하지 않는 도구는 null). */
 export function kindForTool(tool: string): ActivityKind | null {
-  if (/^(add_task|complete_task|update_task|delete_task|add_routine|delete_routine|add_followup|complete_followup|set_briefing_time)$/.test(tool)) return 'task';
+  if (/^(add_task|complete_task|update_task|delete_task|add_routine|delete_routine|add_followup|complete_followup|set_briefing_time|add_watch|pause_watch|delete_watch)$/.test(tool)) return 'task';
   if (/^(remember|update_memory|forget)$/.test(tool)) return 'memory';
   if (tool === 'calendar_create_event') return 'calendar';
   if (tool === 'call_phone' || tool === 'sms_draft' || tool === 'share_message') return 'call';

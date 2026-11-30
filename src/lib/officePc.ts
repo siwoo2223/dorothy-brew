@@ -1,0 +1,89 @@
+/**
+ * 사무실 PC 카톡으로 아무 방에나 보내기 (wave4 PB · P3).
+ *
+ * 흐름: 도로시가 send_kakao_pc 로 확인 카드를 띄움 → 사장님이 [보내기]를 누른 그때만 회사 서버
+ * (backend/api/dorothy_kakao_send.php)에 한 건을 넣음 → 사무실 PC 발송 도우미가 평소 발송처럼 가져가 그 PC의
+ * 카카오톡으로 보냄. 도우미가 꺼져 있으면 서버가 넣지 않고 이유를 돌려준다. 넣은 뒤 20분(서버 KFW_KAKAO_EXPIRE_MIN)
+ * 안에 못 보내면 서버가 취소한다(나중에 뜬금없이 나가지 않게). 결과(보냄·실패·취소)는 서버 소식으로 대화에 올라온다.
+ *
+ * 순수 함수(agentLabel·pickRoom)는 tests/officePc.test.ts.
+ */
+import { companyCall } from './company';
+
+export type OfficeAgent = {
+  online: boolean;
+  seen_at: string;
+  age_sec: number | null;
+  quiet: boolean;
+  quiet_hours: string;
+  busy: boolean;
+  stopped: boolean;
+  remaining_today: number;
+  queue: number;
+  timezone: string;
+  expire_min: number;
+};
+
+export type OfficeRoom = { room: string; tab: string; who: string; from: 'mapped' | 'pc_list' };
+
+const FILE = 'dorothy_kakao_send.php';
+
+/* ───────────── 순수 함수 ───────────── */
+
+/** 몇 초 전 → '방금' · '3분 전' · '2시간 전'. */
+export function agoLabel(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '';
+  if (sec < 60) return '방금';
+  if (sec < 3600) return `${Math.floor(sec / 60)}분 전`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}시간 전`;
+  return `${Math.floor(sec / 86400)}일 전`;
+}
+
+/**
+ * 카드·도구 답에 보일 도우미 상태 한 줄.
+ * 예: 'PC 켜짐(3분 전 확인) · 앞에 2건 대기 · 20분 안에 못 보내면 취소' / 'PC 꺼짐 — 마지막 확인 11-30 09:12'.
+ */
+export function agentLabel(a: OfficeAgent): string {
+  if (a.stopped) return '관리자 화면에서 카톡 발송 「중지」 상태 — 보내지 않아요';
+  if (!a.online) return `PC 꺼짐 — ${a.seen_at ? `마지막 확인 ${a.seen_at.slice(5, 16)}` : '연결된 적 없음'}`;
+  const parts = [`PC 켜짐(${agoLabel(a.age_sec) || '방금'} 확인)`];
+  if (a.quiet) parts.push(`쉬는 시간(${a.quiet_hours}) — 지금은 안 보냄`);
+  if (a.busy) parts.push('PC를 사람이 쓰는 중이면 끝날 때까지 기다림');
+  if (a.queue > 0) parts.push(`앞에 ${a.queue}건 대기`);
+  parts.push(`${a.expire_min || 20}분 안에 못 보내면 취소`);
+  return parts.join(' · ');
+}
+
+const key = (s: string) => s.normalize('NFC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+
+/** 말한 방 이름 → 똑같은 방(있으면) + 비슷한 후보(최대 8). 똑같지 않으면 보내지 않고 후보를 보여 준다. */
+export function pickRoom(rooms: OfficeRoom[], name: string): { exact: OfficeRoom | null; candidates: OfficeRoom[] } {
+  const want = name.trim();
+  const exact = rooms.find((r) => r.room === want) ?? null;
+  if (exact) return { exact, candidates: [] };
+  const k = key(want);
+  const candidates = k ? rooms.filter((r) => key(`${r.room} ${r.who}`).includes(k) || (key(r.room).length > 1 && k.includes(key(r.room)))) : [];
+  return { exact: null, candidates: candidates.slice(0, 8) };
+}
+
+/* ───────────── 서버 ───────────── */
+
+export async function officeRooms(q = ''): Promise<{ rooms: OfficeRoom[]; total: number; agent: OfficeAgent; blocked: string; namesReadAt: string | null }> {
+  const r = await companyCall<{ rooms?: OfficeRoom[]; total?: number; agent?: OfficeAgent; blocked?: string; names_read_at?: string | null }>(FILE, {
+    params: { action: 'rooms', ...(q ? { q } : {}) },
+  });
+  if (!r.ok || !r.agent) throw new Error(r.message || '사무실 PC 카톡 정보를 못 읽었어요.');
+  return { rooms: r.rooms ?? [], total: r.total ?? 0, agent: r.agent, blocked: r.blocked ?? '', namesReadAt: r.names_read_at ?? null };
+}
+
+/** 사장님이 카드의 [보내기]를 누른 뒤에만 부른다. clientId = 카드 id(두 번 눌러도 한 번만). */
+export async function officeSend(room: string, text: string, clientId: string): Promise<{ ok: boolean; message: string; id?: number; expiresAt?: string; agent?: OfficeAgent }> {
+  const r = await companyCall<{ id?: number; expires_at?: string; agent?: OfficeAgent; suggest?: string[] }>(FILE, {
+    body: { action: 'send', room, text, client_id: clientId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) },
+  });
+  if (!r.ok) {
+    const near = r.suggest?.length ? `\n비슷한 방: ${r.suggest.join(', ')}` : '';
+    return { ok: false, message: (r.message || '사무실 PC 카톡 줄에 넣지 못했어요.') + near + '\n(보내지 않았어요)' };
+  }
+  return { ok: true, message: '', id: r.id, expiresAt: r.expires_at, agent: r.agent };
+}
