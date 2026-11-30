@@ -55,8 +55,10 @@ export default function RootLayout() {
   }, []);
   return (
     <SafeAreaProvider>
-      {/* Android draws edge-to-edge, so the keyboard is tracked natively instead of by window resizing. */}
-      <KeyboardProvider>
+      {/* Android draws edge-to-edge, so the keyboard is tracked natively instead of by window resizing.
+          Translucent bars stated explicitly (edge-to-edge already implies them): the content fills the whole screen and
+          the keyboard height includes the navigation bar, which ChatKeyboardFrame relies on. */}
+      <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
         <StoreProvider>
           <StatusBar style="auto" />
           <VoiceLauncher />

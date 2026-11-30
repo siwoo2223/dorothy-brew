@@ -38,6 +38,8 @@ import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
+import { checkApiKey } from '../lib/assistant';
+import { apiKeyShapeProblem, cleanApiKey, maskApiKey } from '../lib/apiKeyShape';
 import { useTheme } from '../lib/theme';
 
 const HOURS = [6, 7, 8, 9];
@@ -46,11 +48,30 @@ export default function Settings() {
   const t = useTheme();
   const { state, loaded, actions } = useStore();
   const [key, setKey] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  // 키를 저장하면 바로 Anthropic에 확인까지 한다 — 저장은 됐는데 대화가 안 되는 상황을 그 자리에서 알 수 있게.
+  const verifyKey = async (apiKey: string, saved: boolean) => {
+    setChecking(true);
+    try {
+      const r = await checkApiKey({ apiKey, workspaceId: state.workspaceId });
+      Alert.alert(r.ok ? (saved ? '저장·확인 완료' : '키 정상') : saved ? '저장했지만 키가 안 돼요' : '키가 안 돼요', r.message);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const saveKey = () => {
-    actions.setApiKey(key);
+    const clean = cleanApiKey(key);
+    const problem = apiKeyShapeProblem(clean);
+    if (problem) {
+      // 잘못된 종류의 키로 잘 되던 키를 덮어쓰지 않는다.
+      Alert.alert('저장하지 않았어요', problem);
+      return;
+    }
+    actions.setApiKey(clean);
     setKey('');
-    Alert.alert('저장됨', 'API 키는 이 기기의 보안 저장소에만 보관돼요.');
+    verifyKey(clean, true);
   };
 
   const setBriefing = async (hour: number | null) => {
@@ -78,9 +99,10 @@ export default function Settings() {
       <Section icon="🧠" title="도로시 두뇌">
         <Card>
           <Title>Claude API 키</Title>
-          <Body muted>{state.apiKey ? `저장됨 (…${state.apiKey.slice(-4)})` : '아직 없어요. Anthropic 콘솔에서 발급받을 수 있어요.'}</Body>
-          <Input value={key} onChangeText={setKey} placeholder="sk-ant-…" autoCapitalize="none" autoCorrect={false} secureTextEntry />
-          <Button label="키 저장" onPress={saveKey} disabled={!key.trim()} />
+          <Body muted>{state.apiKey ? `저장됨 (${maskApiKey(state.apiKey)}) — 콘솔(platform.claude.com → API Keys)의 키 끝 4자리와 같은지 비교해 보세요.` : '아직 없어요. Anthropic 콘솔에서 발급받을 수 있어요.'}</Body>
+          <Input value={key} onChangeText={setKey} placeholder="sk-ant-api03-…" autoCapitalize="none" autoCorrect={false} secureTextEntry />
+          <Button label="키 저장" onPress={saveKey} disabled={!key.trim() || checking} />
+          {state.apiKey ? <Button label={checking ? '확인하는 중…' : '키 확인'} variant="ghost" onPress={() => verifyKey(state.apiKey, false)} disabled={checking} /> : null}
           <Button label="API 키 발급받기" variant="ghost" onPress={() => Linking.openURL('https://platform.claude.com/settings/keys')} />
           <WorkspaceField />
         </Card>

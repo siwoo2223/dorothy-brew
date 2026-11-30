@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Anthropic from '@anthropic-ai/sdk';
 import { fetch as expoFetch } from 'expo/fetch';
+import { apiErrorReason, apiKeyShapeProblem, cleanApiKey, maskApiKey } from './apiKeyShape';
 
 import * as calls from './calls';
 import * as company from './company';
@@ -2103,6 +2104,33 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
   }
 }
 
+/**
+ * 설정의 '키 확인': 모델 목록(요금 없는 호출) 한 번으로 저장된 키가 살아 있는지 본다.
+ * 워크스페이스 ID가 들어 있는데 거절되면, 그 칸 없이 한 번 더 해 봐서 원인이 키인지 워크스페이스 칸인지 가려 준다.
+ */
+export async function checkApiKey(state: Pick<AppState, 'apiKey' | 'workspaceId'>): Promise<{ ok: boolean; message: string }> {
+  const key = cleanApiKey(state.apiKey);
+  const shape = apiKeyShapeProblem(key);
+  if (shape) return { ok: false, message: shape };
+  const once = (workspaceId: string) => createClient({ apiKey: key, workspaceId }).models.list({ limit: 1 });
+  try {
+    await once(state.workspaceId);
+    return { ok: true, message: `키가 정상이에요 (${maskApiKey(key)}). 이제 대화가 될 거예요.` };
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError && state.workspaceId) {
+      try {
+        await once('');
+        return { ok: false, message: '키 자체는 정상인데, 설정의 "워크스페이스 ID"를 같이 보내면 거절돼요. 워크스페이스 ID 칸을 비우거나 맞는 값으로 바꿔 주세요.' };
+      } catch {
+        // 키 자체가 거절됨 — 아래 일반 설명으로.
+      }
+    }
+    return { ok: false, message: `${describeError(e)}
+
+확인한 키: ${maskApiKey(key)}` };
+  }
+}
+
 function createClient({ apiKey, workspaceId }: Pick<AppState, 'apiKey' | 'workspaceId'>) {
   // The key lives only on this device (SecureStore). Fine for a personal app; put a backend in front before sharing it.
   return new Anthropic({
@@ -2130,7 +2158,15 @@ function isOverloaded(error: unknown): boolean {
 
 export function describeError(error: unknown): string {
   if (error instanceof Anthropic.APIUserAbortError) return '멈췄어요.';
-  if (error instanceof Anthropic.AuthenticationError) return 'API 키가 올바르지 않아요. 설정에서 키를 확인해 주세요.';
+  if (error instanceof Anthropic.AuthenticationError) {
+    // 401: Anthropic 서버가 이 키를 거절했다(지워졌거나·사용 중지됐거나·잘못 붙여 넣은 키). 서버가 준 이유를 그대로 붙인다.
+    const why = apiErrorReason(error);
+    return `Claude가 지금 저장된 API 키를 거절했어요${why ? ` (서버 답: ${why})` : ''}. 키가 지워졌거나 사용 중지됐을 수 있어요. ☰ → 설정 → 🧠 도로시 두뇌 → Claude API 키에서 '키 확인'을 눌러 보시고, 안 되면 platform.claude.com → API Keys에서 새 키를 만들어 붙여 넣어 주세요.`;
+  }
+  if (error instanceof Anthropic.PermissionDeniedError) {
+    const why = apiErrorReason(error);
+    return `이 API 키로는 이 요청을 할 권한이 없대요${why ? ` (서버 답: ${why})` : ''}. platform.claude.com에서 키의 워크스페이스·권한을 확인해 주세요.`;
+  }
   if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
     return 'Claude API 크레딧이 부족해요. platform.claude.com → Billing(Plans & Billing)에서 크레딧을 충전하면 바로 다시 대화할 수 있어요.';
   }
