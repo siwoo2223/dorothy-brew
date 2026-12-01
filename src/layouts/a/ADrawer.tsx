@@ -30,18 +30,26 @@ function cargoText(d: CData['cargo']): string {
   return '불러오는 중…';
 }
 
+/** 통화별 합(₱·₩는 절대 더하지 않는다), 페소 먼저. 0에 가까운 건 뺀다. */
+function byCurrency(list: { currency: string; amount: number }[]): { currency: string; amount: number }[] {
+  return list
+    .filter((x) => x && Number.isFinite(x.amount) && Math.abs(x.amount) >= 0.005)
+    .sort((a, b) => (a.currency === 'PHP' ? -1 : b.currency === 'PHP' ? 1 : a.currency.localeCompare(b.currency)));
+}
+
+/** '돈' 줄: 지금 잔고(회사 서버 자금 · 계좌 잔액 합, 통화별). 잔고를 못 받으면 받을 돈으로 대신 보여 준다. */
 function moneyText(d: CData['money']): string {
   if (d.state === 'off') return '회사 서버 연결 전 · 설정에서 연결';
   if (d.state === 'error' || (d.state === 'ok' && !d.data)) return FAILED;
   if (d.state !== 'ok' || !d.data) return '불러오는 중…';
+  const funds = byCurrency(Array.isArray(d.data.fin?.funds) ? d.data.fin.funds : []);
+  if (d.data.fin?.fundsMissing) return `잔고 ${FAILED}`;
+  if (d.data.fin) return funds.length ? `잔고 ${funds.map(short).join(' · ')}` : '잔고 0';
   const r = d.data.rcv;
-  if (r.kind === 'old_server') return '받을 돈 · 서버 업데이트 필요';
-  if (r.kind !== 'ok') return `받을 돈 ${FAILED}`;
-  // 통화마다 따로(₱와 ₩는 절대 더하지 않는다). 페소 먼저.
-  const totals = [...(Array.isArray(r.data.totals) ? r.data.totals : [])]
-    .filter((x) => x && Number.isFinite(x.aging?.total) && Math.abs(x.aging.total) >= 0.005)
-    .sort((a, b) => (a.currency === 'PHP' ? -1 : b.currency === 'PHP' ? 1 : a.currency.localeCompare(b.currency)));
-  return totals.length ? `받을 돈 ${totals.map((x) => short({ currency: x.currency, amount: x.aging.total })).join(' · ')}` : '받을 돈 없음';
+  if (r.kind === 'old_server') return `잔고 ${FAILED} · 받을 돈 서버 업데이트 필요`;
+  if (r.kind !== 'ok') return `잔고 ${FAILED}`;
+  const totals = byCurrency((Array.isArray(r.data.totals) ? r.data.totals : []).map((x) => ({ currency: x.currency, amount: x.aging?.total ?? NaN })));
+  return `잔고 ${FAILED} · 받을 돈 ${totals.length ? totals.map(short).join(' · ') : '없음'}`;
 }
 
 function scheduleText(cargo: CData['cargo'], sailings: Parameters<typeof nextDeparture>[1]): string {
@@ -229,7 +237,7 @@ export function ADrawerHost() {
             <View>
               <SectionHead t={t} title="회사" />
               <LinkRow t={t} icon="ship" title="화물" sub={cargoText(data.cargo)} onPress={() => go('/company')} />
-              <LinkRow t={t} icon="wallet" title="돈" sub={moneyText(data.money)} onPress={() => go('/receivables')} />
+              <LinkRow t={t} icon="wallet" title="돈" sub={moneyText(data.money)} onPress={() => go('/finance')} />
               <LinkRow t={t} icon="cal" title="출항 스케줄" sub={scheduleText(data.cargo, state.sailings)} onPress={() => go('/schedule')} />
               <LinkRow t={t} icon="sun" title="오늘 한눈에" sub="할 일 · 출항 · 돈 · 연락 · 일정을 한 화면에" onPress={() => go('/today')} />
             </View>
@@ -237,6 +245,7 @@ export function ADrawerHost() {
             <View>
               <SectionHead t={t} title="내 것" />
               <View style={styles.grid}>
+                <GridItem t={t} icon="building" label="회사" onPress={() => go('/company')} />
                 <GridItem t={t} icon="list" label="할 일" count={openTasks} onPress={() => go('/tasks')} />
                 <GridItem t={t} icon="brain" label="기억" onPress={() => go('/memory')} />
                 <GridItem t={t} icon="book" label="여행 일지" onPress={() => go('/journal')} />
