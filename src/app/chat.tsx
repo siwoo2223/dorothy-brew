@@ -1467,12 +1467,20 @@ export default function Chat() {
   // 덜 그려졌으면 오류 기록(건의·개발 요청에 실림)을 남기고 '다시 그리기' 줄을 띄운다(목록만 새로 그림).
   const [focusTick, setFocusTick] = useState(0);
   const focusedRef = useRef(false);
+  const blurredOnce = useRef(false);
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
       setFocusTick((n) => n + 1);
+      // 다른 화면에 갔다 돌아오면 대화 목록을 새로 그린다(돌아온 뒤 새 말이 안 그려지던 일에 대한 안전장치).
+      // 출처 링크로 찾아가는 중이면 그 길을 끊지 않게 그대로 둔다.
+      if (blurredOnce.current && !pendingJump.current) {
+        atBottom.current = true;
+        setListKey((k) => k + 1);
+      }
       return () => {
         focusedRef.current = false;
+        blurredOnce.current = true;
       };
     }, []),
   );
