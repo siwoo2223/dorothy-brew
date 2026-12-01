@@ -119,7 +119,10 @@ export function ANavigator() {
   const scene = { backgroundColor: theme.bg, paddingBottom: insets.bottom };
   return (
     <>
+      {/* detachInactiveScreens=false: 다른 화면에 갔다 오면 대화 화면을 안드로이드 화면 트리에서 떼었다 다시 붙였는데,
+          그 뒤로 새 말·스크롤이 화면을 눌러야만 그려졌다(사장님 영상, 추정 원인). 떼지 않고 숨기기만 한다. */}
       <Tabs
+        detachInactiveScreens={false}
         backBehavior="firstRoute"
         tabBar={() => null}
         screenListeners={({ route }) => ({
