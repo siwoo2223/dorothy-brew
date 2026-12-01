@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router as appRouter, useFocusEffect, useLocalSearchParams, useRouter, type ErrorBoundaryProps, type Href } from 'expo-router';
 import { Component, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Alert, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
@@ -346,6 +346,10 @@ export default function Chat() {
   const chatIds = useMemo(() => state.chat.map((x) => x.id), [state.chat]);
   const hiddenCount = windowStart(state.chat.length, shown, cutoffId, chatIds);
   const visibleChat = useMemo(() => (hiddenCount > 0 ? state.chat.slice(hiddenCount) : state.chat), [state.chat, hiddenCount]);
+  // 뒤집힌 목록에 넣을 순서(최신이 먼저).
+  const listData = useMemo(() => [...visibleChat].reverse(), [visibleChat]);
+  const listDataRef = useRef(listData);
+  listDataRef.current = listData;
   // 창의 첫 말을 고정해 둔다(다음 렌더부터 말이 붙어도 맨 위가 그대로). 대화를 지우면 처음으로.
   // (렌더 중에 고치는 React 권장 방식: 바로 다시 그리며, 효과로 한 박자 늦게 고치지 않는다.)
   const pinId = state.chat[hiddenCount]?.id ?? null;
@@ -354,20 +358,18 @@ export default function Chat() {
     setShown(VISIBLE_RECENT);
     setCutoffId(null);
   }
-  // 대화 목록은 FlatList(보이는 칸만 그림) 대신 ScrollView(다 그림)로 그린다: 안드로이드에서 FlatList가
-  // 첫 말만 그리고 나머지를 빈칸으로 남겨 질문·답이 안 보였다(빌드 301·303). 접힌 목록은 최근 20개라 가볍다.
-  const list = useRef<ScrollView>(null);
-  // 말마다 목록 안의 세로 위치(출처 링크로 그 말로 갈 때 쓴다).
+  // 대화 목록 = 뒤집힌 FlatList(채팅 앱 방식): 맨 아래(최신)가 스크롤 0이라 새 말이 붙어도 앱이 스크롤을 움직일 필요가 없다.
+  // 빌드 299~332는 아래로 자라는 목록을 scrollToEnd로 계속 끌어내렸는데, 안드로이드에서 보낸 직후 목록이 통째로 빈칸이 되고
+  // 마지막 말 아래 긴 빈칸이 생겼다(사장님 영상 여러 번). 창(최근 20개)의 줄은 한 번에 다 그린다(가상화로 비우지 않음).
+  const list = useRef<FlatList<ChatTurn>>(null);
+  // 말마다 목록 안의 세로 위치(자리를 잡았는지 확인용).
   const itemY = useRef<Record<string, number>>({});
   // 앱이 스스로 맨 아래로 내리는 중(애니메이션)인 시각까지. 그동안 오는 스크롤 이벤트로 '맨 아래 아님'을 정하지 않는다.
   const autoScrollUntil = useRef(0);
-  /**
-   * 맨 아래로: FlatList.scrollToEnd는 아직 크기를 못 잰 마지막 말의 위치를 '평균 높이×순서'로 어림해
-   * 끝보다 위(또는 빈칸)에 멈출 수 있다. 실제 스크롤 뷰의 scrollToEnd는 그려진 내용의 진짜 끝으로 간다.
-   */
+  /** 맨 아래(최신)로 = 뒤집힌 목록의 스크롤 0. */
   const toEnd = useCallback((animated: boolean) => {
     if (animated) autoScrollUntil.current = Math.max(autoScrollUntil.current, Date.now() + 800);
-    list.current?.scrollToEnd({ animated });
+    list.current?.scrollToOffset({ offset: 0, animated });
   }, []);
   // Whether the message list is scrolled to the bottom; gates auto-scroll (see the ScrollView below).
   const atBottom = useRef(true);
@@ -379,11 +381,6 @@ export default function Chat() {
   }, [toEnd]);
   // 보낸 뒤 사장님이 손으로 목록을 끌었는지(그랬으면 답이 와도 끌어내리지 않는다).
   const draggedSinceSend = useRef(false);
-  // 목록의 지금 스크롤 위치·내용 높이(알약으로 펼칠 때 보던 자리를 지키려고).
-  const scrollY = useRef(0);
-  const contentH = useRef(0);
-  // 알약으로 위에 말을 더 붙였을 때: 붙기 전 위치·높이. 늘어난 높이만큼 내려 보던 말이 제자리에 있게 한다.
-  const anchor = useRef<{ y0: number; h0: number; until: number } | null>(null);
   // 출처 링크·알림으로 찾아갈 말: 그 줄이 자리를 잡으면(onLayout) 그리로 스크롤한다. 시간 안에 못 찾으면 그 대목을 창으로.
   const pendingJump = useRef<{ id: string; deadline: number } | null>(null);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1201,15 +1198,17 @@ export default function Chat() {
   // 출처 링크 [11월 20일 대화](turn:ID): 불러온 대화에 있으면 그 말로 스크롤해 잠깐 표시하고,
   // 보관함으로 옮겨진 옛 대화면 그 대목을 창으로 보여 준다.
   const jumpRef = useRef<(id: string) => void>(() => {});
-  /** 찾아갈 말의 줄이 자리를 잡았으면 그리로(한 번만). */
-  const landJump = (id: string, y: number) => {
+  /** 찾아갈 말의 줄이 자리를 잡았으면 그리로(한 번만). 뒤집힌 목록이라 순서는 최신부터. */
+  const landJump = (id: string) => {
     if (pendingJump.current?.id !== id) return;
+    const index = listDataRef.current.findIndex((x) => x.id === id);
+    if (index < 0) return;
     pendingJump.current = null;
     if (jumpTimer.current) clearTimeout(jumpTimer.current);
     jumpTimer.current = null;
     atBottom.current = false;
     jumpHold.current = Date.now() + 1500;
-    list.current?.scrollTo({ y: Math.max(0, y - 120), animated: true });
+    list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
   };
   useEffect(() => {
     jumpRef.current = (id: string) => {
@@ -1220,7 +1219,6 @@ export default function Chat() {
         return;
       }
       router.navigate('/chat');
-      anchor.current = null;
       setFlashId(id);
       setTimeout(() => setFlashId((f) => (f === id ? null : f)), 2600);
       // 맨 끝 말이면 굳이 위치를 계산하지 않고 맨 아래로(목록이 빈칸으로 밀리는 일 방지).
@@ -1238,8 +1236,7 @@ export default function Chat() {
         // 접힌 곳이면 그 말(과 위로 5개)까지만 펼친다. 줄이 그려져 자리를 잡으면 onLayout이 그리로 스크롤한다.
         setShown(windowForTarget(chat.length, idx));
       } else {
-        const y = itemY.current[id];
-        if (typeof y === 'number') requestAnimationFrame(() => landJump(id, y));
+        if (laidOut.current.has(id)) requestAnimationFrame(() => landJump(id));
       }
       // 4초 안에 못 그리면(아주 긴 목록) 그 대목을 창으로 보여 준다.
       if (jumpTimer.current) clearTimeout(jumpTimer.current);
@@ -1443,7 +1440,7 @@ export default function Chat() {
     onLayout: (id, y) => {
       itemY.current[id] = y;
       laidOut.current.add(id);
-      landJump(id, y);
+      landJump(id);
     },
     onGone: (id) => {
       delete itemY.current[id];
@@ -1454,8 +1451,8 @@ export default function Chat() {
   /** '이전 대화 더 보기': 30개만 더 펼치고, 보던 말이 화면의 같은 자리에 있게 한다(맨 위 옛 대화로 튀지 않게). */
   const showOlder = () => {
     tap();
+    // 뒤집힌 목록에서는 옛 말이 위(끝)에 붙으므로 보던 자리가 그대로 있다.
     atBottom.current = false;
-    anchor.current = { y0: scrollY.current, h0: contentH.current, until: Date.now() + 700 };
     setShown(growWindow(visibleChat.length));
   };
   /** 펼쳐 둔 채 손으로 맨 아래까지 내려오면 다시 최근 20개로 접는다(긴 목록을 계속 그리지 않게). */
@@ -1516,21 +1513,27 @@ export default function Chat() {
     // 키보드가 올라오면 입력창이 키보드 바로 위에 붙게 아래를 비운다(ChatKeyboardFrame).
     // 도로시가 말하는 중에 화면 아무 데나 짧게 누르면 말을 멈춘다(스크롤은 제외).
     <ChatKeyboardFrame onTouchStart={onRootTouchStart} onTouchEnd={onRootTouchEnd}>
-      <ScrollView
+      <FlatList
         key={listKey}
         ref={list}
+        // 뒤집힌 목록: 맨 아래(최신)가 스크롤 0. data는 최신이 먼저(listData).
+        inverted
+        data={listData}
+        keyExtractor={(m) => m.id}
+        renderItem={({ item }) => <ChatRow item={item} flash={flashId === item.id} t={t} api={rowApi} />}
+        extraData={flashId}
+        // 창(최근 20개, 펼치면 30개씩)은 한 번에 다 그린다: 가상화가 화면 밖 줄을 비워 두는 일이 없게.
+        initialNumToRender={Math.max(listData.length, 20)}
+        maxToRenderPerBatch={Math.max(listData.length, 20)}
+        windowSize={1000}
+        removeClippedSubviews={false}
         // 목록이 화면을 꽉 채워야(flex:1) 입력창이 바닥에 붙는다.
         style={{ flex: 1 }}
         contentContainerStyle={styles.list}
-        removeClippedSubviews={false}
-        // Only auto-scroll when the user is already at the bottom, so scrolling up to read earlier
-        // messages isn't yanked back down by streaming text or a keyboard-driven relayout.
         onScroll={(e) => {
-          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-          scrollY.current = contentOffset.y;
-          const near = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80;
-          // '맨 아래 아님'은 사장님이 손으로 끌거나 관성으로 미끄러질 때만 정한다. 말이 붙거나 줄어 생기는 배치 스크롤
-          // 이벤트로 정하면 보낸 말·답이 화면 아래에 묻혔다(웹 확인). 웹은 끌기 알림이 없어(마우스 휠) 예전 규칙을 쓴다.
+          const { contentOffset } = e.nativeEvent;
+          // 뒤집힌 목록: 스크롤 0 근처 = 맨 아래(최신).
+          const near = contentOffset.y < 80;
           const user = scrollGate.current.dragging || Date.now() < scrollGate.current.until;
           if (near) {
             if (user || Date.now() > jumpHold.current) atBottom.current = true;
@@ -1538,14 +1541,12 @@ export default function Chat() {
         }}
         scrollEventThrottle={100}
         // 끄는 중·관성 스크롤 중엔 말풍선 길게 누르기를 막는다(관성 끝 알림이 안 와도 1.5초 뒤엔 풀림).
-        // 끌기 시작하면 곧바로 '맨 아래 아님': 도로시가 쓰는 중에 위로 끌어도 끌어내리지 않는다(맨 아래에서 놓으면 onScroll이 되돌림).
         onScrollBeginDrag={() => {
           scrollGate.current.dragging = true;
           atBottom.current = false;
           jumpHold.current = 0; // 손으로 끌면 찾아가기보다 손이 우선
           pendingJump.current = null;
           draggedSinceSend.current = true;
-          anchor.current = null;
         }}
         onScrollEndDrag={() => {
           scrollGate.current = { dragging: false, until: Date.now() + 150 };
@@ -1556,60 +1557,54 @@ export default function Chat() {
           scrollGate.current.until = 0;
           collapseAtBottom();
         }}
-        onContentSizeChange={(_w, h) => {
-          contentH.current = h;
-          const a = anchor.current;
-          if (a) {
-            // 위에 말이 붙어 늘어난 높이만큼 내려, 보던 말을 그 자리에 둔다.
-            if (Date.now() < a.until) {
-              list.current?.scrollTo({ y: Math.max(0, a.y0 + (h - a.h0)), animated: false });
-              return;
-            }
-            anchor.current = null;
-          }
-          if (atBottom.current && !scrollGate.current.dragging && Date.now() > scrollGate.current.until && Date.now() > jumpHold.current) toEnd(true);
+        onScrollToIndexFailed={(info) => {
+          // 아직 자리를 못 잡은 줄: 어림 위치로 먼저 가고 잠시 뒤 다시.
+          list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+          setTimeout(() => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.3, animated: true }), 250);
         }}
-        onLayout={() => atBottom.current && Date.now() > jumpHold.current && toEnd(false)}
         keyboardShouldPersistTaps="handled"
-      >
-        {hiddenCount > 0 ? (
-          <Pressable onPress={showOlder} style={[styles.olderPill, { borderColor: t.border, backgroundColor: t.card }]}>
-            <Text style={{ color: t.subtext, fontSize: 13 }}>📂 이전 대화 {Math.min(GROW_STEP, hiddenCount)}개 더 보기 (남은 {hiddenCount}개)</Text>
-          </Pressable>
-        ) : null}
-        {visibleChat.length === 0 ? (
+        // 뒤집힌 목록의 머리(ListHeader) = 화면 맨 아래: 흘러나오는 답·생각 중·확인 카드·되돌리기.
+        ListHeaderComponent={
+          <View style={{ gap: 8 }}>
+            {streaming ? <StreamingBubble text={streaming} t={t} /> : null}
+            {busy && (!streaming || status) ? (
+              <View style={styles.statusRow}>
+                <ActivityIndicator size="small" />
+                {status ? <Text style={{ color: t.subtext, fontSize: 13 }}>{status}</Text> : null}
+              </View>
+            ) : null}
+            {pending.map((a) => (
+              <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
+            ))}
+            {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
+            {!busy && undos.length > 0 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {undos.map((u) => (
+                  <Pressable key={u.id} onPress={() => undo(u)} hitSlop={6} style={[styles.undoChip, { borderColor: t.border, backgroundColor: t.card }]}>
+                    <Text style={{ color: t.text, fontSize: 12 }} numberOfLines={1}>↩ 되돌리기 · {u.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        }
+        // 뒤집힌 목록의 꼬리(ListFooter) = 화면 맨 위: 접어 둔 옛 대화 펼치기.
+        ListFooterComponent={
+          hiddenCount > 0 ? (
+            <Pressable onPress={showOlder} style={[styles.olderPill, { borderColor: t.border, backgroundColor: t.card }]}>
+              <Text style={{ color: t.subtext, fontSize: 13 }}>📂 이전 대화 {Math.min(GROW_STEP, hiddenCount)}개 더 보기 (남은 {hiddenCount}개)</Text>
+            </Pressable>
+          ) : null
+        }
+        ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={[styles.emptyTitle, { color: t.text }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext }]}>무엇을 도와드릴까요?</Text>
             <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19 }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>
             {/* 미리 써 둔 제안 칩은 두지 않는다(실수로 눌리던 문제). 제안은 아래 한 줄 + [적용] 버튼으로만. */}
           </View>
-        ) : (
-          visibleChat.map((item) => <ChatRow key={item.id} item={item} flash={flashId === item.id} t={t} api={rowApi} />)
-        )}
-        <View style={{ gap: 8 }}>
-          {streaming ? <StreamingBubble text={streaming} t={t} /> : null}
-          {busy && (!streaming || status) ? (
-            <View style={styles.statusRow}>
-              <ActivityIndicator size="small" />
-              {status ? <Text style={{ color: t.subtext, fontSize: 13 }}>{status}</Text> : null}
-            </View>
-          ) : null}
-          {pending.map((a) => (
-            <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
-          ))}
-          {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
-          {!busy && undos.length > 0 ? (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {undos.map((u) => (
-                <Pressable key={u.id} onPress={() => undo(u)} hitSlop={6} style={[styles.undoChip, { borderColor: t.border, backgroundColor: t.card }]}>
-                  <Text style={{ color: t.text, fontSize: 12 }} numberOfLines={1}>↩ 되돌리기 · {u.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
+        }
+      />
       {/* 자체 점검에서 말이 덜 그려졌을 때만: 목록을 새로 그린다(보내는 것 없음). */}
       {renderShort ? (
         <Pressable onPress={redrawList} hitSlop={6} accessibilityLabel="대화 다시 그리기" style={[styles.carryRow, { borderTopColor: t.border, backgroundColor: t.bg }]}>
