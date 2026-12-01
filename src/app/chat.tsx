@@ -1874,7 +1874,9 @@ export default function Chat() {
             </Pressable>
           ) : draft.trim() || images.length > 0 || files.length > 0 || !canListen ? (
             <Pressable
-              onPress={() => { tap(); sendDraft(); }}
+              // 손가락이 닿는 순간 보낸다(onPressIn). 떼는 순간(onPress)으로 하면 키보드 높이가 바뀌며 버튼 자리가
+              // 움직일 때 '버튼 밖에서 뗐다'로 처리돼 두 번째부터 안 보내지는 일이 있었다(사장님 사진).
+              onPressIn={() => { tap(); sendDraft(); }}
               disabled={micActive || (!draft.trim() && images.length === 0 && files.length === 0)}
               accessibilityLabel="전송"
               style={[styles.round, { backgroundColor: t.accent, opacity: micActive || (!draft.trim() && images.length === 0 && files.length === 0) ? 0.4 : 1 }]}
