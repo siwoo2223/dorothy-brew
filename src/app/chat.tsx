@@ -196,6 +196,8 @@ const DRAFT_TTL_MS = 48 * 60 * 60 * 1000;
 // 무엇을 보냈는지 보고 도로시가 스스로 의도를 알아챈다(사진만 보내면 send()의 기본 질문이 붙는다).
 
 /** '도로시 말하는 중' 화면 탭 판별: 이만큼 안 움직이고 짧게 눌렀을 때만 '그만'으로 본다(스크롤은 제외). */
+/** 보낸 직후 이 시간 안의 ⏹ 탭은 보내기 두 번 누름으로 보고 무시한다. */
+const STOP_GUARD_MS = 1200;
 const TAP_SLOP = 12;
 const TAP_MAX_MS = 500;
 /** 입력칸을 누른 채 왼쪽으로 이만큼 밀면 듣기를 취소한다. */
@@ -257,7 +259,9 @@ export default function Chat() {
   // 지금 진행 중인 요청: ⏹ 멈춤 때 보낸 말을 되돌리거나, 이미 한 일을 알려 주려고 기억해 둔다.
   const inflight = useRef<{ controller: AbortController; turnId?: string; text: string; imgs: Img[]; atts: Attached[]; wrote: string[]; extra?: string; replyTo?: { role: 'user' | 'assistant'; text: string }; hooks?: StopHooks } | null>(null);
   // ⏹로 멈춘, 자료가 붙은 요청(통화 정리·내일 계획): 입력칸에 지시문을 넣지 않고 '다시 하기' 한 줄만 띄운다(누를 때만 다시 보냄).
-  const [retry, setRetry] = useState<{ text: string; extra: string; hooks?: StopHooks } | null>(null);
+  const [retry, setRetry] = useState<{ text: string; extra: string; hooks?: StopHooks; resume?: boolean } | null>(null);
+  // 답을 쓰기 시작한 시각: 보내기(↑)와 같은 자리에 ⏹가 바로 뜨므로, 직후의 두 번째 탭은 정지로 보지 않는다.
+  const busySince = useRef(0);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
   const [phIdx, setPhIdx] = useState(0);
   const [transcribing, setTranscribing] = useState(false); // 손 뗀 뒤 서버로 받아쓰는 중
@@ -746,6 +750,7 @@ export default function Chat() {
     (async () => {
       if (busy || abortRef.current) return;
       setBusy(true);
+      busySince.current = Date.now();
       // send()와 같은 ⏹ 처리: 멈췄거나 새 요청이 시작됐으면 늦게 온 리포트는 버리고, 새 답의 '생각 중'도 건드리지 않는다.
       const controller = new AbortController();
       abortRef.current = controller;
@@ -950,6 +955,7 @@ export default function Chat() {
     const replCtx = replyTo;
     setReplyTo(null);
     setBusy(true);
+    busySince.current = Date.now();
     // A controller so the ⏹ stop button can cancel this reply mid-flight (like Claude's stop).
     const controller = new AbortController();
     abortRef.current = controller;
@@ -1288,6 +1294,8 @@ export default function Chat() {
    * 대화에서 빼고 입력칸(사진·파일 포함)으로 되돌려 고쳐 보낼 수 있게 하고, 이미 한 일이 있으면 알려 준다.
    */
   const stop = () => {
+    // 보내기를 두 번 누른 것(같은 자리)으로 보이면 멈추지 않는다(사장님이 긴 요청을 보낸 직후 실수로 멈춘 일).
+    if (Date.now() - busySince.current < STOP_GUARD_MS) return;
     tap();
     const job = inflight.current;
     inflight.current = null;
@@ -1299,7 +1307,10 @@ export default function Chat() {
     setBusy(false);
     if (!job) return;
     if (job.wrote.length) {
-      actions.appendChat({ role: 'assistant', text: `⏹ 멈춤 — 이미 실행된 작업: ${describeToolRun(job.wrote)}` });
+      const done = describeToolRun(job.wrote);
+      actions.appendChat({ role: 'assistant', text: `⏹ 멈춤 — 이미 실행된 작업: ${done}` });
+      // 하던 요청은 버리지 않는다: 누를 때만 '이미 한 일은 빼고 나머지'로 이어서 보낸다.
+      setRetry({ text: `아까 멈춘 요청을 이어서 해 줘. 이미 한 일(${done})은 다시 하지 말고 나머지만 해 줘.\n\n원래 요청: ${job.text}`, extra: '', resume: true });
       stickToEnd();
       return;
     }
@@ -1747,14 +1758,14 @@ export default function Chat() {
               const r = retry;
               setRetry(null);
               r.hooks?.onResume?.();
-              send(r.text, false, r.extra, r.hooks);
+              send(r.text, false, r.extra || undefined, r.hooks);
             }}
             hitSlop={6}
-            accessibilityLabel="멈춘 요청 다시 하기"
+            accessibilityLabel={retry.resume ? '멈춘 요청 이어서 하기' : '멈춘 요청 다시 하기'}
             style={{ flex: 1 }}
           >
             <Text style={{ color: t.subtext, fontSize: 13 }}>
-              ⏹ 멈췄어요 · <Text style={{ color: t.accent, fontWeight: '700' }}>다시 하기</Text>
+              ⏹ 멈췄어요 · <Text style={{ color: t.accent, fontWeight: '700' }}>{retry.resume ? '나머지 이어서 하기' : '다시 하기'}</Text>
             </Text>
           </Pressable>
           <Pressable onPress={() => { tap(); setRetry(null); }} hitSlop={8} accessibilityLabel="닫기" style={{ padding: 4 }}>
