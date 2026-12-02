@@ -9,6 +9,7 @@
  *  - 대화에 올릴 한 덩어리 글과 알림 문구, Haiku에게 줄 초안 요청과 그 답 읽기.
  * 모든 시각은 마닐라(UTC+8, 서머타임 없음) 기준.
  */
+import { alertLine, alertText, linkText, srcHref, type TriageAlert } from './srcLink';
 import type { Followup, Sailing } from './types';
 
 const H = 3_600_000;
@@ -418,7 +419,7 @@ export type NudgeItem = { who: string; what: string; line: string; smsDraft?: st
 const appShort = (app: string) => (app === '카카오톡' ? '카톡' : app);
 
 /** 대화에 올릴 한 덩어리 글(마크다운 조금). */
-export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; alerts: string[]; unverified: boolean; hasDrafts: boolean; now: number }): string {
+export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; alerts: (TriageAlert | string)[]; unverified: boolean; hasDrafts: boolean; now: number }): string {
   const { rooms, nudges, alerts } = input;
   const head = ['🔎 도로시가 확인했어요', rooms.length ? `회신 대기 ${rooms.length}곳` : '', nudges.length ? `받을 것 ${nudges.length}건` : '']
     .filter(Boolean)
@@ -427,7 +428,13 @@ export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; aler
   if (rooms.length) {
     parts.push(
       '**회신 대기**\n' +
-        rooms.map((r) => `• ${r.room}(${appShort(r.app)}) — ${r.gist || '답을 기다려요'} · ${waitedFor(r.lastAt, input.now)}`).join('\n'),
+        rooms
+          .map((r) => {
+            // 방 이름을 누르면 그 메신저의 그 방이 열린다(srcLink — 링크엔 앱·방 이름만).
+            const name = linkText(`${r.room}(${appShort(r.app)})`, r.room && r.app ? srcHref({ kind: 'msg', app: r.app, room: r.room }) : undefined);
+            return `• ${name} — ${r.gist || '답을 기다려요'} · ${waitedFor(r.lastAt, input.now)}`;
+          })
+          .join('\n'),
     );
   }
   if (nudges.length) {
@@ -436,8 +443,9 @@ export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; aler
         nudges.map((n) => `• ${n.who} — ${n.what}${n.line ? ` · ${n.line}` : ''}${n.smsDraft ? `\n  ↳ 문자 초안: "${n.smsDraft}"` : ''}`).join('\n'),
     );
   }
-  if (alerts.length) parts.push('**새로 온 것**\n' + alerts.slice(0, 4).map((a) => `• ${a}`).join('\n'));
+  if (alerts.length) parts.push('**새로 온 것**\n' + alerts.slice(0, 4).map((a) => `• ${alertLine(a)}`).join('\n'));
   const tail = [
+    rooms.length || alerts.some((a) => typeof a !== 'string' && a.href) ? '(밑줄 친 줄을 누르면 원래 앱의 그 대화·메일로 가요.)' : '',
     input.hasDrafts ? '아래 초안은 [보내기]를 눌러야만 보내져요. 고칠 건 [고치기], 필요 없으면 [취소].' : '',
     rooms.length && input.unverified ? '(답장 감지가 꺼져 있어서, 이미 답하셨을 수도 있어요.)' : '',
   ]
@@ -448,11 +456,11 @@ export function digestText(input: { rooms: RoomItem[]; nudges: NudgeItem[]; aler
 }
 
 /** 알림 한 개: 한 곳이면 '강사장님: 회신 초안 준비됨', 여럿이면 묶어서. */
-export function notifyCopy(input: { rooms: RoomItem[]; nudges: NudgeItem[]; hasDrafts: boolean; alerts?: string[] }): { title: string; body: string } {
+export function notifyCopy(input: { rooms: RoomItem[]; nudges: NudgeItem[]; hasDrafts: boolean; alerts?: (TriageAlert | string)[] }): { title: string; body: string } {
   const { rooms, nudges } = input;
   const ready = input.hasDrafts ? '초안 준비됨' : '확인해 보세요';
   // 같은 실행의 챙김도 이 알림 하나에 접혔으니, 첫 줄을 짧게 붙여 놓치지 않게 한다.
-  const extra = input.alerts?.length ? ` · 새로 온 것: ${input.alerts[0]}${input.alerts.length > 1 ? ` 외 ${input.alerts.length - 1}건` : ''}` : '';
+  const extra = input.alerts?.length ? ` · 새로 온 것: ${alertText(input.alerts[0])}${input.alerts.length > 1 ? ` 외 ${input.alerts.length - 1}건` : ''}` : '';
   if (rooms.length === 1 && !nudges.length) {
     return { title: `${rooms[0].room}: 회신 ${ready}`, body: `${rooms[0].gist || '답을 기다려요'} — 눌러서 확인${extra}` };
   }

@@ -4,6 +4,7 @@ import { PermissionsAndroid, Platform } from 'react-native';
 import { markExternalLaunch } from './appReturn';
 import * as contacts from './contacts';
 import { maskText } from './secretMask';
+import { roomGroupKey } from './srcLink';
 
 /**
  * Messenger notifications and the call log, read through the local `dorothy-inbox` native module
@@ -51,6 +52,8 @@ type NativeInbox = {
   getSeenRooms?(sinceMs: number, limit: number): Promise<SeenRoom[]>;
   takeSharedPayload?(): Promise<SharedPayload | null>;
   shareToKakao?(text: string): 'kakao' | 'chooser';
+  /** Opens that chat room (the messenger notification's own tap action), else the messenger itself. Newer builds only. */
+  openConversation?(app: string, room: string): Promise<boolean>;
   addListener?(event: 'onShare', listener: () => void): { remove(): void };
 };
 
@@ -109,6 +112,21 @@ export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
     return null;
   }
 }
+
+/**
+ * 그 메신저의 그 방을 연다(그 방 알림을 눌렀을 때와 같은 동작). 알림이 사라졌거나 앱이 다시 켜졌으면 그 메신저를
+ * 열기만 한다. 아무것도 못 열었으면 false — 이 기능이 없는 옛 빌드·PC도 false.
+ */
+export async function openConversation(app: string, room: string): Promise<boolean> {
+  if (!native?.openConversation) return false;
+  try {
+    markExternalLaunch();
+    return (await native.openConversation(app, room)) === true;
+  } catch {
+    return false;
+  }
+}
+export const openConversationSupported = () => !!native && typeof native.openConversation === 'function';
 
 // 계좌 변경 문구 검사는 화면 없는 백그라운드도 쓰므로 순수 파일(bankAlert.ts)에 두고 여기서 다시 내보낸다.
 export { isBankChangeText } from './bankAlert';
@@ -249,10 +267,10 @@ function maskIncoming(text: string, time: number): string {
   return maskText(String(text ?? ''), { otp: Date.now() - time < 30 * 60_000 });
 }
 
-export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>): string {
+export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>, refs?: Record<string, string>): string {
   const groups = new Map<string, InboxMessage[]>();
   for (const m of messages) {
-    const key = `${m.app} · ${m.conversation || m.sender}`;
+    const key = roomGroupKey(m);
     groups.set(key, [...(groups.get(key) ?? []), m]);
   }
   let out = '';
@@ -261,19 +279,22 @@ export function formatMessages(messages: InboxMessage[], maxChars = Infinity, no
     const kind = senders.size > 1 ? '단체방(추정)' : '개인/미상';
     // notes: 방마다 휴대폰이 본 답장 흔적(waitingTask.roomReplyNotes) — 있을 때만.
     const note = notes?.[key] ? `, ${notes[key]}` : '';
-    out += `\n[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${maskIncoming(m.text, m.time).slice(0, 400)}`).join('\n') + '\n';
+    // refs: 챙김이 줄마다 원본을 가리키게 붙이는 짧은 표시([m1] …, srcLink.buildTriageRefs).
+    const ref = refs?.[key] ? `[${refs[key]}] ` : '';
+    out += `\n${ref}[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${maskIncoming(m.text, m.time).slice(0, 400)}`).join('\n') + '\n';
   }
   // Keep the newest part when it has to be cut.
   return out.length > maxChars ? '…(앞부분 생략)\n' + out.slice(-maxChars) : out.trim();
 }
 
-export function formatCalls(calls: CallEntry[]): string {
+export function formatCalls(calls: CallEntry[], refs?: string[]): string {
   return calls
-    .map((c) => {
+    .map((c, i) => {
       const name = c.name || contacts.nameFor(c.number);
       const who = name ? `${name} (${c.number})` : c.number || '알 수 없는 번호';
       const length = c.durationSec > 0 ? `, ${Math.round(c.durationSec / 60) || 1}분` : '';
-      return `- ${when(c.time)} ${CALL_TYPE[c.type]} — ${who}${length}`;
+      const ref = refs?.[i] ? `[${refs[i]}] ` : '';
+      return `- ${ref}${when(c.time)} ${CALL_TYPE[c.type]} — ${who}${length}`;
     })
     .join('\n');
 }
