@@ -1836,6 +1836,18 @@ export default function Chat() {
               editable={!micActive && !transcribing}
               multiline
               onSubmitEditing={sendDraft}
+              // 컴퓨터(브라우저): Enter = 보내기, Shift+Enter = 줄바꿈. 한글 조합 중(isComposing)의 Enter는 글자 확정이라 보내지 않는다.
+              onKeyPress={
+                Platform.OS === 'web'
+                  ? (e) => {
+                      const ne = e.nativeEvent as unknown as { key?: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
+                      if (ne.key !== 'Enter' || ne.shiftKey || ne.isComposing || ne.keyCode === 229) return;
+                      (e as unknown as { preventDefault?: () => void }).preventDefault?.();
+                      if (busy || micActive || (!draft.trim() && images.length === 0 && files.length === 0)) return;
+                      sendDraft();
+                    }
+                  : undefined
+              }
             />
             {holdOverlay && (
               <Pressable
