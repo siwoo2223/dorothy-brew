@@ -69,6 +69,8 @@ function QuoteBar({ reply, onLight }: { reply: { role: 'user' | 'assistant'; tex
 }
 import { chat, describeError, describeToolRun, executePendingAction, suggestNextPrompts, undoAction, updateChatSummary, weeklyReport, type ModelChoice, type PendingAction, type Undoable } from '../lib/assistant';
 import { pendingLabel, SendConfirmCard } from '../components/SendConfirmCard';
+import { CompanyWriteCard } from '../components/CompanyWriteCard';
+import { undoLeft, type CompanyWriteAction, type WriteApplied, type WriteUndone } from '../lib/companyWrite';
 import { whatsNewOnce } from '../lib/update';
 import { suggestPrompts } from '../lib/suggest';
 import { companyConfigured, transcribeAudio, VOICE_VOCAB } from '../lib/company';
@@ -1177,7 +1179,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'call' || a.kind === 'aiCall') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite') return '';
     // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
     const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text } : a;
     recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
@@ -1254,9 +1256,22 @@ export default function Chat() {
   };
   const cancelSend = (a: PendingAction) => {
     tap();
-    logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
+    const company = a.kind === 'companyWrite';
+    logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : company ? '안 바꿈' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${pendingLabel(a)})` });
+    actions.appendChat({ role: 'assistant', text: company ? `✋ 회사 자료는 바꾸지 않았어요 (${a.text})` : `✋ 보내지 않았어요 (${pendingLabel(a)})` });
+    stickToEnd();
+  };
+  /** 회사 자료 변경 카드의 [적용]이 끝났을 때: 카드는 그대로(되돌리기 칩) 두고, 대화와 '도로시가 한 일'에 남긴다. */
+  const companyApplied = (_a: CompanyWriteAction, r: WriteApplied) => {
+    logActivity({ kind: 'other', what: `회사 자료 변경 적용 — ${r.summary_ko}` }).catch(() => {});
+    const left = undoLeft(r.undo_until);
+    actions.appendChat({ role: 'assistant', text: `✅ 회사 자료에 적용했어요 — ${r.summary_ko}${left ? `\n24시간 안(${left})에는 되돌릴 수 있어요: 카드의 [되돌리기]나 "방금 거 되돌려줘".` : ''}` });
+    stickToEnd();
+  };
+  const companyUndone = (_a: CompanyWriteAction, r: WriteUndone) => {
+    logActivity({ kind: 'other', what: `회사 자료 되돌림 — ${r.summary_ko}` }).catch(() => {});
+    actions.appendChat({ role: 'assistant', text: `↩ ${r.summary_ko}${r.warnings.length ? `\n⚠️ ${r.warnings.join('\n⚠️ ')}` : ''}` });
     stickToEnd();
   };
   /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
@@ -1661,9 +1676,13 @@ export default function Chat() {
                 {status ? <Text style={{ color: t.subtext, fontSize: 13 }}>{status}</Text> : null}
               </View>
             ) : null}
-            {pending.map((a) => (
-              <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
-            ))}
+            {pending.map((a) =>
+              a.kind === 'companyWrite' ? (
+                <CompanyWriteCard key={a.id} action={a} onCancel={cancelSend} onApplied={companyApplied} onUndone={companyUndone} />
+              ) : (
+                <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
+              ),
+            )}
             {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
             {!busy && undos.length > 0 ? (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

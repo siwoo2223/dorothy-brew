@@ -21,6 +21,7 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'call') return `전화 · ${a.label}`;
   if (a.kind === 'aiCall') return `대신 전화 · ${a.to} — 걸지 않음`;
   if (a.kind === 'kakaoPc') return `사무실 PC 카톡 · ${a.room}`;
+  if (a.kind === 'companyWrite') return `회사 자료 ${a.mode === 'undo' ? '되돌리기' : '변경'} · ${a.text} — ${a.mode === 'undo' ? '되돌리지 않음' : '적용 안 함'}`;
   return `카톡 · ${a.room}`;
 }
 
@@ -147,7 +148,7 @@ export function SendConfirmCard({
           : action.kind === 'call' ? action.label
             : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not })}`
               : action.kind === 'kakaoPc' ? `${action.room}\n🖥️ 사무실 PC 카카오톡(그 PC에 로그인된 계정)으로 보냄 · ${action.agentNote}`
-                : action.room;
+                : action.kind === 'kakao' ? action.room : '';
   // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).
   const shareText = isDev ? `${subject.trim()}\n\n${text.trim()}` : text;
 

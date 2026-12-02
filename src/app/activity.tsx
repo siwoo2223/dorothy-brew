@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body } from '../components/ui';
+import { CompanyChangeLog } from '../components/CompanyChangeLog';
 import { clearActivity, filterOf, groupByManilaDay, readActivity, type ActivityEntry, type ActivityFilter, type ActivityKind } from '../lib/activityLog';
 import { openTurn } from '../lib/citeLink';
 import { useStore } from '../lib/store';
@@ -122,6 +123,7 @@ export default function ActivityScreen() {
           </View>
         ))
       )}
+      <CompanyChangeLog />
       {list.length > 0 && (
         <Pressable onPress={clear} hitSlop={8} style={{ alignSelf: 'center', marginTop: 16 }}>
           <Text style={{ color: t.subtext, fontSize: 12 }}>기록 지우기</Text>
