@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState as RNAppState, Platform } from 'react-native';
 
-import { cancelReminder, scheduleReminder, scheduleRepeatingReminder } from './notifications';
+import { cancelDailyBriefing, cancelReminder, scheduleDailyBriefing, scheduleReminder, scheduleRepeatingReminder } from './notifications';
 import { mergeMemoryQueue } from './backup';
 import { setCompanyConfig } from './company';
 import { setSpeechRate, setSpeechVoice } from './voice';
@@ -18,6 +18,7 @@ import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomi
 import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
 import { memoryKey } from './recall';
 import { dedupeBatch, matchStoredSailings } from './sailingKey';
+import { addTombs, emptyTombstones, mergeData, remapSummaryUpto, sameJson, type CollectionName, type SyncBlob, type SyncSettings, type Tombstones } from './syncMerge';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -53,6 +54,9 @@ const KEYS = {
   journal: 'dorothy.journal',
   voiceAutoSend: 'dorothy.voiceAutoSend',
   memoryQueue: 'dorothy.memoryQueue',
+  // ↓ 새 칸은 항상 맨 끝에 붙인다(아래 읽기 순서와 맞물려 있음).
+  tombstones: 'dorothy.tombstones',
+  syncOn: 'dorothy.syncOn',
 };
 const API_KEY = 'dorothy.anthropicApiKey';
 const COMPANY_TOKEN = 'dorothy.companyToken';
@@ -129,6 +133,10 @@ export type AppState = {
   voiceAutoSend: boolean;
   /** '확인할 기억': 도로시가 메시지·통화 등에서 알아낸 사실. 사장님이 맞다고 해야 memories로 옮겨진다. */
   memoryQueue: Memory[];
+  /** 지운 대화·기억·할 일 등의 id(폰·컴퓨터 동기화에서 다른 기기에서도 지우려고). 60일 지나면 버린다. */
+  tombstones: Tombstones;
+  /** 폰·컴퓨터 동기화 켜짐(기본). 회사 서버가 연결돼 있을 때만 실제로 돈다. */
+  syncOn: boolean;
 };
 
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
@@ -194,6 +202,8 @@ const initialState: AppState = {
   journal: [],
   voiceAutoSend: false,
   memoryQueue: [],
+  tombstones: emptyTombstones(),
+  syncOn: true,
 };
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -402,6 +412,21 @@ function cleanSource(v: unknown): MemorySource | undefined {
   return { kind: s.kind, ...(typeof s.ref === 'string' && s.ref ? { ref: s.ref } : {}), at: typeof s.at === 'string' ? s.at : '' };
 }
 
+// ───────────── 폰·컴퓨터 동기화 연결점 ─────────────
+/** 동기화되는 칸. 이 칸이 바뀌면 sync.ts에 알려(30초 이상 모아서) 서버에 올리게 한다. */
+const SYNCED_KEYS = new Set<StateKey>([
+  'chat', 'memories', 'tasks', 'followups', 'documents', 'journal', 'expenses', 'tombstones',
+  'profile', 'workspaceId', 'autoUpgrade', 'pricing', 'fxRooms', 'todoRooms', 'styleProfile', 'serverBrain', 'briefingHour',
+]);
+let syncHook: (() => void) | null = null;
+/** 동기화로 받은 것을 넣는 중(그 변경은 다시 '바뀜'으로 알리지 않는다). */
+let applyingSync = false;
+
+/** sync.ts가 '동기화할 것이 바뀜' 알림을 받으려고 건다(null이면 끔). */
+export function setSyncChangeHook(fn: (() => void) | null) {
+  syncHook = fn;
+}
+
 function useStoreValue() {
   const [state, setState] = useState<AppState>(initialState);
   const [loaded, setLoaded] = useState(false);
@@ -432,7 +457,7 @@ function useStoreValue() {
       // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
       const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
       const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
-      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue] = await Promise.all([
+      const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue, tombstones, syncOn] = await Promise.all([
         AsyncStorage.getItem(KEYS.tasks),
         AsyncStorage.getItem(KEYS.followups),
         AsyncStorage.getItem(KEYS.memories),
@@ -468,6 +493,8 @@ function useStoreValue() {
         AsyncStorage.getItem(KEYS.journal),
         AsyncStorage.getItem(KEYS.voiceAutoSend),
         AsyncStorage.getItem(KEYS.memoryQueue),
+        AsyncStorage.getItem(KEYS.tombstones),
+        AsyncStorage.getItem(KEYS.syncOn),
       ]);
       ref.current = {
         tasks: tasks ? JSON.parse(tasks) : [],
@@ -505,6 +532,8 @@ function useStoreValue() {
         journal: journal ? JSON.parse(journal) : [],
         voiceAutoSend: voiceAutoSend ? JSON.parse(voiceAutoSend) : false,
         memoryQueue: memoryQueue ? JSON.parse(memoryQueue) : [],
+        tombstones: tombstones ? { ...emptyTombstones(), ...JSON.parse(tombstones) } : emptyTombstones(),
+        syncOn: syncOn ? JSON.parse(syncOn) : true,
       };
       await jobs.current.afterLoad(guard);
       setSpeechVoice(ref.current.voiceId);
@@ -559,6 +588,7 @@ function useStoreValue() {
       return;
     }
     writes.current.set(key, persistKey(key, value));
+    if (SYNCED_KEYS.has(key) && !applyingSync) syncHook?.();
   }, []);
 
   /** 오래된 대화를 보관함 파일로 옮기고 최근 CHAT_KEEP턴만 남긴다(보관에 성공한 뒤에만 지움). */
@@ -790,7 +820,23 @@ function useStoreValue() {
   });
 
   const actions = useMemo(() => {
+    /** 지운 id를 묘비로 남긴다(다른 기기에서도 지워지게). */
+    const bury = (kind: CollectionName, ids: string[]) => {
+      if (!ids.length) return;
+      const cur = ref.current.tombstones ?? emptyTombstones();
+      update('tombstones', { ...cur, [kind]: addTombs(cur[kind], ids, new Date().toISOString(), Date.now()) });
+    };
+    /** 할 일의 알림 번호만 바꾼다(동기화 뒤 알림 맞추기 — '고친 시각'은 그대로). */
+    const patchNotification = (id: string, notificationId: string | undefined) => {
+      applyingSync = true;
+      try {
+        update('tasks', ref.current.tasks.map((x) => (x.id === id ? { ...x, notificationId } : x)));
+      } finally {
+        applyingSync = false;
+      }
+    };
     const a = {
+      setSyncOn: (on: boolean) => update('syncOn', on),
       setProfile: (profile: Profile) => update('profile', profile),
       setApiKey: (key: string) => update('apiKey', key.trim()),
       setWorkspaceId: (id: string) => update('workspaceId', id.trim()),
@@ -823,13 +869,14 @@ function useStoreValue() {
         const task = ref.current.tasks.find((t) => t.id === id);
         if (!task) return undefined;
         if (done) await cancelReminder(task.notificationId);
-        const next = { ...task, done, notificationId: done ? undefined : task.notificationId };
+        const next = { ...task, done, notificationId: done ? undefined : task.notificationId, updatedAt: new Date().toISOString() };
         update('tasks', ref.current.tasks.map((t) => (t.id === id ? next : t)));
         return next;
       },
       async deleteTask(id: string) {
         await cancelReminder(ref.current.tasks.find((t) => t.id === id)?.notificationId);
         update('tasks', ref.current.tasks.filter((t) => t.id !== id));
+        bury('tasks', [id]);
       },
       /** Edits a task and, when dueAt changes (including snoozing it later or clearing it), reschedules the reminder. */
       async updateTask(id: string, patch: { title?: string; notes?: string; dueAt?: string | null }): Promise<Task | undefined> {
@@ -851,6 +898,7 @@ function useStoreValue() {
           notes: patch.notes !== undefined ? patch.notes : task.notes,
           dueAt,
           notificationId,
+          updatedAt: new Date().toISOString(),
         };
         update('tasks', ref.current.tasks.map((t) => (t.id === id ? next : t)));
         return next;
@@ -889,7 +937,8 @@ function useStoreValue() {
         const cur = ref.current.memories;
         if (!m || cur.some((x) => x.id === m.id)) return;
         const at = typeof index === 'number' && index >= 0 && index <= cur.length ? index : cur.length;
-        update('memories', [...cur.slice(0, at), m, ...cur.slice(at)]);
+        // 되살린 시각을 적어, 다른 기기에 남은 '지움' 묘비보다 최근 것이 되게 한다.
+        update('memories', [...cur.slice(0, at), { ...m, updatedAt: new Date().toISOString() }, ...cur.slice(at)]);
       },
       /** '확인할 기억'에 넣는다(바로 기억하지 않음). 이미 기억·줄에 있거나 비면 건너뛴다. 넣은 것을 돌려준다. */
       queueMemories(list: { category: string; content: string; source?: MemorySource }[]): Memory[] {
@@ -931,13 +980,14 @@ function useStoreValue() {
       deleteMemory(id: string): boolean {
         const exists = ref.current.memories.some((m) => m.id === id);
         update('memories', ref.current.memories.filter((m) => m.id !== id));
+        if (exists) bury('memories', [id]);
         return exists;
       },
       /** Fixes a memory in place (wrong fact or category) instead of deleting and re-adding it. */
       updateMemory(id: string, patch: { category?: string; content?: string }): boolean {
         const m = ref.current.memories.find((x) => x.id === id);
         if (!m) return false;
-        const next: Memory = { ...m, category: patch.category ?? m.category, content: patch.content ?? m.content };
+        const next: Memory = { ...m, category: patch.category ?? m.category, content: patch.content ?? m.content, updatedAt: new Date().toISOString() };
         update('memories', ref.current.memories.map((x) => (x.id === id ? next : x)));
         return true;
       },
@@ -1038,6 +1088,7 @@ function useStoreValue() {
       },
       deleteDocument(id: string) {
         update('documents', ref.current.documents.filter((d) => d.id !== id));
+        bury('documents', [id]);
       },
       /** 최신 보관 문서 목록(도구에서 실시간으로 조회). */
       getDocuments: (): SavedDoc[] => ref.current.documents,
@@ -1057,7 +1108,10 @@ function useStoreValue() {
         update('journal', [...ref.current.journal, entry]);
         return entry;
       },
-      deleteJournalEntry: (id: string) => update('journal', ref.current.journal.filter((j) => j.id !== id)),
+      deleteJournalEntry: (id: string) => {
+        update('journal', ref.current.journal.filter((j) => j.id !== id));
+        bury('journal', [id]);
+      },
       getJournal: (): JournalEntry[] => ref.current.journal,
 
       // ── 개인 지출 기록(영수증 등) ──
@@ -1068,6 +1122,7 @@ function useStoreValue() {
       },
       deleteExpense(id: string) {
         update('expenses', ref.current.expenses.filter((e) => e.id !== id));
+        bury('expenses', [id]);
       },
 
       // ── 단톡방 평균 환율: 환율을 뽑을 방 목록(부분 일치) ──
@@ -1152,13 +1207,14 @@ function useStoreValue() {
       completeFollowup(id: string): boolean {
         const f0 = ref.current.followups.find((f) => f.id === id);
         if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
-        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true, notificationId: undefined } : f)));
+        update('followups', ref.current.followups.map((f) => (f.id === id ? { ...f, done: true, notificationId: undefined, updatedAt: new Date().toISOString() } : f)));
         return !!f0;
       },
       deleteFollowup(id: string) {
         const f0 = ref.current.followups.find((f) => f.id === id);
         if (f0?.notificationId) cancelReminder(f0.notificationId).catch(() => {});
         update('followups', ref.current.followups.filter((f) => f.id !== id));
+        bury('followups', [id]);
       },
 
       /** Merges an exported/handwritten JSON bundle; skips memories and tasks that already exist. */
@@ -1346,20 +1402,102 @@ function useStoreValue() {
       /** 기억 화면에서 사장님이 대화 요약을 직접 고칠 때(접은 범위는 그대로). */
       setChatSummaryText: (text: string) => update('chatSummary', text.trim()),
       clearChat: () => {
+        const ids = ref.current.chat.map((t) => t.id);
         update('chat', []);
+        bury('chat', ids);
         update('chatSummary', '');
         update('chatSummaryUpto', 0);
       },
       /** ⏹ 멈춤으로 보낸 말을 되돌릴 때: 그 턴 하나만 대화에서 뺀다(아무 작업도 안 된 경우에만 호출). */
       removeChatTurn: (id: string) => {
         update('chat', ref.current.chat.filter((t) => t.id !== id));
+        bury('chat', [id]);
       },
       /** 도로시가 먼저 써 둔 초안 카드를 보냈거나 취소했다고 적는다(다시 뜨지 않게). */
       setChatDraftStatus: (turnId: string, draftId: string, status: 'sent' | 'cancelled') => {
         update(
           'chat',
-          ref.current.chat.map((t) => (t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)) } : t)),
+          ref.current.chat.map((t) =>
+            t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)), updatedAt: new Date().toISOString() } : t,
+          ),
         );
+      },
+
+      /**
+       * 폰·컴퓨터 동기화: 서버에서 받은 묶음을 지금 데이터에 합쳐 넣는다(바뀐 칸만 저장). take = 원격이 이긴 설정.
+       * 기다림(await) 없이 한 번에 합쳐 넣으므로, 그 사이 대화가 늘어도 덮어쓰지 않는다. 알림 예약·취소는 그 뒤에 따로.
+       * 무언가 바뀌었으면 true.
+       */
+      applySync(remote: SyncBlob | null, take: Partial<SyncSettings>): boolean {
+        const cur = ref.current;
+        const merged = mergeData(
+          { chat: cur.chat, memories: cur.memories, tasks: cur.tasks, followups: cur.followups, documents: cur.documents, journal: cur.journal, expenses: cur.expenses, tombstones: cur.tombstones ?? emptyTombstones() },
+          remote,
+          new Date().toISOString(),
+        );
+        const oldTasks = new Map(cur.tasks.map((x) => [x.id, x]));
+        const oldFollowups = new Map(cur.followups.map((x) => [x.id, x]));
+        let changed = false;
+        applyingSync = true;
+        try {
+          const keys = ['memories', 'tasks', 'followups', 'documents', 'journal', 'expenses', 'tombstones'] as const;
+          for (const k of keys) {
+            if (!sameJson(cur[k], merged[k])) {
+              update(k, merged[k] as never);
+              changed = true;
+            }
+          }
+          if (!sameJson(cur.chat, merged.chat)) {
+            const upto = remapSummaryUpto(cur.chat, cur.chatSummaryUpto ?? 0, merged.chat);
+            update('chat', merged.chat);
+            if (upto !== cur.chatSummaryUpto) update('chatSummaryUpto', upto);
+            changed = true;
+          }
+          if (take.profile) update('profile', { name: take.profile.name ?? '', about: take.profile.about ?? '' });
+          if (typeof take.workspaceId === 'string') update('workspaceId', take.workspaceId.trim());
+          if (typeof take.autoUpgrade === 'boolean') update('autoUpgrade', take.autoUpgrade);
+          if (take.pricing) update('pricing', { ...DEFAULT_PRICING, ...take.pricing, customerRates: Array.isArray(take.pricing.customerRates) ? take.pricing.customerRates : [] });
+          if (take.fxRooms) update('fxRooms', take.fxRooms);
+          if (take.todoRooms) update('todoRooms', take.todoRooms);
+          if (take.styleProfile) update('styleProfile', { ...DEFAULT_STYLE, ...take.styleProfile });
+          if (take.serverBrain) update('serverBrain', { url: take.serverBrain.url ?? '', model: take.serverBrain.model ?? '', key: cur.serverBrain.key });
+          if (take.briefingHour !== undefined) {
+            update('briefingHour', take.briefingHour);
+            // 폰이면 아침 브리핑 알림도 새 시각으로(컴퓨터 웹에선 알림이 없어 건너뜀).
+            if (Platform.OS !== 'web') (take.briefingHour === null ? cancelDailyBriefing() : scheduleDailyBriefing(take.briefingHour).then(() => {})).catch(() => {});
+          }
+          if (Object.keys(take).length) changed = true;
+        } finally {
+          applyingSync = false;
+        }
+        if (changed) jobs.current.trimChat();
+
+        // 알림 맞추기: 다른 기기에서 지웠거나 끝낸 할 일은 이 기기 알림을 끄고, 새로 왔거나 시간이 바뀐 할 일은 다시 건다.
+        (async () => {
+          const now = Date.now();
+          const alive = new Map(merged.tasks.map((x) => [x.id, x]));
+          for (const [id, old] of oldTasks) if (!alive.has(id) && old.notificationId) await cancelReminder(old.notificationId).catch(() => {});
+          for (const task of merged.tasks) {
+            const old = oldTasks.get(task.id);
+            const due = task.dueAt ? new Date(task.dueAt).getTime() : NaN;
+            const want = !task.done && Number.isFinite(due) && due > now;
+            const moved = !!old && (old.dueAt ?? '') !== (task.dueAt ?? '');
+            if (old?.notificationId && (!want || moved)) {
+              await cancelReminder(old.notificationId).catch(() => {});
+              patchNotification(task.id, undefined);
+            }
+            if (want && (!old || moved || (old.done && !task.done))) {
+              const nid = await scheduleReminder('⏰ ' + task.title, task.notes ?? '도로시가 알려드려요', new Date(due), { taskId: task.id }).catch(() => undefined);
+              if (nid) patchNotification(task.id, nid);
+            }
+          }
+          const fAlive = new Map(merged.followups.map((x) => [x.id, x]));
+          for (const [id, old] of oldFollowups) {
+            const f = fAlive.get(id);
+            if (old.notificationId && (!f || f.done)) await cancelReminder(old.notificationId).catch(() => {});
+          }
+        })().catch((e) => logError('sync.reminders', e));
+        return changed;
       },
     };
     return a;

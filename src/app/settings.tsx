@@ -9,6 +9,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
 import { CompanyCard } from '../components/CompanyCard';
+import { SyncCard } from '../components/SyncCard';
 import { TelegramCard } from '../components/TelegramCard';
 import { MailboxCard } from '../components/MailboxCard';
 import { AiCallCard } from '../components/AiCallCard';
@@ -99,6 +100,11 @@ export default function Settings() {
         )}
       </Section>
 
+      {/* 컴퓨터에서 처음 열면(회사 연결 없음) 펼쳐 둔다: 폰에서 설정을 가져오는 게 첫 할 일. */}
+      <Section icon="💻" title="폰 ↔ 컴퓨터" defaultOpen={!state.companyToken}>
+        <SyncCard />
+      </Section>
+
       <Section icon="🧠" title="도로시 두뇌">
         <Card>
           <Title>Claude API 키</Title>
@@ -178,7 +184,7 @@ export default function Settings() {
         <Card>
           <Title>내 데이터</Title>
           <Body muted>
-            기억 {state.memories.length}개 · 할 일 {state.tasks.length}개 · 문서 {state.documents.length}개 · 지출 {state.expenses.length}개 · 대화 {state.chat.length}개. 모두 이 기기에만 저장되고, 대화할 때만 Claude에 전송돼요.
+            기억 {state.memories.length}개 · 할 일 {state.tasks.length}개 · 문서 {state.documents.length}개 · 지출 {state.expenses.length}개 · 대화 {state.chat.length}개. 모두 이 기기에 저장되고, 대화할 때만 Claude에 전송돼요. 폰 ↔ 컴퓨터 동기화를 켜 두면 회사 서버를 거쳐 다른 기기와 같이 맞춰져요.
           </Body>
           <Button label="📄 내 견적·인보이스 보기" variant="ghost" onPress={() => router.navigate('/documents')} />
           <Button label="🧾 내 지출 기록 보기" variant="ghost" onPress={() => router.navigate('/expenses')} />
