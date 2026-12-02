@@ -81,7 +81,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import { subscribeDraftHandoff, takePendingDraft, type DraftHandoff } from '../lib/draftHandoff';
 import { getChatScope } from '../lib/chatScope';
 import { logError } from '../lib/errorLog';
-import { readAttachment, type Attached } from '../lib/fileRead';
+import { readAttachment, readFileObject, type Attached } from '../lib/fileRead';
+import { collectFiles, MAX_FILES, MAX_IMAGES } from '../lib/webDrop';
 import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { awaitingFromSend, sameName } from '../lib/waiting';
@@ -908,7 +909,8 @@ export default function Chat() {
       const read: Attached[] = [];
       for (const a of res.assets.slice(0, 5)) {
         try {
-          read.push(await readAttachment(a.uri, a.name ?? '파일', a.mimeType ?? undefined));
+          // 컴퓨터(브라우저)에선 파일 시스템이 없어 고른 File을 바로 읽는다(형식·한도는 같다).
+          read.push(a.file ? await readFileObject(a.file, a.name ?? '파일') : await readAttachment(a.uri, a.name ?? '파일', a.mimeType ?? undefined));
         } catch (e) {
           Alert.alert('파일을 읽지 못했어요', `${a.name ?? '파일'}: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -918,6 +920,92 @@ export default function Chat() {
       Alert.alert('파일 오류', e instanceof Error ? e.message : String(e));
     }
   };
+
+  // 컴퓨터(브라우저)에서 바탕화면의 사진·파일을 끌어다 놓거나, 캡처한 사진을 Ctrl+V로 붙여 넣으면 첨부 줄에 올린다.
+  // 바로 보내지 않는다(사장님이 Enter/↑로 보낸다). 폰 앱은 그대로.
+  const [dragging, setDragging] = useState(false);
+  const [dropNote, setDropNote] = useState('');
+  const dropNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attachNow = useRef({ images: 0, files: 0, model: state.model });
+  attachNow.current = { images: images.length, files: files.length, model: state.model };
+  const addDropped = useRef(async (_list: File[]) => {});
+  addDropped.current = async (list: File[]) => {
+    const note = (msg: string) => {
+      if (dropNoteTimer.current) clearTimeout(dropNoteTimer.current);
+      setDropNote(msg);
+      dropNoteTimer.current = setTimeout(() => setDropNote(''), 6000);
+    };
+    if (!list.length) return;
+    const now = attachNow.current;
+    if (now.model === 'local' || now.model === 'server') {
+      note('사진·파일은 설정에서 두뇌를 Claude로 바꾸면 읽을 수 있어요.');
+      return;
+    }
+    const got = await collectFiles(list, now);
+    if (got.images.length || got.files.length) smooth();
+    if (got.images.length) setImages((prev) => [...prev, ...got.images].slice(0, MAX_IMAGES));
+    if (got.files.length) setFiles((prev) => [...prev, ...got.files].slice(0, MAX_FILES));
+    if (got.notes.length) note(got.notes.join('\n'));
+    else if (dropNoteTimer.current) { clearTimeout(dropNoteTimer.current); setDropNote(''); }
+  };
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+      const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+      // 안쪽 칸을 지날 때마다 dragenter/dragleave가 번갈아 오므로 숫자로 세어 깜빡임을 막는다.
+      let depth = 0;
+      const onEnter = (e: DragEvent) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        depth++;
+        setDragging(true);
+      };
+      const onOver = (e: DragEvent) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault(); // 없으면 브라우저가 파일을 열어 버린다
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      };
+      const onLeave = (e: DragEvent) => {
+        if (!hasFiles(e)) return;
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) setDragging(false);
+      };
+      const onDrop = (e: DragEvent) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        depth = 0;
+        setDragging(false);
+        addDropped.current(Array.from(e.dataTransfer?.files ?? []));
+      };
+      // Ctrl+V: 클립보드에 사진(캡처)만 있을 때 첨부한다. 글이 같이 있으면(엑셀 칸 복사 등) 평소처럼 글로 붙인다.
+      const onPaste = (e: ClipboardEvent) => {
+        const cd = e.clipboardData;
+        if (!cd) return;
+        let list = Array.from(cd.files ?? []);
+        if (!list.length) list = Array.from(cd.items ?? []).filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter((f): f is File => !!f);
+        if (!list.length || cd.getData('text/plain').trim()) return;
+        // 다른 입력칸(설정·검색 등)에 쓰는 중이면 건드리지 않는다.
+        const active = document.activeElement as HTMLElement | null;
+        const chatInput = inputRef.current as unknown as HTMLElement | null;
+        if (active && active !== chatInput && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+        e.preventDefault();
+        addDropped.current(list);
+      };
+      window.addEventListener('dragenter', onEnter, true);
+      window.addEventListener('dragover', onOver, true);
+      window.addEventListener('dragleave', onLeave, true);
+      window.addEventListener('drop', onDrop, true);
+      document.addEventListener('paste', onPaste);
+      return () => {
+        window.removeEventListener('dragenter', onEnter, true);
+        window.removeEventListener('dragover', onOver, true);
+        window.removeEventListener('dragleave', onLeave, true);
+        window.removeEventListener('drop', onDrop, true);
+        document.removeEventListener('paste', onPaste);
+        setDragging(false);
+      };
+    }, []),
+  );
 
   const chooseImage = () => {
     if (state.model === 'local' || state.model === 'server') {
@@ -1911,6 +1999,19 @@ export default function Chat() {
           )}
         </View>
       </View>
+      {dropNote ? (
+        <Pressable onPress={() => setDropNote('')} style={[styles.toast, styles.dropNote, { backgroundColor: t.card, borderColor: t.border }]}>
+          <Text style={{ color: t.text, fontSize: 13, lineHeight: 19 }}>{dropNote}</Text>
+        </Pressable>
+      ) : null}
+      {dragging && (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dropOverlay, { borderColor: t.accent }]}>
+          <View style={[styles.dropCard, { backgroundColor: t.card }]}>
+            <Text style={{ color: t.text, fontSize: 20, fontWeight: '800' }}>여기에 놓으면 첨부돼요 📎</Text>
+            <Text style={{ color: t.subtext, fontSize: 13, marginTop: 6 }}>사진·PDF·엑셀·워드·글자 파일 · 놓아도 바로 보내지 않아요</Text>
+          </View>
+        </View>
+      )}
       {toast ? (
         <View pointerEvents="none" style={[styles.toast, { backgroundColor: t.text }]}>
           <Text style={{ color: t.bg, fontSize: 14, fontWeight: '700' }}>✓ {toast}</Text>
@@ -1966,4 +2067,7 @@ const styles = StyleSheet.create({
   undoChip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, maxWidth: '100%' },
   stopTalk: { alignSelf: 'center', minWidth: 160, alignItems: 'center', borderRadius: 26, paddingHorizontal: 28, paddingVertical: 12, marginTop: 8, marginBottom: 2 },
   toast: { position: 'absolute', top: 14, alignSelf: 'center', borderRadius: 18, paddingHorizontal: 16, paddingVertical: 9 },
+  dropNote: { maxWidth: 420, marginHorizontal: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14 },
+  dropOverlay: { zIndex: 50, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(40,60,120,0.35)', borderWidth: 3, borderStyle: 'dashed', borderRadius: 16, margin: 6 },
+  dropCard: { alignItems: 'center', borderRadius: 20, paddingHorizontal: 28, paddingVertical: 20 },
 });
