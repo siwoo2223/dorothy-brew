@@ -51,7 +51,7 @@ read -r AU AH < "$AUTH"
 cat > /etc/caddy/Caddyfile <<CADDY
 $HOST {
   encode gzip
-  basic_auth {
+  basicauth {
     $AU $AH
   }
   root * $WEB
@@ -67,6 +67,10 @@ CADDY
 
 echo "== 5/5 방화벽 열고 시작 =="
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
+# basicauth: 우분투 기본 저장소의 옛 Caddy(2.6)도 알아듣는 이름(새 Caddy는 basic_auth와 같은 뜻으로 받음).
+if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/caddy-validate.log 2>&1; then
+  echo "설정 확인에서 문제가 났어요. 아래 내용을 캡처해 보내 주세요:"; tail -5 /tmp/caddy-validate.log; exit 1
+fi
 systemctl enable caddy >/dev/null 2>&1 || true
 systemctl restart caddy
 sleep 3
