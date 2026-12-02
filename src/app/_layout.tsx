@@ -13,6 +13,7 @@ import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
 import { AppStartJobs } from '../components/AppStartJobs';
+import { SyncRunner } from '../components/SyncRunner';
 import { ANavigator } from '../layouts/a/ANavigator';
 import { BNavigator } from '../layouts/b/BNavigator';
 import { StoreProvider } from '../lib/store';
@@ -79,6 +80,8 @@ export default function RootLayout() {
           <WidgetSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
+          {/* 폰 ↔ 컴퓨터 동기화(회사 서버 연결 시에만): 열 때·돌아올 때 받아 맞추고, 바뀌면 30초 모아 올린다. */}
+          <SyncRunner />
           {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). A = 대화가 홈 + 왼쪽 서랍(본앱 기본), B = 오늘 피드 + 아래 고정 입력창, C = 업무별 공간(도로시 v2). */}
           {LAYOUT === 'c' ? <CNavigator /> : LAYOUT === 'b' ? <BNavigator /> : <ANavigator />}
         </StoreProvider>

@@ -6,6 +6,8 @@ export type Task = {
   notes?: string;
   done: boolean;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** Identifier returned by expo-notifications, used to cancel the reminder. */
   notificationId?: string;
 };
@@ -19,6 +21,8 @@ export type Followup = {
   what: string;
   done: boolean;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** Where it came from, e.g. "카카오톡", "부재중 전화", "문자". */
   source?: string;
   /** 'owe' = 사장님이 해 줄 것(답장·처리 — 기본, 예전 항목엔 없음), 'awaiting' = 상대가 사장님께 줄 것(받을 것: 패킹리스트·인보이스·CBM·입금 등). */
@@ -61,6 +65,8 @@ export type Memory = {
   category: string;
   content: string;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** 어디서 왔는지(없으면 예전 기억). */
   source?: MemorySource;
 };
@@ -166,6 +172,8 @@ export type ChatTurn = {
   role: 'user' | 'assistant';
   text: string;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** 카톡식 답글: 이 메시지가 어떤 말에 대한 답장인지(인용 표시용). */
   replyTo?: { role: 'user' | 'assistant'; text: string };
   /** 도로시 답에만: 어느 두뇌가 답했는지(짧은 후속 질문이 같은 두뇌로 이어지게). 예전 대화엔 없음. */
