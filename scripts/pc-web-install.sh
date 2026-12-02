@@ -28,7 +28,8 @@ rm -rf "$TMP"
 
 echo "== 3/5 주소 정하기 =="
 IP=$(curl -fsS -m 5 http://169.254.169.254/v1/interfaces/0/ipv4/address 2>/dev/null || curl -fsS -m 5 https://api.ipify.org)
-HOST="${IP//./-}.sslip.io"
+# 다른 사이트(같은 서버)와 겹치지 않게 도로시 전용 주소: dorothy.<IP>.sslip.io
+HOST="dorothy.${IP//./-}.sslip.io"
 
 echo "== 4/5 들어갈 때 쓸 아이디·비밀번호 =="
 AUTH=/etc/caddy/dorothy_auth
@@ -48,7 +49,11 @@ else
 fi
 read -r AU AH < "$AUTH"
 
-cat > /etc/caddy/Caddyfile <<CADDY
+# 기존 Caddy 설정은 절대 덮어쓰지 않는다: 도로시 칸은 따로 파일(dorothy.caddy)에 두고 Caddyfile 끝에 import 한 줄만 붙인다.
+# (2026-12-02: 예전 판이 Caddyfile을 통째로 바꿔 같은 서버의 다른 사이트가 꺼졌다.)
+SITE=/etc/caddy/dorothy.caddy
+cat > "$SITE" <<CADDY
+# dorothy-managed: 이 파일은 도로시 설치 스크립트가 만든다(다시 실행하면 새로 씀)
 $HOST {
   encode gzip
   basicauth {
@@ -64,15 +69,31 @@ $HOST {
   }
 }
 CADDY
+CF=/etc/caddy/Caddyfile
+if [ -f "$CF" ]; then
+  cp -a "$CF" "$CF.backup-$(date +%Y%m%d-%H%M%S)"
+  # 예전 판 도로시가 통째로 쓴 Caddyfile(도로시 칸만 있음)이면 그 칸만 빼고 남긴다.
+  if grep -q "sslip.io {" "$CF" && grep -q "/var/www/dorothy" "$CF" && ! grep -q "import $SITE" "$CF"; then
+    python3 - "$CF" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = re.sub(r'(?ms)^[0-9-]+\.sslip\.io \{.*?^\}\n?', '', s)
+open(p, 'w').write(s)
+PY
+  fi
+  grep -q "import $SITE" "$CF" || printf '\nimport %s\n' "$SITE" >> "$CF"
+else
+  printf 'import %s\n' "$SITE" > "$CF"
+fi
 
 echo "== 5/5 방화벽 열고 시작 =="
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
 # basicauth: 우분투 기본 저장소의 옛 Caddy(2.6)도 알아듣는 이름(새 Caddy는 basic_auth와 같은 뜻으로 받음).
 if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/caddy-validate.log 2>&1; then
-  echo "설정 확인에서 문제가 났어요. 아래 내용을 캡처해 보내 주세요:"; tail -5 /tmp/caddy-validate.log; exit 1
+  echo "설정 확인에서 문제가 났어요(기존 설정은 $CF.backup-* 로 백업돼 있어요). 아래 내용을 캡처해 보내 주세요:"; tail -5 /tmp/caddy-validate.log; exit 1
 fi
 systemctl enable caddy >/dev/null 2>&1 || true
-systemctl restart caddy
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
 sleep 3
 echo
 echo "다 됐어요! 컴퓨터 브라우저(크롬)에서 이 주소를 여세요:"
