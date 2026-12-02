@@ -6,7 +6,9 @@ import { Alert } from 'react-native';
 
 import { readChatArchive } from './chatArchive';
 import { turnIdFromUrl, whenLabel } from './recall';
+import { openSource } from './openSource';
 import { parseAppLink, screenHref } from './screenLinks';
+import { parseSrcLink } from './srcLink';
 import type { ChatTurn } from './types';
 
 type Handler = (id: string) => void;
@@ -20,8 +22,17 @@ export function setCiteHandler(fn: Handler): () => void {
   };
 }
 
-/** 링크가 출처 링크(turn:)나 앱 화면 링크(dorothy:/미수금 등)면 처리하고 true. 아니면 false(보통 링크로 열면 됨). */
+/**
+ * 링크가 출처 링크(turn:), 앱 화면 링크(dorothy:/미수금 등), 원본 링크(dorothy:/src — 챙김 줄의 메신저 방·메일·부재중)면
+ * 처리하고 true. 아니면 false(보통 링크로 열면 됨).
+ */
 export function openCiteUrl(url: string): boolean {
+  const src = parseSrcLink(url);
+  if (src) {
+    openSource(src).catch(() => {});
+    return true;
+  }
+  if (/^dorothy(?:v2)?:\/{1,2}src\b/i.test(String(url ?? '').trim())) return true; // 깨진 원본 링크: 앱 자신을 다시 열지 않게 무시
   const app = parseAppLink(url);
   const href = app && screenHref(app);
   if (href) {

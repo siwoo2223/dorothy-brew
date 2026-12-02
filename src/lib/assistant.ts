@@ -42,6 +42,7 @@ import { briefTimeLabel, toBriefHour } from './briefItems';
 import { briefFeedbackNote, buildAndCache, getBriefCache } from './morningBrief';
 import { manilaDayKey } from './manilaTime';
 import { pickBriefCache, SCREEN_LABEL, SCREEN_NAMES, screenHref, type ScreenHref, type ScreenName } from './screenLinks';
+import { parseTriage } from './srcLink';
 import { cancelDailyBriefing, scheduleDailyBriefing } from './notifications';
 import type { AppState, StoreActions } from './store';
 import type { SavedDoc } from './types';
@@ -3062,7 +3063,12 @@ export async function mineOwnerStyle(state: AppState, contextBlob: string, prev 
   return textOf(response.content).trim();
 }
 
-export async function triageAlerts(state: AppState, contextBlob: string): Promise<string[]> {
+/**
+ * 챙김: 새로 온 것 중 지금 알릴 것만 골라 한 줄씩. 재료의 방·메일·부재중에는 [m1]·[e1]·[c1] 같은 표시가 붙어 있고
+ * (proactiveTask가 srcLink.buildTriageRefs로 붙임), 모델은 줄마다 그 표시를 ref로 돌려준다. `known`(표시 → 원본)에
+ * 없는 ref는 버린다 — 줄은 링크 없이 남는다.
+ */
+export async function triageAlerts(state: AppState, contextBlob: string, known: Record<string, unknown> = {}): Promise<{ text: string; ref?: string }[]> {
   if (isOffline(state) || !state.apiKey) return [];
   const client = createClient(state);
   // 사장님이 아침 브리핑 항목에 남긴 👍 / 그만 — 챙김 알림도 같은 기준으로 고른다.
@@ -3076,27 +3082,19 @@ export async function triageAlerts(state: AppState, contextBlob: string): Promis
         '이 중 사용자가 놓치면 곤란해서 "지금 바로" 알려줄 가치가 있는 것만 고르세요. 광고·홍보·스팸·인증번호·단순 안부·이미 지난 일은 제외합니다. '
         + '회사 현황(company_status)이 함께 있으면, 사장이 오늘 챙길 사업 항목을 1개까지 포함해도 됩니다(예: 오늘 출항·입항 항차, 미처리 화물이 눈에 띄게 많음, 큰 미수금). 단순 전체 총계를 그대로 반복하지는 마세요. ' +
         '고른 각 항목을 한국어 한 문장(45자 이내)으로, 누가·무엇을·언제까지인지 담아 요약하세요. 중요한 게 없으면 빈 배열을 주세요. 최대 4개. ' +
-        '반드시 JSON 문자열 배열만 출력합니다. 예: ["김 대표가 화요일까지 견적 요청","엄마 부재중 전화 2통"]',
+        '방·메일·부재중 앞에는 [m1]·[e1]·[c1] 같은 표시가 붙어 있어요. 각 항목에 그 근거가 된 표시 하나를 ref로 적으세요(없거나 회사 현황이면 ref를 빼세요). 표시는 보이는 그대로만 쓰고 지어내지 마세요. ' +
+        '반드시 JSON 배열만 출력합니다. 예: [{"text":"김 대표가 화요일까지 견적 요청","ref":"m2"},{"text":"엄마 부재중 전화 2통","ref":"c1"}]',
     },
   ];
   const response = await client.beta.messages.create({
     ...modelParams('haiku'),
-    max_tokens: 500,
+    max_tokens: 700,
     output_config: { effort: 'low' },
     system,
     messages: [{ role: 'user', content: contextBlob }],
   });
   if (response.stop_reason === 'refusal') return [];
-  const text = textOf(response.content);
-  const open = text.indexOf('[');
-  const close = text.lastIndexOf(']');
-  if (open < 0 || close < open) return [];
-  try {
-    const arr = JSON.parse(text.slice(open, close + 1));
-    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 4) : [];
-  } catch {
-    return [];
-  }
+  return parseTriage(textOf(response.content), known, 4);
 }
 
 /**

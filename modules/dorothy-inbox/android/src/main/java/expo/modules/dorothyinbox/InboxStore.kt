@@ -105,7 +105,7 @@ object InboxStore {
   }
 
   // Without per-message times (exactTime false) an updated notification gets a new post time, so the key leaves it out.
-  private fun appLabel(context: Context, pkg: String): String = runCatching {
+  fun appLabel(context: Context, pkg: String): String = runCatching {
     val pm = context.packageManager
     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
   }.getOrDefault(pkg)

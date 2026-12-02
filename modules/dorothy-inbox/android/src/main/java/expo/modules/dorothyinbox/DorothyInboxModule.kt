@@ -84,6 +84,12 @@ class DorothyInboxModule : Module() {
       NotificationReplier.reply(context, room, text)
     }
 
+    // Opens a messenger chat room the way tapping its notification would; else the messenger itself.
+    // false only when nothing could be opened (the app shows a short notice then).
+    AsyncFunction("openConversation") { app: String, room: String ->
+      ConversationOpener.open(context, appContext.currentActivity, app, room)
+    }
+
     AsyncFunction("getSentReplies") { sinceMs: Double, limit: Int ->
       SentStore.read(context, sinceMs.toLong(), limit)
     }

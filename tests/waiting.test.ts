@@ -118,7 +118,12 @@ test('findWaitingRooms, draft prompt/parse and notification copy', () => {
     now,
   });
   assert.match(txt, /^🔎 도로시가 확인했어요 · 회신 대기 1곳 · 받을 것 1건/);
-  assert.match(txt, /• 강사장님\(카톡\) — 픽업 여부/);
+  assert.match(txt, /• \[강사장님\(카톡\)\]\(dorothy:\/src\?k=msg&app=[^)]+&room=[^)]+\) — 픽업 여부/);
+  assert.match(txt, /• 김 대표 견적 요청/);
+  const linked = w.digestText({ rooms: [], nudges: [], alerts: [{ text: '세나 BL 보냄', href: 'dorothy:/src?k=msg&app=x&room=y' }], unverified: false, hasDrafts: false, now });
+  assert.match(linked, /• \[세나 BL 보냄\]\(dorothy:\/src\?k=msg&app=x&room=y\)/);
+  assert.match(linked, /줄을 누르면 원래 앱/);
+  assert.match(w.notifyCopy({ rooms: [], nudges: [{ who: '세나', what: 'x', line: '' }], hasDrafts: false, alerts: [{ text: '세나 BL 보냄', href: 'dorothy:/src?k=call&n=123' }] }).body, /새로 온 것: 세나 BL 보냄$/);
   assert.match(txt, /• 세나 — 패킹리스트 받기 · 기한 지남/);
   assert.match(txt, /\[보내기\]를 눌러야만 보내져요/);
   const room = { room: '강사장님', app: '카카오톡', gist: '픽업 여부', lastAt: 0 };

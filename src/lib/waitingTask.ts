@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { logError } from './errorLog';
 import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingChat } from './incoming';
+import type { TriageAlert } from './srcLink';
 import type { AppState } from './store';
 import type { ChatDraft, Followup, Sailing } from './types';
 import * as w from './waiting';
@@ -71,7 +72,7 @@ export type WaitingCtx = {
   /** 백그라운드가 읽은 최소 상태(키·두뇌). */
   state: AppState;
   /** 같은 실행의 챙김(triage) 한 줄들 — 대화 글을 올리면 그 안에 함께 접어 넣는다. */
-  alerts: string[];
+  alerts: TriageAlert[];
   /** Haiku 한 번 부르기(낮은 노력). */
   ask: (system: string, user: string, maxTokens: number) => Promise<string>;
 };
