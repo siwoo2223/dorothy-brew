@@ -70,7 +70,7 @@ scenario() {
   dump "${tag}_after_older_fling"
   newer_fling; shot "${tag}_newer_fling_now"; sleep 2; shot "${tag}_newer_fling_settled"
   # Grow the window to (nearly) all turns, flinging in between.
-  for i in 1 2 3 4 5; do
+  for i in $(seq 1 "$GROW"); do
     older_fling; older_fling; sleep 1.5
     tap_older || true; sleep 1.5; shot "${tag}_grow$i"
   done
@@ -89,6 +89,12 @@ scenario() {
 }
 
 adb install -r -g "$APK" || exit 1
+MODE=${EMU_MODE:-}
+GROW=${EMU_GROW:-5}
+case "$MODE" in
+  skiavk) adb shell setprop debug.hwui.renderer skiavk; echo "hwui renderer: $(adb shell getprop debug.hwui.renderer)";;
+  stress) adb shell cmd uimode night yes; adb shell settings put secure font_weight_adjustment 300;;
+esac
 adb logcat -c || true
 adb shell settings put global hide_error_dialogs 1 || true
 sleep 30  # let the launcher settle after boot (its ANR dialog covered a whole run)

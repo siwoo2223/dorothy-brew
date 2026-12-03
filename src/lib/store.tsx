@@ -459,7 +459,7 @@ function useStoreValue() {
     (async () => {
       // 아래 읽기 코드는 그대로 두고, 이 안에서만 AsyncStorage·secret·JSON을 '안전한 것'으로 바꿔 끼운다:
       // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
-      if (process.env.EXPO_PUBLIC_DEMO_CHAT === '1') await seedDemo();
+      if (process.env.EXPO_PUBLIC_DEMO_CHAT) await seedDemo();
       const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
       const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
       const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue, tombstones, syncOn] = await Promise.all([

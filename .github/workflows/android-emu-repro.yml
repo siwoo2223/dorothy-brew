@@ -24,11 +24,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: base, api: 34 }
-          - { variant: base, api: 35 }
+          - { variant: base, api: 34, demo: '1', mode: skiavk, grow: 5 }
+          - { variant: base, api: 34, demo: '150', mode: stress, grow: 16 }
     env:
       CI: '1'
-      EXPO_PUBLIC_DEMO_CHAT: '1'
+      EXPO_PUBLIC_DEMO_CHAT: ${{ matrix.demo }}
+      EMU_MODE: ${{ matrix.mode }}
+      EMU_GROW: ${{ matrix.grow }}
       EXPO_PUBLIC_REPRO_VARIANT: ${{ matrix.variant }}
       EXPO_PUBLIC_BUILD_NUMBER: '1'
     steps:
@@ -82,7 +84,7 @@ jobs:
         working-directory: ${{ runner.temp }}/out
         run: |
           command -v convert >/dev/null || sudo apt-get install -y -qq imagemagick >/dev/null
-          grep -E 'ReactNativeJS|AndroidRuntime|FATAL| E ' logcat.txt | grep -iE 'dorothy|ReactNative|AndroidRuntime|FATAL' | tail -400 > logcat-filtered.txt || true
+          grep -E 'ReactNativeJS|OpenGLRenderer|HWUI|exceeds|too large|Fabric|FATAL|dorothybrew|Choreographer|ReactNative' logcat.txt | grep -v uiautomator | tail -600 > logcat-filtered.txt || true
           for f in *.png; do convert "$f" -resize 432x -quality 60 "${f%.png}.jpg"; done
           for f in *.jpg *.xml logcat-filtered.txt; do
             [ -f "$f" ] || continue
@@ -94,6 +96,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: emu-${{ matrix.variant }}-${{ matrix.api }}
+          name: emu-${{ matrix.variant }}-${{ matrix.api }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/out
           retention-days: 7

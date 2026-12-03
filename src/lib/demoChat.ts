@@ -17,12 +17,14 @@ const WIDE =
 const CODE = '이렇게 보내면 돼요:\n\n```\n수신: 예시 물류 담당자님\n제목: 3월·4월 운임 정산서 재송부 (첨부 2건, 총액 기준 VAT 포함 금액으로 다시 계산했습니다)\n```';
 
 export async function seedDemoChat(storage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void> }, setKey: (v: string) => Promise<void>): Promise<void> {
-  if (process.env.EXPO_PUBLIC_DEMO_CHAT !== '1') return;
+  const n = Number(process.env.EXPO_PUBLIC_DEMO_CHAT); // '1' = 30 pairs, a bigger number = that many pairs
+  if (!(n >= 1)) return;
+  const pairs = n === 1 ? 30 : n;
   if (await storage.getItem('dorothy.chat')) return;
   const turns: ChatTurn[] = [];
   const t0 = Date.now() - 60 * 60_000;
   const replies = [PARA, LIST, TABLE, WIDE, CODE, '네, 그렇게 할게요.', PARA + '\n\n' + LIST, TABLE + '\n\n' + PARA];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < pairs; i++) {
     turns.push({ id: `demo-u${i}`, role: 'user', text: `${i + 1}. ${SHORT[i % SHORT.length]}`, createdAt: new Date(t0 + i * 120_000).toISOString() });
     turns.push({ id: `demo-a${i}`, role: 'assistant', text: `(${i + 1}) ${replies[i % replies.length]}`, createdAt: new Date(t0 + i * 120_000 + 60_000).toISOString() });
   }
