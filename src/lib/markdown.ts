@@ -329,7 +329,8 @@ export function tableWidths(rows: string[][], size: number, opts: { pad?: number
     }
     widths.push(Math.round(Math.min(max, Math.max(min, w + pad))));
   }
-  const fit = opts.fit;
+  // 표 테두리·칸 사이 선(칸마다 1px + 바깥 2px)만큼 빼고 맞춘다.
+  const fit = opts.fit ? opts.fit - (cols + 2) : opts.fit;
   if (!fit || !widths.length) return widths;
   const total = widths.reduce((a, b) => a + b, 0);
   if (total <= fit) return widths;
@@ -341,7 +342,8 @@ export function tableWidths(rows: string[][], size: number, opts: { pad?: number
   const flexCount = rigid.filter((r) => !r).length;
   if (flexCount && fixed + flexCount * flexMin <= fit) {
     const room = fit - fixed;
-    return widths.map((w, c) => (rigid[c] ? w : Math.max(Math.min(w, flexMin), Math.floor((w * room) / flex))));
+    const shrunk = widths.map((w, c) => (rigid[c] ? w : Math.max(Math.min(w, flexMin), Math.floor((w * room) / flex))));
+    if (shrunk.reduce((a, b) => a + b, 0) <= fit) return shrunk;
   }
   // ② 그래도 넘치면 모두 같은 비율로.
   const floor = Math.min(min, Math.floor(fit / widths.length));

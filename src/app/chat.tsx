@@ -1571,6 +1571,12 @@ export default function Chat() {
   };
 
   /** '이전 대화 더 보기': 30개만 더 펼치고, 보던 말이 화면의 같은 자리에 있게 한다(맨 위 옛 대화로 튀지 않게). */
+  /** 맨 위(옛 대화 끝)에 닿으면 저절로 10개씩 더 불러온다(클로드처럼). 알약을 눌러도 같다. */
+  const loadOlderAuto = () => {
+    if (hiddenCount <= 0 || pendingJump.current) return;
+    atBottom.current = false;
+    setShown(growWindow(visibleChat.length));
+  };
   const showOlder = () => {
     tap();
     // 뒤집힌 목록에서는 옛 말이 위(끝)에 붙으므로 보던 자리가 그대로 있다.
@@ -1681,6 +1687,9 @@ export default function Chat() {
           scrollGate.current.until = 0;
           collapseAtBottom();
         }}
+        // 뒤집힌 목록의 끝(End) = 화면 맨 위. 옛 대화 쪽에 거의 닿으면 더 불러온다.
+        onEndReached={loadOlderAuto}
+        onEndReachedThreshold={0.25}
         onScrollToIndexFailed={(info) => {
           // 아직 자리를 못 잡은 줄: 어림 위치로 먼저 가고 잠시 뒤 다시.
           list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });

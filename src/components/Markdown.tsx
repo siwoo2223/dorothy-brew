@@ -1,5 +1,5 @@
 import { memo, useContext, useMemo } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { openCiteUrl } from '../lib/citeLink';
 import { numericColumns, parseBlocks, parseInline, tableWidths, type Align, type Seg } from '../lib/markdown';
@@ -69,7 +69,7 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
             {r.map((cell, ci) => {
               const textAlign = align[ci] ?? (numeric[ci] ? 'right' : 'left');
               return (
-                <View key={ci} style={[styles.td, { width: widths[ci] }, ci < r.length - 1 && styles.tdLine]}>
+                <View key={ci} style={[styles.td, { width: widths[ci], flexShrink: 1, minWidth: 0 }, ci < r.length - 1 && styles.tdLine]}>
                   <Text selectable={selectable} style={{ color, fontSize: fs, lineHeight: Math.round(fs * 1.4), fontWeight: head ? '700' : '400', textAlign }}>
                     <Inline segs={parseInline(cell)} color={color} size={fs} />
                   </Text>
@@ -81,19 +81,19 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
       })}
     </View>
   );
-  if (fit) return <View style={{ alignSelf: 'flex-start', marginVertical: 2 }}>{grid}</View>; // 이미지로 담을 땐 옆으로 밀 수 없으니 폭에 맞춘 그대로
-  return (
-    <ScrollView horizontal nestedScrollEnabled style={{ marginVertical: 2 }}>
-      {grid}
-    </ScrollView>
-  );
+  // 표는 늘 말풍선 폭에 맞춘다(칸 안에서 줄바꿈). 예전엔 옆으로 미는 ScrollView였는데, 대화 목록 안에서 옆으로 잘 안 밀려
+  // 오른쪽 칸이 안 보였다(사장님 영상). 목록 안에 옆 스크롤을 넣지 않으면 안드로이드 그리기도 단순해진다.
+  return <View style={{ alignSelf: 'flex-start', marginVertical: 2, maxWidth: '100%' }}>{grid}</View>;
 }
 
 /**
  * `fit`: draw tables to fit this width (px) instead of scrolling sideways — for the off-screen card
  * that 🖼️ 이미지 captures as a PNG.
  */
-export const Markdown = memo(function Markdown({ text, color, size = 15, fit }: { text: string; color: string; size?: number; fit?: number }) {
+export const Markdown = memo(function Markdown({ text, color, size = 15, fit: fitIn }: { text: string; color: string; size?: number; fit?: number }) {
+  // 폭을 안 주면 대화 말풍선 폭(화면의 92% − 안쪽 여백)에 맞춘다.
+  const { width: screenW } = useWindowDimensions();
+  const fit = fitIn ?? Math.max(160, Math.floor((screenW - 16 * 2) * 0.92 - 30 - 4));
   const lh = size * 1.5;
   const blocks = useMemo(() => parseBlocks(String(text ?? '')), [text]);
   // 대화 말풍선 안이면 길게 누르기가 메뉴를 연다: OS 글자 선택은 끈다.
@@ -140,7 +140,7 @@ export const Markdown = memo(function Markdown({ text, color, size = 15, fit }: 
             // 긴 줄은 옆으로 밀어 본다(줄바꿈하면 정렬이 깨짐). 이미지로 담을 땐 밀 수 없으니 줄바꿈.
             return (
               <View key={idx} style={styles.code}>
-                {fit ? code : <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>{code}</ScrollView>}
+                {code}
               </View>
             );
           }
@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
   quoteBar: { width: 3, borderRadius: 2, backgroundColor: LINE },
   hr: { height: 1, backgroundColor: LINE, marginVertical: 8 },
   code: { backgroundColor: SHADE, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginVertical: 2 },
-  table: { borderWidth: 1, borderColor: LINE, borderRadius: 8, overflow: 'hidden' },
+  table: { borderWidth: 1, borderColor: LINE, borderRadius: 8, overflow: 'hidden', maxWidth: '100%' },
   tr: { flexDirection: 'row' },
   trLine: { borderBottomWidth: 1, borderBottomColor: LINE },
   td: { paddingHorizontal: 8, paddingVertical: 5, justifyContent: 'center' },
