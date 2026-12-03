@@ -62,6 +62,9 @@ $HOST {
   root * $WEB
   try_files {path} {path}.html /index.html
   file_server
+  # 화면(HTML)은 늘 새로 받게(예전 판이 브라우저에 남아 새 기능이 안 보이던 일). 이름에 해시가 붙은 JS는 오래 둬도 된다.
+  @notstatic not path /_expo/static/*
+  header @notstatic Cache-Control "no-cache"
   header {
     X-Frame-Options DENY
     X-Content-Type-Options nosniff
