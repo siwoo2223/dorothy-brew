@@ -22,11 +22,43 @@ tap_older() {
   echo "no older pill"; return 1
 }
 
+# Taps the first view whose text or content-desc contains $1 (view tree). Returns 1 if not found.
+tap_ui() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  local b; b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -E "(text|content-desc)=\"[^\"]*$1" | grep -o 'bounds="[^"]*"' | head -1 | grep -o '[0-9]\+' | tr '\n' ' ')
+  if [ -n "$b" ]; then set -- $b; adb shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 )); return 0; fi
+  return 1
+}
+# A system ANR dialog (e.g. 'Pixel Launcher isn't responding') covered every shot once: dismiss it.
+clear_anr() { if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/ui.xml | grep -q "responding"; then tap_ui 'Wait' && echo "dismissed ANR dialog"; fi; }
+
+# Sends messages (the fake API key makes each reply an error turn) and screenshots right after.
+sends() {
+  local tag=$1
+  for i in 1 2 3; do
+    clear_anr
+    tap_ui '짧게 누르면 글쓰기' || tap_ui '길게 눌러 말하기' || echo "no input"
+    sleep 1.5
+    adb shell input text "hello$i"
+    sleep 0.5; shot "${tag}_send${i}_typed"
+    tap_ui '전송' || echo "no send button"
+    shot "${tag}_send${i}_now"; sleep 1; shot "${tag}_send${i}_1s"; sleep 4; shot "${tag}_send${i}_5s"
+    dump "${tag}_send${i}"
+    adb shell input keyevent BACK; sleep 1; shot "${tag}_send${i}_kbdown"
+  done
+  # Background and resume (Home, then back to the app), and screen off/on.
+  adb shell input keyevent HOME; sleep 3
+  adb shell am start -n $PKG/.MainActivity >/dev/null; sleep 0.5; shot "${tag}_resume_now"; sleep 3; shot "${tag}_resume_3s"
+  adb shell input keyevent SLEEP; sleep 3; adb shell input keyevent WAKEUP; sleep 1; adb shell wm dismiss-keyguard; sleep 2; shot "${tag}_wake"
+  older_fling; sleep 2; shot "${tag}_after_send_older_fling"; newer_fling; sleep 2; shot "${tag}_after_send_newer_fling"
+}
+
 scenario() {
   local tag=$1
   adb shell am force-stop $PKG
   adb shell am start -n $PKG/.MainActivity >/dev/null
   sleep 20
+  clear_anr
   shot "${tag}_launch"
   dump "${tag}_launch"
   sleep 5; shot "${tag}_launch_plus5s"
@@ -53,10 +85,13 @@ scenario() {
   for i in 1 2 3 4; do older_slow; sleep 1; shot "${tag}_mid_older$i"; done
   for i in 1 2 3 4; do newer_slow; sleep 1; shot "${tag}_mid_newer$i"; done
   sleep 3; shot "${tag}_end"
+  sends "$tag"
 }
 
 adb install -r -g "$APK" || exit 1
 adb logcat -c || true
+adb shell settings put global hide_error_dialogs 1 || true
+sleep 30  # let the launcher settle after boot (its ANR dialog covered a whole run)
 adb shell settings put system font_scale 1.0
 scenario default
 # Record one fling session as video.

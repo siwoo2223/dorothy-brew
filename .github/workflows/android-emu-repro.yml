@@ -23,7 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, notable, nopress, noinvert, nolayout]
+        include:
+          - { variant: base, api: 34 }
+          - { variant: base, api: 35 }
     env:
       CI: '1'
       EXPO_PUBLIC_DEMO_CHAT: '1'
@@ -65,7 +67,7 @@ jobs:
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           profile: pixel_6
@@ -92,6 +94,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: emu-${{ matrix.variant }}
+          name: emu-${{ matrix.variant }}-${{ matrix.api }}
           path: ${{ runner.temp }}/out
           retention-days: 7
