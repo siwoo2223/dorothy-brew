@@ -170,7 +170,9 @@ const ChatRow = memo(function ChatRow({ item, flash, t, api }: { item: ChatTurn;
   // 도로시가 먼저 써 둔 답장·재촉 초안(cards)은 말풍선 아래 화면 폭으로(보내기는 사장님이 눌러야만).
   const cards = mine ? null : api.current?.draftCards(item);
   const node = (
-    <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: mine ? '86%' : '92%' }}>
+    // 여러 줄(목록·표)인 도로시 답은 폭을 정해 둔다(92%). 폭을 글에 맞춰 줄이면 안드로이드가 목록 글의 높이를
+    // 좁은 폭으로 잘못 재서 말풍선이 옆 말과 겹쳤다(빌드 368, '새로 생긴 기능' 말풍선이 위·아래 말을 덮음).
+    <View style={mine ? { alignSelf: 'flex-end', maxWidth: '86%' } : /\n/.test(String(item.text ?? '')) ? { alignSelf: 'flex-start', width: '92%' } : { alignSelf: 'flex-start', maxWidth: '92%' }}>
       <LongPressBubble onOpen={onOpen} canOpen={canOpen}>
         <Bubble item={item} t={t} flash={flash} />
       </LongPressBubble>
