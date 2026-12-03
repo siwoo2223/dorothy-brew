@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, notable, nopress, noinvert]
+        variant: [base, notable, nopress, noinvert, nolayout]
     env:
       CI: '1'
       EXPO_PUBLIC_DEMO_CHAT: '1'
@@ -72,6 +72,22 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/emu/repro.sh "$RUNNER_TEMP/dorothy.apk" "$RUNNER_TEMP/out"
+
+      # Artifact downloads are not reachable from the analysis sandbox, so the results also go into the
+      # job log: small JPEGs and gzipped view-tree dumps as base64 between BEGIN/END markers.
+      - name: Results into log
+        if: always()
+        working-directory: ${{ runner.temp }}/out
+        run: |
+          command -v convert >/dev/null || sudo apt-get install -y -qq imagemagick >/dev/null
+          grep -E 'ReactNativeJS|AndroidRuntime|FATAL| E ' logcat.txt | grep -iE 'dorothy|ReactNative|AndroidRuntime|FATAL' | tail -400 > logcat-filtered.txt || true
+          for f in *.png; do convert "$f" -resize 432x -quality 60 "${f%.png}.jpg"; done
+          for f in *.jpg *.xml logcat-filtered.txt; do
+            [ -f "$f" ] || continue
+            echo "=====BEGIN $f"
+            gzip -c "$f" | base64 -w 3000
+            echo "=====END $f"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
