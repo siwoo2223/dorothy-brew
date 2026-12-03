@@ -20,7 +20,7 @@ import * as recordings from './recordings';
 import * as sheets from './sheets';
 import { localComplete, LocalMessage } from './localBrain';
 import { serverComplete } from './serverBrain';
-import { applyRateUpdate, quickQuoteAuto, type RateUpdate } from './quickQuote';
+import { applyRateUpdate, itemizedText, quickQuoteAuto, type RateUpdate } from './quickQuote';
 import { recentReleaseNotes } from './update';
 import { devRequestStatusText, draftDevRequest, sendDevDraft } from './devRequest';
 import { publicNames } from './devRequestLogic';
@@ -205,6 +205,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
   (5) "영어로" 하면 금액·구조·조건은 그대로 두고 용어만 영어로 번역합니다(예: 해상운임=Ocean freight, 면장=Export declaration, 공급가액=Amount(VAT excl.), 부가세=VAT, 합계=Total(VAT incl.), 불라칸 배송=Bulacan delivery).
   (6) 첨부한 견적서/문서를 바탕으로 만들 때는 그 내용을 충실히 반영하고, 사장이 바꾼 조건(부가세율·통화·정기여부·언어)만 반영합니다.
   (7-1) 통화 환산·환율이 필요하면(견적을 "페소로/원화로 바꿔 줘", "오늘 환율", "달러로 얼마") get_exchange_rate 도구로 오늘 환율을 가져와 환산합니다(암산하지 말고 amount를 넣어 도구가 계산하게 함). 전할 때 "오늘 기준 환율이며 실제 결제일 환율로 달라질 수 있어요"를 덧붙입니다. 견적을 한 통화로 합쳐 달라고 하면(예: 전부 페소로) 원화 부분을 이 환율로 환산해 합계를 냅니다.
+  (7-0) 단가 읽기: "Kg900 cbm 26만원", "kg 900 / cbm 26만"처럼 kg·cbm 옆에 숫자가 붙어 있으면 그건 물량이 아니라 **단가**(kg당 900원, CBM당 260,000원)입니다. 900kg로 읽지 않습니다. 애매하면 "kg당 900원 맞죠?"라고 짧게 확인합니다. 패킹리스트처럼 품목별 중량·CBM이 있으면 itemized_freight로 **품목마다 중량가·CBM가 중 큰 값을 골라 합산**(우리 회사 기본)하고, 전체 중량·전체 CBM·전체 R.T. 금액도 표로 같이 보여 줍니다. 사장이 "회사 사이트에 견적서 만들어줘"라고 하면 그 품목별 적용 금액으로 company_create_quote(품목마다 수량 1 × 적용 금액, 해당 고객은 먼저 조회)를 띄웁니다.
   (7) 사장이 "세부 20CBM 화장품 견적", "마닐라 15CBM 정기로 얼마"처럼 한마디로 즉석 견적을 물으면 quick_quote 도구로 저장된 표준 단가로 바로 계산해 표로 보여 줍니다(직접 암산하지 말고 도구를 씁니다). 물량(CBM)만 필수이고, 중량·정기여부·부가세방식이 없으면 합리적 기본값(일회성·한국 10%)으로 내되 "정기로 하면/중량 주시면 더 정확히"처럼 한 줄 덧붙입니다. 사장이 파일로 달라고 하면 create_file(kind=quote, customer)로 만들어 보관합니다.
   (8) 견적서·인보이스를 만들 땐 create_file에 kind(quote/invoice)와 customer(거래처)를 꼭 넣어 보관함에 저장되게 합니다. 사장이 "지난 ○○ 견적/인보이스 뭐였지?", "가나푸드 견적 보여줘", "이번 달 만든 견적 목록"처럼 물으면 list_documents로 찾고, 특정 문서 내용을 보려면 get_document로 가져옵니다(엑셀 문서는 실제 행까지 표로 옵니다). "그거 영어로/페소로/정기로/PDF로 다시 만들어 줘"처럼 지난 문서를 변형해 달라고 하면, get_document로 원본 행·본문을 실제로 확인한 뒤 create_file에 source_doc_id(원본 id)를 넣어 만듭니다 — 바꿀 칸(제목·형식·행·본문)만 넣고 나머지는 null로 두면 원본 그대로 쓰입니다. 원본에 없는 금액·품목은 절대 지어내지 않습니다(환산이 필요하면 get_exchange_rate로 계산).
 - 사용자가 "그림 그려 줘·이미지/로고/포스터 만들어 줘"처럼 새 그림을 원하면 generate_image 도구로 AI 그림을 만들고(회사 서버 Gemini 사용), 받은 파일 경로를 그대로 \`\`\`image 블록에 넣어 보여 줍니다. prompt는 그릴 내용을 구체적으로(화풍·색·구도·분위기) 적습니다. 실패하면 솔직히 알리고 다른 표현을 제안합니다. 회사 서버가 연결돼 있어야 쓸 수 있습니다.
@@ -588,6 +589,31 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         cargo_kind: { type: ['string', 'null'], enum: ['dry', 'frozen', 'air', 'airfood', null], description: '화물 종류: 해상 드라이(기본) · 냉동 · 항공 일반 · 항공 식품 순서의 값. 모르면 null(해상 드라이).' },
       },
       required: ['cbm', 'kg', 'item', 'destination', 'recurring', 'vat_mode', 'ph_delivery_override', 'customer', 'fcl_count', 'cargo_kind'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'itemized_freight',
+    description:
+      '패킹리스트처럼 품목별 중량(kg)·CBM이 있고 사장이 단가를 말하면("Kg900 cbm 26만원" = kg당 900원·CBM당 260,000원 — 900kg가 아니라 kg당 단가), 품목마다 중량가(kg×kg단가)와 CBM가(CBM×CBM단가) 중 큰 값을 골라 합산한다(우리 회사 기본 방식). 전체 중량가·전체 CBM가·전체 R.T.도 함께 표로 돌려준다. 암산하지 말고 이 도구를 쓴다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          description: '품목 목록(패킹리스트에서). 품목마다 이름·총중량kg·CBM.',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, kg: { type: 'number' }, cbm: { type: 'number' } },
+            required: ['name', 'kg', 'cbm'],
+            additionalProperties: false,
+          },
+        },
+        rate_kg: { type: 'number', description: 'kg당 단가(예: 900).' },
+        rate_cbm: { type: 'number', description: 'CBM당 단가(예: 260000).' },
+        currency: { type: 'string', enum: ['KRW', 'PHP'], description: '단가 통화. 원화면 KRW.' },
+      },
+      required: ['items', 'rate_kg', 'rate_cbm', 'currency'],
       additionalProperties: false,
     },
   },
@@ -1834,6 +1860,8 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     }
     case 'quick_quote':
       return quickQuoteAuto(input, actions.getPricing());
+    case 'itemized_freight':
+      return itemizedText(input);
     case 'set_quote_rates': {
       if (!ctx.onPendingAction) return '이 화면에서는 단가를 바꿀 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 저장하지 않았음)';
       const update = input as RateUpdate;
