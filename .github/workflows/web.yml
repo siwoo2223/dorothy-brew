@@ -23,6 +23,9 @@ jobs:
     env:
       CI: '1'
       EXPO_PUBLIC_BUILD_NUMBER: ${{ github.run_number }}
+      # 컴퓨터용 구글 로그인(웹 애플리케이션 OAuth 클라이언트 ID). 비밀값이 아니라 저장소 변수(vars)로 둔다.
+      # 비어 있어도 된다 — 웹 설정의 구글 카드에서 붙여 넣을 수 있다.
+      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
