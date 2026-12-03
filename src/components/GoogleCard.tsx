@@ -4,9 +4,15 @@ import { Alert, Platform, View } from 'react-native';
 
 import { completeSignIn, connectedEmails, disconnect, discovery, googleClientId, googleRedirectUri, missingScopes, SCOPES } from '../lib/google';
 import { LAYOUT } from '../lib/layout';
+import { GoogleWebCard } from './GoogleWebCard';
 import { Body, Button, Card, Title } from './ui';
 
+/** 폰은 기존 앱 로그인(AppAuth), 컴퓨터(웹)는 GIS 토큰 팝업 — 화면이 달라 카드를 나눈다. */
 export function GoogleCard() {
+  return Platform.OS === 'web' ? <GoogleWebCard /> : <GoogleNativeCard />;
+}
+
+function GoogleNativeCard() {
   const clientId = googleClientId();
   const [emails, setEmails] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
