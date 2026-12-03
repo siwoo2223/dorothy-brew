@@ -1775,7 +1775,8 @@ export default function Chat() {
           <Text style={{ color: '#fff', fontSize: 17, fontWeight: '800' }}>■ 그만</Text>
         </Pressable>
       )}
-      {(voice.error || canListen) && (
+      {/* 컴퓨터(웹)에서는 평소엔 이 줄을 숨긴다(대기 모드·길게 눌러 말하기 안내는 폰용). 듣는 중·오류일 때만 보인다. */}
+      {(voice.error || canListen) && !(Platform.OS === 'web' && !voice.error && !listening && !transcribing && !refining && !speaking && !standby && !learnedNote) && (
         <View style={[styles.voiceBar, { borderTopColor: t.border }]}>
           {voice.error ? (
             <Text style={{ color: t.danger, fontSize: 12, flex: 1 }}>{voice.error}</Text>
@@ -1804,7 +1805,7 @@ export default function Chat() {
                           : '입력칸을 길게 누르면 말로, 짧게 누르면 글로 입력해요'}
             </Text>
           )}
-          {canListen && (
+          {canListen && Platform.OS !== 'web' && (
             <Pressable
               onPress={() => { tap(); setStandby(!standby); }}
               style={[styles.modePill, { borderColor: standby ? t.accent : t.border, backgroundColor: standby ? t.accent : 'transparent' }]}
@@ -1939,7 +1940,7 @@ export default function Chat() {
               onChangeText={setDraft}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              placeholder={micActive ? '듣고 있어요…' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
+              placeholder={micActive ? '듣고 있어요…' : Platform.OS === 'web' ? '도로시에게 메시지… (Enter 보내기 · Shift+Enter 줄바꿈)' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
               editable={!micActive && !transcribing}
               multiline
               onSubmitEditing={sendDraft}
