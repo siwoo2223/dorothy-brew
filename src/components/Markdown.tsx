@@ -53,13 +53,16 @@ function Inline({ segs, color, size }: { segs: Seg[]; color: string; size: numbe
 /** | 표 | → 테두리 있는 칸. 열 너비를 맞춰 줄이 가지런하고, 넓으면 옆으로 밀어 본다. */
 function Table({ header, rows, align, color, size, fit }: { header: string[] | null; rows: string[][]; align: Align[]; color: string; size: number; fit?: number }) {
   const fs = size - 1;
+  // 폰 글자 크기 설정(예: 1.3배)만큼 글자가 실제로 넓게 그려지므로 폭 계산에도 반영한다.
+  const { fontScale } = useWindowDimensions();
+  const measureFs = fs * Math.max(1, fontScale || 1);
   const selectable = useContext(MessagePressContext) == null;
   // 금액·숫자 열은 머리글까지 오른쪽 정렬, 이미지로 맞출 때도 덜 줄인다. 폭 계산은 표가 바뀔 때만.
   const { all, numeric, widths } = useMemo(() => {
     const all = header ? [header, ...rows] : rows;
     const numeric = numericColumns(rows, all[0]?.length ?? 0);
-    return { all, numeric, widths: tableWidths(all, fs, { fit, rigid: numeric }) };
-  }, [header, rows, fs, fit]);
+    return { all, numeric, widths: tableWidths(all, measureFs, { fit, rigid: numeric }) };
+  }, [header, rows, measureFs, fit]);
   const grid = (
     <View style={styles.table}>
       {all.map((r, ri) => {
