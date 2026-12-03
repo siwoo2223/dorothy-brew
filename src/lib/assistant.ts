@@ -20,7 +20,7 @@ import * as recordings from './recordings';
 import * as sheets from './sheets';
 import { localComplete, LocalMessage } from './localBrain';
 import { serverComplete } from './serverBrain';
-import { applyRateUpdate, itemizedText, quickQuoteAuto, type RateUpdate } from './quickQuote';
+import { applyRateUpdate, itemizedAuto, quickQuoteAuto, type RateUpdate } from './quickQuote';
 import { recentReleaseNotes } from './update';
 import { devRequestStatusText, draftDevRequest, sendDevDraft } from './devRequest';
 import { publicNames } from './devRequestLogic';
@@ -595,7 +595,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: 'itemized_freight',
     description:
-      '패킹리스트처럼 품목별 중량(kg)·CBM이 있고 사장이 단가를 말하면("Kg900 cbm 26만원" = kg당 900원·CBM당 260,000원 — 900kg가 아니라 kg당 단가), 품목마다 중량가(kg×kg단가)와 CBM가(CBM×CBM단가) 중 큰 값을 골라 합산한다(우리 회사 기본 방식). 전체 중량가·전체 CBM가·전체 R.T.도 함께 표로 돌려준다. 암산하지 말고 이 도구를 쓴다.',
+      '패킹리스트처럼 품목별 중량(kg)·CBM이 있으면(단가를 안 말하고 거래처만 말하면 회사 계약단가를 가져온다. 단가를 말하면"Kg900 cbm 26만원" = kg당 900원·CBM당 260,000원 — 900kg가 아니라 kg당 단가), 품목마다 중량가(kg×kg단가)와 CBM가(CBM×CBM단가) 중 큰 값을 골라 합산한다(우리 회사 기본 방식). 전체 중량가·전체 CBM가·전체 R.T.도 함께 표로 돌려준다. 암산하지 말고 이 도구를 쓴다.',
     input_schema: {
       type: 'object',
       properties: {
@@ -609,11 +609,13 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             additionalProperties: false,
           },
         },
-        rate_kg: { type: 'number', description: 'kg당 단가(예: 900).' },
-        rate_cbm: { type: 'number', description: 'CBM당 단가(예: 260000).' },
-        currency: { type: 'string', enum: ['KRW', 'PHP'], description: '단가 통화. 원화면 KRW.' },
+        rate_kg: { type: ['number', 'null'], description: 'kg당 단가(예: 900). 사장님이 말하지 않았으면 null → customer의 회사 계약단가(없으면 기본 요금표)를 가져온다.' },
+        rate_cbm: { type: ['number', 'null'], description: 'CBM당 단가(예: 260000). 말하지 않았으면 null.' },
+        currency: { type: 'string', enum: ['KRW', 'PHP'], description: '단가 통화. 원화면 KRW(회사 단가를 가져오면 그 통화로 바뀜).' },
+        customer: { type: ['string', 'null'], description: '거래처 이름(회사 계약단가를 쓸 때). 없으면 null.' },
+        cargo_kind: { type: ['string', 'null'], enum: ['dry', 'frozen', 'air', 'air_food', null], description: '해상 드라이(기본)·냉동·항공·항공 식품. 모르면 null.' },
       },
-      required: ['items', 'rate_kg', 'rate_cbm', 'currency'],
+      required: ['items', 'rate_kg', 'rate_cbm', 'currency', 'customer', 'cargo_kind'],
       additionalProperties: false,
     },
   },
@@ -1861,7 +1863,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
     case 'quick_quote':
       return quickQuoteAuto(input, actions.getPricing());
     case 'itemized_freight':
-      return itemizedText(input);
+      return itemizedAuto(input);
     case 'set_quote_rates': {
       if (!ctx.onPendingAction) return '이 화면에서는 단가를 바꿀 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 저장하지 않았음)';
       const update = input as RateUpdate;

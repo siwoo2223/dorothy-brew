@@ -441,7 +441,7 @@ export function computeItemized(items: { name?: unknown; kg?: unknown; cbm?: unk
 }
 
 /** 도구 결과 글(표). 통화 기호는 하나만(₩ 또는 ₱) — 두 통화를 섞지 않는다. */
-export function itemizedText(input: Record<string, unknown>): string {
+export function itemizedText(input: Record<string, unknown>, rateNote = ''): string {
   const sym = input.currency === 'PHP' ? '₱' : '₩';
   const rk = Number(input.rate_kg) || 0;
   const rc = Number(input.rate_cbm) || 0;
@@ -451,7 +451,7 @@ export function itemizedText(input: Record<string, unknown>): string {
   const f = (n: number) => `${sym}${n.toLocaleString('en-US')}`;
   const num = (n: number, d = 3) => Number(n.toFixed(d)).toLocaleString('en-US', { maximumFractionDigits: d });
   return [
-    `단가: kg당 ${f(rk)} · CBM당 ${f(rc)}`,
+    `단가: kg당 ${f(rk)} · CBM당 ${f(rc)}${rateNote ? ` (${rateNote})` : ''}`,
     '',
     '| 품목 | kg | CBM | 중량가 | CBM가 | 적용 |',
     '|---|---:|---:|---:|---:|---:|',
@@ -466,4 +466,32 @@ export function itemizedText(input: Record<string, unknown>): string {
     '',
     '(운임만. 면장·픽업·현지 배송·부가세는 빠져 있음.)',
   ].join('\n');
+}
+
+/**
+ * 품목별 운임 — 단가를 사장님이 안 줬고 거래처가 있으면 회사 요금 계산기(quote_preview)에서 그 거래처 계약단가
+ * (없으면 기본 요금표)를 가져와 쓴다. 가져온 출처를 단가 줄에 밝힌다. 회사 서버가 안 되면 단가를 물어보라고 돌려준다.
+ */
+export async function itemizedAuto(input: Record<string, unknown>): Promise<string> {
+  const given = (Number(input.rate_kg) || 0) > 0 || (Number(input.rate_cbm) || 0) > 0;
+  if (given) return itemizedText(input, '사장님이 준 단가');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const company: typeof import('./company') = require('./company');
+  if (!company.companyConfigured()) return '단가가 없어요. 사장님께 kg당·CBM당 단가를 물어보거나, 설정에서 회사 서버를 연결하면 거래처 계약단가로 계산해요.';
+  const items = (Array.isArray(input.items) ? input.items : []) as { kg?: unknown; cbm?: unknown }[];
+  const kg = items.reduce((n, it) => n + Math.max(0, Number(it?.kg) || 0), 0);
+  const cbm = items.reduce((n, it) => n + Math.max(0, Number(it?.cbm) || 0), 0);
+  const kind = (['dry', 'frozen', 'air', 'air_food'].includes(String(input.cargo_kind)) ? String(input.cargo_kind) : 'dry') as 'dry' | 'frozen' | 'air' | 'air_food';
+  const customer = typeof input.customer === 'string' ? input.customer.trim() : '';
+  try {
+    const d = await company.fetchCompanyQuotePreview({ kind, cbm: cbm || null, kg: kg || null, customer: customer || null });
+    if (d.ambiguous) return `거래처 이름이 여러 곳과 맞아요: ${(d.candidates ?? []).slice(0, 8).join(', ')}. 사장님께 어느 곳인지 물어볼 것.`;
+    const r = d.rates;
+    if (!r || (!(Number(r.per_kg) > 0) && !(Number(r.per_cbm) > 0))) return `회사 요금표에서 단가를 찾지 못했어요${customer ? `(${customer})` : ''}. 사장님께 kg당·CBM당 단가를 물어볼 것.`;
+    const currency = r.currency === 'PHP' ? 'PHP' : 'KRW';
+    const src = `${d.rate_source ?? '회사 요금표'}${d.customer ? ` · ${d.customer}` : ''}`;
+    return itemizedText({ ...input, rate_kg: Number(r.per_kg) || 0, rate_cbm: Number(r.per_cbm) || 0, currency }, src);
+  } catch (e) {
+    return `회사 요금표를 읽지 못했어요(${e instanceof Error ? e.message : String(e)}). 사장님께 단가를 물어볼 것.`;
+  }
 }
