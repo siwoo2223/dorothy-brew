@@ -5,6 +5,18 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
+import {
+  emailForToken,
+  parseAccounts,
+  pickWebClientId,
+  requestGisToken,
+  revokeWebToken,
+  tokenFresh,
+  tokenFromGis,
+  userJustActed,
+  WEB_CLIENT_ID_KEY,
+} from './googleWeb';
+
 WebBrowser.maybeCompleteAuthSession();
 
 /**
@@ -14,6 +26,8 @@ WebBrowser.maybeCompleteAuthSession();
 const CLIENT_IDS = {
   ios: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '',
   android: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ?? '',
+  // 컴퓨터용(웹): '웹 애플리케이션' OAuth 클라이언트. 설정 카드에서 붙여 넣은 값이 있으면 그게 우선(googleWeb.ts).
+  web: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '',
 };
 
 export const SCOPES = [
@@ -45,8 +59,33 @@ export function googleClientId(): string {
   // The AppAuth browser flow redirects to the reversed-client-ID custom scheme, which Google only
   // accepts for iOS-type OAuth clients — even on Android (an Android client returns 400
   // invalid_request here). So prefer the iOS client; the Android client is a fallback.
-  if (Platform.OS === 'web') return '';
+  if (Platform.OS === 'web') return pickWebClientId(webClientOverride, CLIENT_IDS.web);
   return CLIENT_IDS.ios || CLIENT_IDS.android;
+}
+
+// ---------- 웹(컴퓨터용) 클라이언트 ID ----------
+let webClientOverride = '';
+
+/** 빌드할 때 넣은 웹 클라이언트 ID(없으면 ''). */
+export function builtWebClientId(): string {
+  return pickWebClientId('', CLIENT_IDS.web);
+}
+
+/** 웹 설정 카드에서 붙여 넣은 클라이언트 ID를 읽어 둔다(googleClientId 가 동기라 미리 한 번 불러야 한다). */
+export async function loadWebClientId(): Promise<string> {
+  if (Platform.OS !== 'web') return googleClientId();
+  webClientOverride = (await AsyncStorage.getItem(WEB_CLIENT_ID_KEY).catch(() => null)) ?? '';
+  return googleClientId();
+}
+
+/** 붙여 넣은 클라이언트 ID를 저장한다('' = 지우고 빌드 값으로). 모양이 틀리면 throw. */
+export async function setWebClientId(raw: string): Promise<string> {
+  const v = pickWebClientId(raw, '');
+  if (raw.trim() && !v) throw new Error('클라이언트 ID 모양이 아니에요. "숫자-글자.apps.googleusercontent.com" 형태를 통째로 붙여 넣어 주세요.');
+  if (v) await AsyncStorage.setItem(WEB_CLIENT_ID_KEY, v);
+  else await AsyncStorage.removeItem(WEB_CLIENT_ID_KEY);
+  webClientOverride = v;
+  return googleClientId();
 }
 
 /** Google redirects native clients to the reversed client ID scheme, which app.config.ts registers. */
@@ -68,7 +107,8 @@ let cache: StoredToken[] | undefined;
 
 async function loadAccounts(): Promise<StoredToken[]> {
   if (cache !== undefined) return cache;
-  if (Platform.OS === 'web') return (cache = []);
+  // 웹: 브라우저 저장소(AsyncStorage = localStorage)에 계정별 액세스 토큰만 둔다(새로 고침 토큰 없음).
+  if (Platform.OS === 'web') return (cache = parseAccounts(await AsyncStorage.getItem(ACCOUNTS_KEY).catch(() => null)));
   const raw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
   if (raw) return (cache = JSON.parse(raw));
   // Migrate the old single-account token, if any.
@@ -85,7 +125,11 @@ async function loadAccounts(): Promise<StoredToken[]> {
 
 async function saveAccounts(list: StoredToken[]) {
   cache = list;
-  if (Platform.OS === 'web') return;
+  if (Platform.OS === 'web') {
+    if (list.length) await AsyncStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list));
+    else await AsyncStorage.removeItem(ACCOUNTS_KEY);
+    return;
+  }
   if (list.length) await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(list));
   else await SecureStore.deleteItemAsync(ACCOUNTS_KEY);
 }
@@ -198,6 +242,10 @@ export async function disconnect(email?: string): Promise<void> {
   const list = await loadAccounts();
   const removing = email ? list.filter((a) => a.email === email) : list;
   for (const t of removing) {
+    if (Platform.OS === 'web') {
+      await revokeWebToken(t.accessToken).catch(() => {});
+      continue;
+    }
     await AuthSession.revokeAsync({ token: t.refreshToken ?? t.accessToken, clientId: googleClientId() }, discovery).catch(() => {});
   }
   await saveAccounts(email ? list.filter((a) => a.email !== email) : []);
@@ -207,6 +255,7 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
   // Refresh ~5 min before expiry so a long batch never carries a token that dies mid-run; `force`
   // skips the cache entirely, used to recover from a 401 (a token Google rejects though not yet expired).
   if (!force && AuthSession.TokenResponse.isTokenFresh(account, 300)) return account.accessToken;
+  if (Platform.OS === 'web') return webTokenFor(account);
   if (!account.refreshToken) {
     await disconnect(account.email);
     await noteDropped(account.email);
@@ -236,6 +285,65 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
   };
   await upsert(updated);
   return refreshed.accessToken;
+}
+
+// ---------- 웹(컴퓨터용) 연결: GIS 토큰 모델 ----------
+const nowSec = () => Math.floor(Date.now() / 1000);
+const WEB_EXPIRED = (email: string) =>
+  `구글 연결 시간이 지났어요 (${email}). 설정 → 구글 연결에서 "구글 다시 연결"을 눌러 주세요.`;
+
+/**
+ * 웹: 토큰이 만료됐으면 같은 계정으로 조용히(prompt '') 새로 받는다. 팝업은 사용자가 막 누른 직후에만 열리므로
+ * 그때만 시도하고, 아니면(또는 실패하면) 계정은 지우지 않고 '다시 연결' 안내로 끝낸다(카드에 버튼이 뜬다).
+ */
+const webRenewing = new Map<string, Promise<string>>();
+
+async function webTokenFor(account: StoredToken): Promise<string> {
+  // 여러 기능이 한꺼번에 토큰을 찾아도 구글 창은 계정당 하나만 연다.
+  const running = webRenewing.get(account.email);
+  if (running) return running;
+  const job = (async () => {
+    // 방금 다른 기능이 새로 받아 둔 토큰이 있으면 그걸 쓴다(부르는 쪽이 옛 계정 정보를 들고 있을 수 있다).
+    const latest = (await loadAccounts()).find((a) => a.email === account.email);
+    if (latest && latest.accessToken !== account.accessToken && tokenFresh(latest, nowSec())) return latest.accessToken;
+    const clientId = googleClientId();
+    if (!clientId || !userJustActed()) throw new Error(WEB_EXPIRED(account.email));
+    return renewWebToken(account, clientId);
+  })().finally(() => webRenewing.delete(account.email));
+  webRenewing.set(account.email, job);
+  return job;
+}
+
+async function renewWebToken(account: StoredToken, clientId: string): Promise<string> {
+  try {
+    const r = await requestGisToken({ clientId, scopes: SCOPES, prompt: '', email: account.email, timeoutMs: 20_000 });
+    const t = tokenFromGis(r, account.email, nowSec());
+    await upsert({ ...t, scope: t.scope ?? account.scope });
+    return t.accessToken;
+  } catch {
+    throw new Error(WEB_EXPIRED(account.email));
+  }
+}
+
+/**
+ * 웹: 구글 계정 연결(또는 email 을 주면 그 계정 다시 연결). 버튼을 누른 그 순간 불러야 팝업이 막히지 않는다.
+ * 연결된 이메일을 돌려준다.
+ */
+export async function connectWeb(email?: string): Promise<string> {
+  const clientId = googleClientId();
+  if (!clientId) throw new Error('구글 웹 클라이언트 ID가 없어요. 먼저 붙여 넣어 주세요.');
+  const r = await requestGisToken({ clientId, scopes: SCOPES, prompt: email ? '' : 'select_account consent', email });
+  const t = tokenFromGis(r, '', nowSec());
+  // 다시 연결하려던 계정과 다른 계정을 골랐으면 그 계정이 새로 추가된다.
+  const mail = await emailForToken(t.accessToken);
+  const prev = (await loadAccounts()).find((a) => a.email === mail);
+  await upsert({ ...t, email: mail, scope: t.scope ?? prev?.scope });
+  return mail;
+}
+
+/** 웹: 계정별로 지금 토큰이 살아 있는지(카드의 '다시 연결' 버튼용). */
+export async function webAccountStatus(): Promise<{ email: string; expired: boolean }[]> {
+  return (await loadAccounts()).map((a) => ({ email: a.email, expired: !tokenFresh(a, nowSec(), 60) }));
 }
 
 /** 구글 API 오류: 상태 코드와 이유(reason)를 함께 들고 다녀, 부르는 쪽이 계정을 바꿔 다시 시도할지 정할 수 있게. */
