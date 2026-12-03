@@ -29,6 +29,9 @@ export const SCOPES = [
   // Read-only access to Google Sheets the user points Dorothy at (by pasting the link in Settings),
   // so she can read tables like the owner's '2026 리스트' / '지출' sheets.
   'https://www.googleapis.com/auth/spreadsheets.readonly',
+  // Leo-Brain(사장님이 PC에서 만든 옵시디언 위키 폴더)을 읽고 교훈·작업 기록을 쓰려고. drive.file은 이 앱이 만든
+  // 파일만 보여서 PC에서 만든 위키가 안 보인다. 도로시는 'Leo-Brain' 폴더 안만 읽고 쓴다(brain.ts).
+  'https://www.googleapis.com/auth/drive',
 ];
 
 export const discovery: AuthSession.DiscoveryDocument = {
@@ -99,15 +102,22 @@ export async function connectedEmails(): Promise<string[]> {
 // ---------- 권한(scope) 확인 ----------
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+/** 드라이브 전체(Leo-Brain 위키 읽기·쓰기). drive.file 을 포함한다. */
+export const BRAIN_SCOPE = 'https://www.googleapis.com/auth/drive';
 const SCOPE_LABEL: Record<string, string> = {
   'https://www.googleapis.com/auth/calendar.events': '캘린더',
   'https://www.googleapis.com/auth/gmail.readonly': 'Gmail 읽기',
   'https://www.googleapis.com/auth/gmail.compose': 'Gmail 초안',
   [DRIVE_SCOPE]: '드라이브',
   [SHEETS_SCOPE]: '시트',
+  [BRAIN_SCOPE]: 'Leo-Brain(드라이브 전체)',
 };
 
-const hasScopeIn = (scope: string, want: string) => scope.split(/\s+/).includes(want);
+/** 받은 권한에 want 가 들어 있는지. 드라이브 전체(BRAIN_SCOPE)를 받았으면 drive.file 도 있는 것으로 본다. */
+const hasScopeIn = (scope: string, want: string) => {
+  const got = scope.split(/\s+/);
+  return got.includes(want) || (want === DRIVE_SCOPE && got.includes(BRAIN_SCOPE));
+};
 
 /** 이 계정이 실제로 받은 권한. 옛 연결이라 모르면 구글에 한 번 물어 저장해 둔다. 끝내 모르면 undefined. */
 async function scopesOf(a: StoredToken): Promise<string | undefined> {
@@ -849,6 +859,90 @@ export async function downloadDriveFileToTemp(fileId: string, ext = 'm4a', email
   const dest = `${FileSystem.cacheDirectory}drive-rec.${ext}`;
   await downloadTo(fileId, dest, email);
   return dest;
+}
+
+// ---------- Drive: Leo-Brain(사장님 위키) 읽기·쓰기 ----------
+
+/** 드라이브 전체 권한(BRAIN_SCOPE)이 있는 계정들. 고른 드라이브 계정이 먼저. 권한을 모르는 옛 계정은 뺀다. */
+export async function brainAccountEmails(): Promise<string[]> {
+  const accounts = await loadAccounts();
+  const chosen = await chosenDriveAccount();
+  const order = [...accounts.filter((a) => a.email === chosen), ...accounts.filter((a) => a.email !== chosen)];
+  const out: string[] = [];
+  for (const a of order) {
+    const scope = await scopesOf(a);
+    if (scope !== undefined && scope.split(/\s+/).includes(BRAIN_SCOPE)) out.push(a.email);
+  }
+  return out;
+}
+
+export type DriveEntry = { id: string; name: string; mimeType: string; modifiedTime?: string; parents?: string[] };
+export const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+/** 드라이브 파일 검색(q = Drive 검색식). 휴지통 것은 뺀다. 최대 max개. */
+export async function driveQuery(email: string, q: string, max = 200): Promise<DriveEntry[]> {
+  const token = await tokenForEmail(email);
+  const out: DriveEntry[] = [];
+  let pageToken = '';
+  do {
+    const params = new URLSearchParams({
+      q: `(${q}) and trashed=false`,
+      spaces: 'drive',
+      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,parents)',
+      pageSize: String(Math.min(Math.max(max - out.length, 1), 200)),
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await api<{ nextPageToken?: string; files?: DriveEntry[] }>(token, `${DRIVE}/files?${params}`, {}, email);
+    out.push(...(data.files ?? []));
+    pageToken = data.nextPageToken ?? '';
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+
+/** 드라이브 글 파일(.md) 내용을 글자로. */
+export async function driveReadText(email: string, fileId: string): Promise<string> {
+  const get = (t: string) => fetch(`${DRIVE}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${t}` } });
+  let res = await get(await tokenForEmail(email));
+  if (res.status === 401) res = await get(await freshToken(email, true));
+  const text = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, text.slice(0, 2000), email, '드라이브');
+  return text;
+}
+
+/** 드라이브 글 파일 내용을 통째로 바꾼다(같은 파일 id, 버전 기록은 드라이브가 남긴다). */
+export async function driveWriteText(email: string, fileId: string, text: string): Promise<void> {
+  const put = (t: string) =>
+    fetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=id`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'text/markdown; charset=UTF-8' },
+      body: text,
+    });
+  let res = await put(await tokenForEmail(email));
+  if (res.status === 401) res = await put(await freshToken(email, true));
+  if (!res.ok) throw describeGoogleError(res.status, (await res.text().catch(() => '')).slice(0, 2000), email, '드라이브');
+}
+
+/** 폴더 안에 새 글 파일(.md)을 만든다. 새 파일 id를 돌려준다. */
+export async function driveCreateText(email: string, parentId: string, name: string, text: string): Promise<string> {
+  const boundary = 'dorothy-' + Math.random().toString(36).slice(2);
+  const metadata = { name, parents: [parentId], mimeType: 'text/markdown' };
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: text/markdown; charset=UTF-8\r\n\r\n${text}\r\n` +
+    `--${boundary}--`;
+  const send = (t: string) =>
+    fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body,
+    });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  const out = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, out.slice(0, 2000), email, '드라이브');
+  return (JSON.parse(out) as { id: string }).id;
 }
 
 // ---------- Sheets (read-only) ----------
