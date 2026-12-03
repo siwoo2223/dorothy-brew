@@ -18,6 +18,7 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'gmail') return `메일 · ${a.to}`;
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
   if (a.kind === 'quoteRates') return '견적 단가 변경 — 저장 안 함';
+  if (a.kind === 'brainLesson') return `Leo-Brain 교훈 · ${a.lesson.title} — 저장 안 함`;
   if (a.kind === 'call') return `전화 · ${a.label}`;
   if (a.kind === 'aiCall') return `대신 전화 · ${a.to} — 걸지 않음`;
   if (a.kind === 'kakaoPc') return `사무실 PC 카톡 · ${a.room}`;
@@ -49,7 +50,10 @@ export function SendConfirmCard({
   const isMail = action.kind === 'gmail';
   const isDev = action.kind === 'devRequest';
   // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
+  // Leo-Brain 교훈: 밖으로 보내지 않고 사장님 위키에 저장(고치기는 됨). 아래 '저장'·'저장할 곳' 문구는 단가와 같이 쓴다.
+  const isBrain = action.kind === 'brainLesson';
   const isRates = action.kind === 'quoteRates';
+  const isSave = isRates || isBrain;
   // 전화 전 브리핑: 보내는 게 아니라 [전화 걸기]로 전화 앱만 연다(고치기 없음).
   const isBrief = action.kind === 'call';
   // (wave4 PB) 대신 전화(보류): 공유로 넘기지 않는다. 내용(통화 목적)은 고칠 수 있다.
@@ -134,6 +138,8 @@ export function SendConfirmCard({
       ? '🛠️ 이 개발 요청을 보낼까요?'
       : isRates
         ? '💲 견적 단가를 이렇게 바꿀까요?'
+        : isBrain
+          ? '🧠 Leo-Brain에 교훈으로 남길까요?'
         : action.kind === 'call'
           ? `📞 전화 전에 — ${action.who || action.label}`
           : isAiCall
@@ -145,6 +151,7 @@ export function SendConfirmCard({
     action.kind === 'gmail' ? action.to
       : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)'
         : action.kind === 'quoteRates' ? '이 폰 · 설정 → 즉석 견적 단가'
+          : action.kind === 'brainLesson' ? `Leo-Brain · wiki/교훈/ 새 노트 + _규칙모음(${action.lesson.section})`
           : action.kind === 'call' ? action.label
             : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not })}`
               : action.kind === 'kakaoPc' ? `${action.room}\n🖥️ 사무실 PC 카카오톡(그 PC에 로그인된 계정)으로 보냄 · ${action.agentNote}`
@@ -155,7 +162,7 @@ export function SendConfirmCard({
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.accent }]}>
       <Text style={[styles.title, { color: t.text }]}>{title}</Text>
-      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isRates ? '저장할 곳' : isCall ? '전화할 곳' : '받는 사람'}</Text>
+      <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isSave ? '저장할 곳' : isCall ? '전화할 곳' : '받는 사람'}</Text>
       <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
       {hasSubject && (
         <>
@@ -203,7 +210,7 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && !otpRefused && !isRates && !isCall && (
+          {!isMail && !otpRefused && !isSave && !isCall && (
             <Pressable
               onPress={async () => {
                 // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
@@ -234,7 +241,7 @@ export function SendConfirmCard({
             <ActivityIndicator size="small" color={t.accentText} />
           ) : (
             <Text style={[styles.btnText, { color: t.accentText }]}>
-              {isDev ? '요청 보내기' : isRates ? '저장' : isCall ? '전화 걸기' : armed && red.length ? '그래도 보내기' : '보내기'}
+              {isDev ? '요청 보내기' : isSave ? '저장' : isCall ? '전화 걸기' : armed && red.length ? '그래도 보내기' : '보내기'}
             </Text>
           )}
         </Pressable>
@@ -252,6 +259,8 @@ export function SendConfirmCard({
           ? '요청 보내기를 눌러야만 보내져요. GitHub에 올라가니 고객 이름·번호·금액은 빼 주세요.'
           : isRates
             ? '저장을 눌러야만 바뀌어요. 고객에게는 아무것도 보내지 않아요. 값이 다르면 취소하고 다시 말씀해 주세요.'
+            : isBrain
+              ? '저장을 눌러야만 위키에 써져요(교훈 노트 + 규칙 한 줄 + 목차·작업 기록). 고치기로 제목·내용·규칙을 바꿀 수 있어요.'
             : isCall
               ? isBrief
                 ? '전화 걸기를 누르면 전화 앱이 열려요. 통화 버튼은 사장님이 누르세요. 취소하면 전화 앱을 열지 않아요.'
