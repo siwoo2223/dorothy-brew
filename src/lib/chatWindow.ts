@@ -9,11 +9,11 @@
 import type { ChatTurn } from './types';
 
 /** 이보다 많으면 오래된 말을 접는다. */
-export const COLLAPSE_AFTER = 30;
+export const COLLAPSE_AFTER = 14;
 /** 접었을 때 기본으로 그리는 최근 말 수. */
-export const VISIBLE_RECENT = 20;
+export const VISIBLE_RECENT = 10;
 /** '이전 대화 더 보기' 한 번에 더 펼치는 수. */
-export const GROW_STEP = 30;
+export const GROW_STEP = 10;
 /** 찾아간 말 위로 같이 그려 둘 말 수. */
 const TARGET_MARGIN = 5;
 
