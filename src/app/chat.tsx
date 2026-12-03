@@ -18,6 +18,7 @@ import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
 import { setCiteHandler, showTurnSnippet } from '../lib/citeLink';
 import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
 import { hasTurnExtras, TurnExtras } from '../layouts/a/TurnExtras';
+import { repro } from '../lib/reproVariant';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -173,13 +174,15 @@ const ChatRow = memo(function ChatRow({ item, flash, t, api }: { item: ChatTurn;
     // 여러 줄(목록·표)인 도로시 답은 폭을 정해 둔다(92%). 폭을 글에 맞춰 줄이면 안드로이드가 목록 글의 높이를
     // 좁은 폭으로 잘못 재서 말풍선이 옆 말과 겹쳤다(빌드 368, '새로 생긴 기능' 말풍선이 위·아래 말을 덮음).
     <View style={mine ? { alignSelf: 'flex-end', maxWidth: '86%' } : /\n/.test(String(item.text ?? '')) ? { alignSelf: 'flex-start', width: '92%' } : { alignSelf: 'flex-start', maxWidth: '92%' }}>
-      <LongPressBubble onOpen={onOpen} canOpen={canOpen}>
-        <Bubble item={item} t={t} flash={flash} />
-      </LongPressBubble>
+      {repro('nopress') ? <Bubble item={item} t={t} flash={flash} /> : (
+        <LongPressBubble onOpen={onOpen} canOpen={canOpen}>
+          <Bubble item={item} t={t} flash={flash} />
+        </LongPressBubble>
+      )}
     </View>
   );
   return (
-    <View onLayout={(e) => api.current?.onLayout(item.id, e.nativeEvent.layout.y)}>
+    <View onLayout={repro('nolayout') ? undefined : (e) => api.current?.onLayout(item.id, e.nativeEvent.layout.y)}>
       <RowBoundary item={item} color={t.subtext}>
         {cards ? <View style={{ gap: 6 }}>{node}{cards}</View> : node}
       </RowBoundary>
@@ -1639,8 +1642,8 @@ export default function Chat() {
         key={listKey}
         ref={list}
         // 뒤집힌 목록: 맨 아래(최신)가 스크롤 0. data는 최신이 먼저(listData).
-        inverted
-        data={listData}
+        inverted={!repro('noinvert')}
+        data={repro('noinvert') ? visibleChat : listData}
         keyExtractor={(m) => m.id}
         renderItem={({ item }) => <ChatRow item={item} flash={flashId === item.id} t={t} api={rowApi} />}
         extraData={flashId}

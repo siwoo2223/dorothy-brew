@@ -1,0 +1,81 @@
+name: Android emulator repro (chat blank rows)
+
+# Dev-branch only: builds an x86_64 APK whose first launch seeds a fake 60-turn chat
+# (EXPO_PUBLIC_DEMO_CHAT=1, src/lib/demoChat.ts), runs it on an emulator, scrolls/flings the chat
+# and uploads screenshots, view-tree dumps, a video and logcat. Variants (EXPO_PUBLIC_REPRO_VARIANT,
+# src/lib/reproVariant.ts) switch off one suspect each.
+on:
+  push:
+    branches: [ccr-627067c0-xslti3]
+    paths:
+      - .github/workflows/android-emu-repro.yml
+      - .github/emu/RUN
+  workflow_dispatch:
+
+concurrency:
+  group: emu-repro-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, notable, nopress, noinvert]
+    env:
+      CI: '1'
+      EXPO_PUBLIC_DEMO_CHAT: '1'
+      EXPO_PUBLIC_REPRO_VARIANT: ${{ matrix.variant }}
+      EXPO_PUBLIC_BUILD_NUMBER: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+
+      # Release build (JS bundled, no Metro), signed with the template's debug key, x86_64 for the emulator.
+      - name: Build APK
+        working-directory: android
+        run: |
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=x86_64
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/dorothy.apk"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/emu/repro.sh "$RUNNER_TEMP/dorothy.apk" "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emu-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7

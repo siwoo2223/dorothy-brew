@@ -16,6 +16,7 @@ import { sanitizeChat } from './chatWindow';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
 import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
+import { seedDemoChat } from './demoChat';
 import { memoryKey } from './recall';
 import { dedupeBatch, matchStoredSailings } from './sailingKey';
 import { addTombs, emptyTombstones, mergeData, remapSummaryUpto, sameJson, type CollectionName, type SyncBlob, type SyncSettings, type Tombstones } from './syncMerge';
@@ -236,6 +237,9 @@ const secret = {
   set: (k: string, v: string) => (Platform.OS === 'web' ? AsyncStorage.setItem(k, v) : SecureStore.setItemAsync(k, v)),
 };
 
+/** 에뮬레이터 재현용 빌드(EXPO_PUBLIC_DEMO_CHAT=1)에서만: 빈 대화를 가짜 말로 채운다(lib/demoChat). */
+const seedDemo = () => seedDemoChat(AsyncStorage, (v) => secret.set(API_KEY, v)).catch(() => {});
+
 // ───────────── 저장소 안전장치 ─────────────
 // 칸 하나가 안 읽힌다고(용량 초과·복호화 실패·깨진 값) 앱 전체가 빈 상태로 시작해 다음 저장 때 진짜 기억·할 일을
 // 빈 목록으로 덮어쓰는 일을 막는다. 못 읽은 칸은 '보류'해 덮어쓰지 않고, 깨진 값은 파일로 따로 남겨 둔다.
@@ -455,6 +459,7 @@ function useStoreValue() {
     (async () => {
       // 아래 읽기 코드는 그대로 두고, 이 안에서만 AsyncStorage·secret·JSON을 '안전한 것'으로 바꿔 끼운다:
       // 칸 하나가 실패해도 나머지는 읽고, 실패한 칸은 guard에 적어 덮어쓰지 않게 한다.
+      if (process.env.EXPO_PUBLIC_DEMO_CHAT === '1') await seedDemo();
       const guard: LoadGuard = { unreadable: new Set(), badJson: new Map() };
       const { AsyncStorage, secret, JSON } = makeLoadReaders(guard);
       const [tasks, followups, memories, profile, chat, hour, apiKey, voiceOnOpen, workspaceId, model, planHour, speakerMatch, voiceId, companyUrl, companyToken, weeklyReportDay, speechRate, routines, standbyShortcut, voiceHiAccuracy, sailings, todoRooms, todoCandidates, fxRooms, expenses, chatSummary, chatSummaryUpto, autoUpgrade, serverBrain, documents, pricing, styleProfile, journal, voiceAutoSend, memoryQueue, tombstones, syncOn] = await Promise.all([

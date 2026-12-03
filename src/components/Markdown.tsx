@@ -5,6 +5,7 @@ import { openCiteUrl } from '../lib/citeLink';
 import { numericColumns, parseBlocks, parseInline, tableWidths, type Align, type Seg } from '../lib/markdown';
 import { useTheme } from '../lib/theme';
 import { MessagePressContext } from './MessageMenu';
+import { repro } from '../lib/reproVariant';
 
 /**
  * A small, dependency-free Markdown renderer for Dorothy's replies, so answers read like the Claude
@@ -81,6 +82,7 @@ function Table({ header, rows, align, color, size, fit }: { header: string[] | n
       })}
     </View>
   );
+  if (repro('notable')) return <View style={{ alignSelf: 'flex-start', marginVertical: 2, overflow: 'hidden', maxWidth: '100%' }}>{grid}</View>;
   if (fit) return <View style={{ alignSelf: 'flex-start', marginVertical: 2 }}>{grid}</View>; // 이미지로 담을 땐 옆으로 밀 수 없으니 폭에 맞춘 그대로
   return (
     <ScrollView horizontal nestedScrollEnabled style={{ marginVertical: 2 }}>
@@ -140,7 +142,7 @@ export const Markdown = memo(function Markdown({ text, color, size = 15, fit }: 
             // 긴 줄은 옆으로 밀어 본다(줄바꿈하면 정렬이 깨짐). 이미지로 담을 땐 밀 수 없으니 줄바꿈.
             return (
               <View key={idx} style={styles.code}>
-                {fit ? code : <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>{code}</ScrollView>}
+                {fit || repro('notable') ? code : <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>{code}</ScrollView>}
               </View>
             );
           }
