@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { COLLAPSE_AFTER, growWindow, hiddenCount, missingRows, VISIBLE_RECENT, windowForTarget, windowStart } from '../src/lib/chatWindow';
+import { COLLAPSE_AFTER, GROW_STEP, growWindow, hiddenCount, missingRows, VISIBLE_RECENT, windowForTarget, windowStart } from '../src/lib/chatWindow';
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`);
 
@@ -11,12 +11,11 @@ test('short chats are drawn whole', () => {
   assert.equal(windowStart(COLLAPSE_AFTER, VISIBLE_RECENT, null, ids(COLLAPSE_AFTER)), 0);
 });
 
-test('hiddenCount at 19/20/21/31/330', () => {
-  assert.equal(hiddenCount(19), 0);
-  assert.equal(hiddenCount(20), 0);
-  assert.equal(hiddenCount(21), 0);
-  assert.equal(hiddenCount(31), 11);
-  assert.equal(hiddenCount(330), 310);
+test('hiddenCount around COLLAPSE_AFTER and long chats', () => {
+  assert.equal(hiddenCount(COLLAPSE_AFTER - 1), 0);
+  assert.equal(hiddenCount(COLLAPSE_AFTER), 0);
+  assert.equal(hiddenCount(COLLAPSE_AFTER + 1), COLLAPSE_AFTER + 1 - VISIBLE_RECENT);
+  assert.equal(hiddenCount(330), 330 - VISIBLE_RECENT);
 });
 
 test('without a cutoff the window is the last `shown` turns', () => {
@@ -43,9 +42,9 @@ test('growing past the cutoff expands upward', () => {
   const all = ids(100);
   const cutoff = all[80];
   const shown = growWindow(20);
-  assert.equal(shown, 50);
-  assert.equal(windowStart(100, shown, cutoff, all), 50);
-  assert.equal(growWindow(50), 80);
+  assert.equal(shown, 20 + GROW_STEP);
+  assert.equal(windowStart(100, shown, cutoff, all), 100 - shown);
+  assert.equal(growWindow(50), 50 + GROW_STEP);
   assert.equal(windowStart(100, 200, cutoff, all), 0);
 });
 

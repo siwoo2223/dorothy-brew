@@ -267,6 +267,9 @@ export default function Chat() {
   const busySince = useRef(0);
   // 입력창 제안: ① AI가 최근 대화·상황으로 '다음 지시'를 예측(클로드처럼), ② 안 되면 규칙 기반으로 대체.
   const [phIdx, setPhIdx] = useState(0);
+  // 옛 대화를 보려고 목록을 올리면(손가락을 아래로 쓸면) 제안 줄을 숨긴다. 맨 아래로 돌아오면 다시 보인다.
+  const [scrolledAway, setScrolledAway] = useState(false);
+  const scrolledAwayRef = useRef(false);
   const [transcribing, setTranscribing] = useState(false); // 손 뗀 뒤 서버로 받아쓰는 중
   const [pendingVoice, setPendingVoice] = useState(''); // 받아쓰는 동안 먼저 보여줄 폰 인식 결과
   const inputRef = useRef<TextInput>(null);
@@ -1651,6 +1654,8 @@ export default function Chat() {
           const { contentOffset } = e.nativeEvent;
           // 뒤집힌 목록: 스크롤 0 근처 = 맨 아래(최신).
           const near = contentOffset.y < 80;
+          if (contentOffset.y > 140 && !scrolledAwayRef.current) { scrolledAwayRef.current = true; setScrolledAway(true); }
+          else if (contentOffset.y < 40 && scrolledAwayRef.current) { scrolledAwayRef.current = false; setScrolledAway(false); }
           const user = scrollGate.current.dragging || Date.now() < scrollGate.current.until;
           if (near) {
             if (user || Date.now() > jumpHold.current) atBottom.current = true;
@@ -1797,8 +1802,8 @@ export default function Chat() {
           <Text style={{ color: '#fff', fontSize: 17, fontWeight: '800' }}>■ 그만</Text>
         </Pressable>
       )}
-      {/* 컴퓨터(웹)에서는 평소엔 이 줄을 숨긴다(대기 모드·길게 눌러 말하기 안내는 폰용). 듣는 중·오류일 때만 보인다. */}
-      {(voice.error || canListen) && !(Platform.OS === 'web' && !voice.error && !listening && !transcribing && !refining && !speaking && !standby && !learnedNote) && (
+      {/* 평소엔 이 줄을 숨긴다(대기 모드는 설정 → 음성에서 켠다). 듣는 중·대기 중·오류일 때만 보인다. */}
+      {(voice.error || canListen) && !(!voice.error && !listening && !transcribing && !refining && !speaking && !standby && !learnedNote) && (
         <View style={[styles.voiceBar, { borderTopColor: t.border }]}>
           {voice.error ? (
             <Text style={{ color: t.danger, fontSize: 12, flex: 1 }}>{voice.error}</Text>
@@ -1827,7 +1832,7 @@ export default function Chat() {
                           : '입력칸을 길게 누르면 말로, 짧게 누르면 글로 입력해요'}
             </Text>
           )}
-          {canListen && Platform.OS !== 'web' && (
+          {canListen && standby && (
             <Pressable
               onPress={() => { tap(); setStandby(!standby); }}
               style={[styles.modePill, { borderColor: standby ? t.accent : t.border, backgroundColor: standby ? t.accent : 'transparent' }]}
@@ -1919,7 +1924,7 @@ export default function Chat() {
         </View>
       )}
       {/* 제안 문구: 입력칸을 눌러도 절대 들어가지 않고, 끝의 [적용] 버튼을 눌렀을 때만 입력칸에 넣는다. */}
-      {!draft.trim() && !micActive && !busy && !transcribing && suggestions.length > 0 && (
+      {!draft.trim() && !micActive && !busy && !transcribing && !scrolledAway && suggestions.length > 0 && (
         <View style={[styles.suggestRow, { borderTopColor: t.border, backgroundColor: t.bg }]}>
           <Text numberOfLines={1} style={{ flex: 1, color: t.subtext, fontSize: 13 }}>
             💡 {suggestions[phIdx % suggestions.length]}
