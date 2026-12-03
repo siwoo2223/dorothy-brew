@@ -410,3 +410,60 @@ export function compareServerTable(p: PricingProfile, s: ServerTable): { label: 
   if (s.airKg != null) out.push({ label: '항공 kg당', server: won(s.airKg), phone: null, differs: false });
   return out;
 }
+
+// ── 품목별 운임(패킹리스트): 품목마다 중량가·CBM가 중 큰 값 → 합산 ──
+
+export type ItemizedLine = { name: string; kg: number; cbm: number; byKg: number; byCbm: number; applied: number; basis: '중량' | 'CBM' };
+export type ItemizedResult = { lines: ItemizedLine[]; totalKg: number; totalCbm: number; weightTotal: number; cbmTotal: number; rtTotal: number; itemMaxTotal: number };
+
+const roundWon = (n: number) => Math.round(n);
+
+/**
+ * 품목별 큰 값 합산(기본), 전체 중량가, 전체 CBM가, 전체 R.T.(전체 중량가·CBM가 중 큰 값)를 함께 낸다.
+ * 단가는 사장님이 준 값(예: "Kg900 cbm 26만원" = kg당 900원, CBM당 260,000원). 품목 값이 없으면 0으로 본다.
+ */
+export function computeItemized(items: { name?: unknown; kg?: unknown; cbm?: unknown }[], rateKg: number, rateCbm: number): ItemizedResult {
+  const rk = Math.max(0, Number(rateKg) || 0);
+  const rc = Math.max(0, Number(rateCbm) || 0);
+  const lines: ItemizedLine[] = (Array.isArray(items) ? items : []).map((it, i) => {
+    const kg = Math.max(0, Number(it?.kg) || 0);
+    const cbm = Math.max(0, Number(it?.cbm) || 0);
+    const byKg = roundWon(kg * rk);
+    const byCbm = roundWon(cbm * rc);
+    const applied = Math.max(byKg, byCbm);
+    return { name: String(it?.name ?? '').trim() || `품목 ${i + 1}`, kg, cbm, byKg, byCbm, applied, basis: byKg >= byCbm ? '중량' : 'CBM' };
+  });
+  const totalKg = lines.reduce((s, l) => s + l.kg, 0);
+  const totalCbm = lines.reduce((s, l) => s + l.cbm, 0);
+  const weightTotal = roundWon(totalKg * rk);
+  const cbmTotal = roundWon(totalCbm * rc);
+  return { lines, totalKg, totalCbm, weightTotal, cbmTotal, rtTotal: Math.max(weightTotal, cbmTotal), itemMaxTotal: lines.reduce((s, l) => s + l.applied, 0) };
+}
+
+/** 도구 결과 글(표). 통화 기호는 하나만(₩ 또는 ₱) — 두 통화를 섞지 않는다. */
+export function itemizedText(input: Record<string, unknown>): string {
+  const sym = input.currency === 'PHP' ? '₱' : '₩';
+  const rk = Number(input.rate_kg) || 0;
+  const rc = Number(input.rate_cbm) || 0;
+  if (!(rk > 0) && !(rc > 0)) return 'kg당 단가와 CBM당 단가가 없어요. 사장님께 단가를 물어보세요(숫자를 지어내지 않음).';
+  const r = computeItemized((input.items as { name?: unknown; kg?: unknown; cbm?: unknown }[]) ?? [], rk, rc);
+  if (!r.lines.length) return '품목이 없어요. 패킹리스트의 품목별 중량(kg)·CBM을 넣어 다시 계산하세요.';
+  const f = (n: number) => `${sym}${n.toLocaleString('en-US')}`;
+  const num = (n: number, d = 3) => Number(n.toFixed(d)).toLocaleString('en-US', { maximumFractionDigits: d });
+  return [
+    `단가: kg당 ${f(rk)} · CBM당 ${f(rc)}`,
+    '',
+    '| 품목 | kg | CBM | 중량가 | CBM가 | 적용 |',
+    '|---|---:|---:|---:|---:|---:|',
+    ...r.lines.map((l) => `| ${l.name.replace(/\|/g, '/')} | ${num(l.kg, 2)} | ${num(l.cbm)} | ${f(l.byKg)} | ${f(l.byCbm)} | **${f(l.applied)}** (${l.basis}) |`),
+    '',
+    '| 계산 방식 | 금액 |',
+    '|---|---:|',
+    `| 전체 중량 기준 (${num(r.totalKg, 2)}kg) | ${f(r.weightTotal)} |`,
+    `| 전체 CBM 기준 (${num(r.totalCbm)}CBM) | ${f(r.cbmTotal)} |`,
+    `| 전체 R.T.(둘 중 큰 값) | ${f(r.rtTotal)} |`,
+    `| **품목별 큰 값 합산 (기본)** | **${f(r.itemMaxTotal)}** |`,
+    '',
+    '(운임만. 면장·픽업·현지 배송·부가세는 빠져 있음.)',
+  ].join('\n');
+}
