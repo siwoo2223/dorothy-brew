@@ -617,22 +617,27 @@ export async function fetchCarrierScheduleRows(): Promise<Record<string, unknown
 }
 
 /**
- * eKMTC 실시간 수집을 서버에 트리거한다(dorothy_fetch_ekmtc.php). 서버가 eKMTC 공개 스케줄을 긁어
- * kf_carrier_schedule 에 저장하고, 이어서 syncCarrierSchedule 로 읽어 오면 최신 선편이 들어온다.
- * 성공 시 { ok, saved, collected }. 서버에 엔드포인트가 없거나 실패하면 ok:false(앱은 조용히 넘어감).
+ * 선사 실시간 수집을 서버에 트리거한다: eKMTC(dorothy_fetch_ekmtc.php), ONE(dorothy_fetch_one.php).
+ * 서버가 선사 공개 스케줄을 긁어 kf_carrier_schedule 에 저장하고, 이어서 syncCarrierSchedule 로 읽어 오면 최신 선편이 들어온다.
+ * 하나라도 성공하면 ok(저장·수집 건수는 합계). 엔드포인트가 없거나(옛 서버) 실패한 선사는 조용히 넘어간다.
+ * HMM 은 선사 사이트가 서버 접속을 막아 아직 없음(사무실 PC 경로 필요).
  */
 export async function triggerCarrierFetch(): Promise<{ ok: boolean; saved?: number; collected?: number }> {
   if (!endpointUrl || !token) return { ok: false };
-  const base = endpointUrl.includes('dorothy_report.php')
-    ? endpointUrl.replace('dorothy_report.php', 'dorothy_fetch_ekmtc.php')
-    : endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_fetch_ekmtc.php');
-  try {
-    const res = await fetch(base, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
-    const j = (await res.json()) as { ok?: boolean; saved?: number; collected?: number };
-    return { ok: !!j.ok, saved: j.saved, collected: j.collected };
-  } catch {
-    return { ok: false };
-  }
+  const urlFor = (file: string) =>
+    endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
+  const one = async (file: string) => {
+    try {
+      const res = await fetch(urlFor(file), { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
+      return (await res.json()) as { ok?: boolean; saved?: number; collected?: number };
+    } catch {
+      return { ok: false };
+    }
+  };
+  const results = await Promise.all(['dorothy_fetch_ekmtc.php', 'dorothy_fetch_one.php'].map(one));
+  const good = results.filter((j) => j.ok);
+  if (!good.length) return { ok: false };
+  return { ok: true, saved: good.reduce((n, j) => n + (j.saved ?? 0), 0), collected: good.reduce((n, j) => n + (j.collected ?? 0), 0) };
 }
 
 /** Lists one table's columns (name/type). */
