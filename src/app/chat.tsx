@@ -1274,6 +1274,20 @@ export default function Chat() {
     actions.appendChat({ role: 'assistant', text: `↩ ${r.summary_ko}${r.warnings.length ? `\n⚠️ ${r.warnings.join('\n⚠️ ')}` : ''}` });
     stickToEnd();
   };
+  /** 회사 견적서·영수증 카드의 [🖼 이미지로 저장]: 문서 표를 말풍선 이미지 캡처와 같은 길로 그려 공유창을 연다. */
+  const companyDocImage = (text: string) => {
+    saveAsImage({ id: `doc-${Date.now()}`, role: 'assistant', text, createdAt: new Date().toISOString() });
+  };
+  /** [💬 고객에게 보낼 글]: 초안을 대화의 보내기 확인 카드로만 올린다(보내기·공유는 그 카드에서 사장님이). */
+  const companyDocDraft = (text: string, customerName: string) => {
+    const room = customerName.trim();
+    actions.appendChat({
+      role: 'assistant',
+      text: `💬 고객에게 보낼 글 초안이에요${room ? ` (${room})` : ''} — 아직 보내지 않았어요. 아래 카드에서 고치고 [보내기]나 공유를 눌러야 나가요.${room ? '' : ' 받을 방은 공유 화면에서 골라 주세요.'}`,
+      drafts: [{ id: `cd-${Date.now()}`, kind: 'kakao', room: room || '고객', text, who: room || undefined, app: '카카오톡' }],
+    });
+    stickToEnd();
+  };
   /** ↩ 되돌리기: 방금 만든 일정·지운 할 일/기억을 원래대로. */
   const undo = async (u: Undoable) => {
     tap();
@@ -1678,7 +1692,15 @@ export default function Chat() {
             ) : null}
             {pending.map((a) =>
               a.kind === 'companyWrite' ? (
-                <CompanyWriteCard key={a.id} action={a} onCancel={cancelSend} onApplied={companyApplied} onUndone={companyUndone} />
+                <CompanyWriteCard
+                  key={a.id}
+                  action={a}
+                  onCancel={cancelSend}
+                  onApplied={companyApplied}
+                  onUndone={companyUndone}
+                  onSaveImage={companyDocImage}
+                  onDraftMessage={companyDocDraft}
+                />
               ) : (
                 <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
               ),
