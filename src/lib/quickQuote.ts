@@ -440,6 +440,25 @@ export function computeItemized(items: { name?: unknown; kg?: unknown; cbm?: unk
   return { lines, totalKg, totalCbm, weightTotal, cbmTotal, rtTotal: Math.max(weightTotal, cbmTotal), itemMaxTotal: lines.reduce((s, l) => s + l.applied, 0) };
 }
 
+/** 견적서 한 장의 최대 줄 수(회사 서버 create_quote·create_receipt 와 같음). */
+export const QUOTE_MAX_LINES = 30;
+
+/**
+ * 품목별 운임 결과 → 회사 견적서(company_create_quote / company_create_receipt) 품목 줄.
+ * 품목마다 한 줄: desc = 품목 이름 + 적용 기준(중량 kg×단가 또는 CBM×단가), qty 1, unit_price = 적용 금액.
+ * 통화는 단가 통화 하나(₱·₩를 섞지 않음). 0원 품목도 그대로 둔다(빼면 합계가 표와 달라 보임).
+ */
+export function itemizedQuoteLines(r: ItemizedResult, rateKg: number, rateCbm: number, currency: 'KRW' | 'PHP'): { desc: string; qty: number; unit_price: number }[] {
+  const sym = currency === 'PHP' ? '₱' : '₩';
+  const num = (n: number, d: number) => Number(n.toFixed(d)).toLocaleString('en-US', { maximumFractionDigits: d });
+  return r.lines.map((l) => {
+    const basis = l.basis === '중량' ? `중량 ${num(l.kg, 2)}kg × ${sym}${num(rateKg, 2)}` : `CBM ${num(l.cbm, 3)} × ${sym}${num(rateCbm, 2)}`;
+    const tail = ` (${basis})`;
+    const name = l.name.replace(/\s+/g, ' ').slice(0, Math.max(1, 255 - tail.length));
+    return { desc: `${name}${tail}`, qty: 1, unit_price: l.applied };
+  });
+}
+
 /** 도구 결과 글(표). 통화 기호는 하나만(₩ 또는 ₱) — 두 통화를 섞지 않는다. */
 export function itemizedText(input: Record<string, unknown>, rateNote = ''): string {
   const sym = input.currency === 'PHP' ? '₱' : '₩';
@@ -465,7 +484,17 @@ export function itemizedText(input: Record<string, unknown>, rateNote = ''): str
     `| **품목별 큰 값 합산 (기본)** | **${f(r.itemMaxTotal)}** |`,
     '',
     '(운임만. 면장·픽업·현지 배송·부가세는 빠져 있음.)',
+    '',
+    quoteLinesNote(r, rk, rc, input.currency === 'PHP' ? 'PHP' : 'KRW'),
   ].join('\n');
+}
+
+/** 견적서로 바로 이어 만들 때 그대로 쓸 품목 줄(모델이 다시 계산하지 않게). */
+function quoteLinesNote(r: ItemizedResult, rk: number, rc: number, currency: 'KRW' | 'PHP'): string {
+  if (r.lines.length > QUOTE_MAX_LINES) {
+    return `견적서로 만들려면: 품목이 ${r.lines.length}개라 견적서 한 장(최대 ${QUOTE_MAX_LINES}줄)에 다 안 들어가요. 나눌지·묶을지 사장님께 물을 것.`;
+  }
+  return `(회사가 연결돼 있으면) 견적서로 만들 때 company_create_quote(영수증이면 company_create_receipt)에 이 품목 줄과 currency=${currency}를 그대로 쓸 것(합계 ${currency === 'PHP' ? '₱' : '₩'}${r.itemMaxTotal.toLocaleString('en-US')}):\n${JSON.stringify(itemizedQuoteLines(r, rk, rc, currency))}`;
 }
 
 /**

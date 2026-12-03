@@ -10,8 +10,12 @@ import { companyCall } from './company';
 
 const FILE = 'dorothy_write.php';
 
-export type WriteOp = 'set_shipment_status' | 'add_memo' | 'record_payment' | 'set_voyage_dates' | 'create_quote';
-export const WRITE_OPS: WriteOp[] = ['set_shipment_status', 'add_memo', 'record_payment', 'set_voyage_dates', 'create_quote'];
+export type WriteOp = 'set_shipment_status' | 'add_memo' | 'record_payment' | 'set_voyage_dates' | 'create_quote' | 'convert_quote_to_receipt' | 'create_receipt';
+export const WRITE_OPS: WriteOp[] = ['set_shipment_status', 'add_memo', 'record_payment', 'set_voyage_dates', 'create_quote', 'convert_quote_to_receipt', 'create_receipt'];
+/** 돈이 걸린 변경: 카드에서 금액·통화를 크게 보여 주고 한 번 더 묻는다(입금 기록, 영수증 = 미수금). */
+export const MONEY_OPS: ReadonlySet<string> = new Set(['record_payment', 'create_receipt', 'convert_quote_to_receipt']);
+/** 적용하면 견적서·영수증 문서가 생기는 변경(적용 카드에 문서번호·합계·[사이트에서 보기] 등). */
+export const DOC_OPS: ReadonlySet<string> = new Set(['create_quote', 'create_receipt', 'convert_quote_to_receipt']);
 
 /** 서버 ops 의 statuses(바꿀 수 있는 화물 상태)와 notify_statuses(고객 알림이 갈 수 있는 상태). */
 export const SHIPMENT_STATUSES = ['입고', '출항', '입항', '통관', '환적입고', '환적출항', '환적입항', '하역', '배송준비중', '배송중', '배송완료'] as const;
@@ -23,6 +27,8 @@ export const OP_LABEL: Record<WriteOp, string> = {
   record_payment: '입금 기록',
   set_voyage_dates: '항차 날짜 변경',
   create_quote: '견적서 초안 만들기',
+  convert_quote_to_receipt: '견적서 → 영수증 전환',
+  create_receipt: '영수증 만들기',
 };
 
 type Obj = Record<string, unknown>;
@@ -121,6 +127,37 @@ export function paymentOf(op: string, args: Obj, preview: Pick<WritePreview, 'af
   return { amount, currency, account };
 }
 
+/**
+ * 돈이 걸린 변경의 두 번째 확인(카드에 크게 보일 금액·통화와 물을 말). 돈 변경이 아니면 null.
+ * 입금 기록 = 받은 돈, 영수증(새로 만들기·전환) = 청구 합계(입금확인 전까지 미수금).
+ */
+export function moneyConfirmOf(
+  op: string,
+  args: Obj,
+  preview: Pick<WritePreview, 'after' | 'details'>,
+): { amount: string; currency: string; sub: string; question: string; yes: string } | null {
+  if (!MONEY_OPS.has(op)) return null;
+  const pay = paymentOf(op, args, preview);
+  if (pay) {
+    const cur = pay.currency === 'KRW' ? '원화(₩)' : pay.currency === 'PHP' ? '페소(₱)' : pay.currency;
+    return { ...pay, sub: `${cur} 입금${pay.account ? ` · 받은 계좌 ${pay.account}` : ''}`, question: paymentConfirmLine(pay.amount, pay.currency), yes: '네, 기록할게요' };
+  }
+  const a = obj(preview.after);
+  const doc = obj(op === 'convert_quote_to_receipt' ? a.receipt : a.document);
+  const d = obj(preview.details);
+  const currency = s(doc.currency || d.currency || args.currency).toUpperCase();
+  const amount = s(d.total ?? doc.total_amount);
+  const shownAmt = moneyText(amount, currency) || `${amount} ${currency}`.trim();
+  const convert = op === 'convert_quote_to_receipt';
+  return {
+    amount,
+    currency,
+    sub: `영수증 합계 · 입금확인 전까지 미수금(받을 돈)으로 잡혀요`,
+    question: `${shownAmt} 영수증을 ${convert ? '전환해 만들까요' : '만들까요'}? 만들면 바로 미수금으로 잡혀요.`,
+    yes: convert ? '네, 전환할게요' : '네, 만들게요',
+  };
+}
+
 const VOYAGE_FIELDS: [string, string][] = [
   ['stockin_close_date', '입고마감'],
   ['work_date', '작업일'],
@@ -203,9 +240,149 @@ export function changeLines(op: string, before: unknown, after: unknown, details
       lines.push(`합계 ${moneyText(total, cur)}${vat} · 새 견적서 ${s(doc.doc_no) || ''}`.trim());
       return lines;
     }
+    case 'create_receipt':
+    case 'convert_quote_to_receipt': {
+      const conv = op === 'convert_quote_to_receipt';
+      const doc = obj(conv ? a.receipt : a.document);
+      const cur = s(doc.currency);
+      const items = Array.isArray(a.items) ? (a.items as unknown[]).map(obj) : [];
+      const head = conv ? [`견적서 ${s(obj(d.quote).doc_no || obj(a.quote).doc_no)} → 새 영수증 (견적서는 그대로 남음)`] : [];
+      const lines = items.slice(0, 10).map((it) => `${s(it.desc)} × ${s(it.qty) || '1'} @ ${moneyText(it.unit_price, cur)} = ${moneyText(it.amount, cur)}`);
+      if (items.length > 10) lines.push(`… 그 밖에 ${items.length - 10}줄`);
+      const total = d.total ?? doc.total_amount;
+      const vat = Number(doc.vat_inclusive) ? ` (부가세 ${s(doc.vat_rate_pct)}% 포함)` : '';
+      lines.push(`합계 ${moneyText(total, cur)}${vat} · 새 영수증 ${s(doc.doc_no) || ''}`.trim());
+      return [...head, ...lines];
+    }
     default:
       return flatDiff(b, a);
   }
+}
+
+/* ───────────── 적용된 견적서·영수증(문서번호·합계·사이트 주소·고객에게 보낼 글) ───────────── */
+
+export type AppliedDoc = { documentId: number; docNo: string; docType: 'quote' | 'receipt'; adminViewPath: string; total: string; currency: string };
+
+/** 적용 결과에서 만들어진 문서. 견적서·영수증을 만드는 변경이 아니거나 번호가 없으면 null. */
+export function appliedDocOf(op: string, r: Pick<WriteApplied, 'after' | 'result'>): AppliedDoc | null {
+  if (!DOC_OPS.has(op)) return null;
+  const res = obj(r.result);
+  const id = Number(res.document_id);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const a = obj(r.after);
+  const doc = obj(op === 'convert_quote_to_receipt' ? a.receipt : a.document);
+  const docType = s(res.doc_type || doc.doc_type) === 'receipt' || op !== 'create_quote' ? 'receipt' : 'quote';
+  return {
+    documentId: id,
+    docNo: s(res.doc_no || doc.doc_no),
+    docType,
+    adminViewPath: s(res.admin_view_path) || `receipts/custom_view.php?id=${id}`,
+    total: s(doc.total_amount),
+    currency: s(doc.currency).toUpperCase(),
+  };
+}
+
+/**
+ * 회사 사이트(관리자) 화면 주소: 저장된 회사 연결 주소(…/backend/api/dorothy_report.php)에서 사이트 뿌리를 찾아
+ * admin_view_path(receipts/custom_view.php?id=N)를 붙인다. http(s)가 아니거나 경로가 이상하면 null(열지 않음).
+ */
+export function adminViewUrl(companyUrl: string, adminPath: string): string | null {
+  const path = s(adminPath).trim().replace(/^\/+/, '');
+  if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path) || path.includes('..') || path.startsWith('/')) return null;
+  let u: URL;
+  try {
+    u = new URL(s(companyUrl).trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  const at = u.pathname.indexOf('/backend/');
+  const base = at >= 0 ? u.pathname.slice(0, at) : u.pathname.replace(/\/[^/]*$/, '');
+  return `${u.origin}${base.replace(/\/+$/, '')}/${path}`;
+}
+
+/** GET ?action=doc 의 document 를 앱에서 쓰기 좋게. 모양이 아니면 null. */
+export type DocView = {
+  id: number;
+  docType: 'quote' | 'receipt';
+  docNo: string;
+  customerName: string;
+  customerNameEn: string;
+  currency: string;
+  vatInclusive: boolean;
+  vatRatePct: number | null;
+  subtotal: number;
+  total: number;
+  note: string;
+  createdAt: string;
+  items: { desc: string; qty: number; unitPrice: number; amount: number }[];
+};
+export function parseDoc(v: unknown): DocView | null {
+  const r = obj(v);
+  const d = obj(r.document ?? r);
+  const id = Number(d.id);
+  if (!Number.isInteger(id) || id <= 0 || !s(d.doc_no)) return null;
+  const cust = obj(d.customer);
+  const items = (Array.isArray(d.items) ? (d.items as unknown[]) : []).filter(isObj).map((it) => ({
+    desc: s(it.desc),
+    qty: Number(it.qty) || 0,
+    unitPrice: Number(it.unit_price) || 0,
+    amount: Number(it.amount) || 0,
+  }));
+  return {
+    id,
+    docType: s(d.doc_type) === 'receipt' ? 'receipt' : 'quote',
+    docNo: s(d.doc_no),
+    customerName: s(cust.name),
+    customerNameEn: s(cust.name_en),
+    currency: s(d.currency).toUpperCase(),
+    vatInclusive: d.vat_inclusive === true || Number(d.vat_inclusive) === 1,
+    vatRatePct: d.vat_rate_pct == null ? null : Number(d.vat_rate_pct),
+    subtotal: Number(d.subtotal) || 0,
+    total: Number(d.total_amount) || 0,
+    note: s(d.note),
+    createdAt: s(d.created_at),
+    items,
+  };
+}
+
+/** 문서를 이미지로 그릴 글(표). 금액은 그 문서 통화 하나로만. */
+export function docMarkdown(d: DocView): string {
+  const m = (n: number) => moneyText(n, d.currency);
+  const title = d.docType === 'quote' ? '견적서 QUOTATION' : '영수증 RECEIPT';
+  const cust = [d.customerName, d.customerNameEn].filter(Boolean).join(' / ');
+  const qty = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+  const vat = d.vatInclusive && d.vatRatePct ? d.total - d.subtotal : 0;
+  return [
+    `**${title}**`,
+    `No. ${d.docNo}${d.createdAt ? ` · ${d.createdAt.slice(0, 10)}` : ''}`,
+    cust ? `To: ${cust}` : '',
+    '',
+    '| 품목 Description | 수량 Qty | 단가 Unit | 금액 Amount |',
+    '|---|---:|---:|---:|',
+    ...d.items.map((it) => `| ${it.desc.replace(/\|/g, '/')} | ${qty(it.qty)} | ${m(it.unitPrice)} | ${m(it.amount)} |`),
+    '',
+    ...(vat ? [`소계 Subtotal: ${m(d.subtotal)}`, `부가세 VAT ${d.vatRatePct}%: ${m(Math.round(vat * 100) / 100)}`] : []),
+    `**합계 Total: ${m(d.total)}**`,
+    d.note ? `비고 Note: ${d.note}` : '',
+    '',
+    'KF LOGISTICS',
+  ]
+    .filter((x, i, arr) => x !== '' || (i > 0 && arr[i - 1] !== ''))
+    .join('\n');
+}
+
+/** [고객에게 보낼 글] 초안: 짧은 한국어 + 영어. 문서번호·합계만(내부 메모·다른 통화 없음). 보내기는 확인 카드에서 사장님이. */
+export function customerDocMessage(d: { docType: 'quote' | 'receipt'; docNo: string; total: unknown; currency: string; customerName?: string }): string {
+  const amt = moneyText(d.total, d.currency) || `${s(d.total)} ${d.currency}`.trim();
+  const name = s(d.customerName).trim();
+  const ko = d.docType === 'quote'
+    ? `${name ? `${name}님, ` : ''}안녕하세요. KF LOGISTICS입니다.\n요청하신 견적서(${d.docNo}) 보내 드립니다. 합계 ${amt}입니다.\n확인 부탁드립니다. 감사합니다.`
+    : `${name ? `${name}님, ` : ''}안녕하세요. KF LOGISTICS입니다.\n영수증(${d.docNo}) 보내 드립니다. 청구 금액은 ${amt}입니다.\n입금 후 알려 주시면 확인하겠습니다. 감사합니다.`;
+  const en = d.docType === 'quote'
+    ? `Hello, this is KF LOGISTICS. Please find our quotation ${d.docNo}. Total: ${amt}. Thank you.`
+    : `Hello, this is KF LOGISTICS. Please find receipt ${d.docNo}. Amount due: ${amt}. Please let us know once paid. Thank you.`;
+  return `${ko}\n\n${en}`;
 }
 
 /** 고객 알림 경고인가('고객에게 알림이 갑니다 …' / '고객에게 알림이 갈 수 있어요 …'). */
@@ -286,6 +463,8 @@ export function previewErrorForModel(res: WriteFail): string {
   if (res.error === 'amount_exceeds_outstanding') extra.push(`미수 합계 ${moneyText(res.outstanding_total, res.currency)}보다 ${moneyText(res.excess, res.currency)} 많아요. 선수금·남는 돈은 관리자 화면에서만 됩니다.`);
   if (res.error === 'currency_mismatch') extra.push('고른 화물 중 다른 통화로 청구된 것이 있어요. ₱와 ₩는 바꾸거나 합치지 않습니다.');
   if (res.error === 'account_invalid') extra.push('계좌가 맞지 않아요(통화가 다르거나 쓰지 않는 계좌). company_accounts로 다시 확인하고 사장님께 어느 계좌인지 물어보세요.');
+  if (res.error === 'already_converted') extra.push(`이 견적서는 이미 영수증으로 전환됐어요${res.receipt_id ? `(영수증 id ${s(res.receipt_id)})` : ''}. 새로 만들지 말고 company_document로 그 영수증을 보여 주세요.`);
+  if (res.error === 'not_a_quote') extra.push('견적서가 아니라 이미 영수증이에요. 전환할 필요가 없어요.');
   if (res.error === 'not_found') extra.push('대상을 찾지 못했어요. 번호를 짐작하지 말고 조회 도구로 다시 찾으세요.');
   if (res.error === 'bad_request' && res.field) extra.push(`잘못된 칸: ${s(res.field)}${Array.isArray(res.allowed) ? ` (가능: ${(res.allowed as unknown[]).join(', ')})` : ''}`);
   return `미리보기 실패 — 아무것도 바뀌지 않았고 확인 카드도 띄우지 않았어요.\n${writeErrorText(res, 'preview')}${extra.length ? `\n${extra.join('\n')}` : ''}`;

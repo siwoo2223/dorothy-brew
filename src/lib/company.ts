@@ -20,6 +20,11 @@ export function setCompanyConfig(url: string, secret: string) {
   token = (secret || '').trim();
 }
 
+/** 저장된 회사 연결 주소(…/backend/api/dorothy_report.php). 관리자 화면 주소를 만들 때 쓴다(토큰은 주지 않음). */
+export function companyEndpointUrl(): string {
+  return endpointUrl;
+}
+
 export function companyConfigured(): boolean {
   return !!endpointUrl && !!token;
 }

@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { markExternalLaunch } from '../lib/appReturn';
+import { companyEndpointUrl } from '../lib/company';
 import * as cw from '../lib/companyWrite';
 import { useTheme } from '../lib/theme';
 
@@ -8,7 +10,9 @@ type Phase = 'ready' | 'confirmMoney' | 'working' | 'applied' | 'undone' | 'canc
 
 /**
  * 회사 자료 바꾸기 확인 카드(대화 안). 도로시가 미리보기만 해 둔 변경을 보여 주고, 사장님이 [적용]을 눌러야만 바뀐다.
- * - 입금 기록은 금액·통화를 크게 보여 주고 한 번 더 묻는다('₱… 입금으로 기록할까요?').
+ * - 돈이 걸린 변경(입금 기록, 영수증 만들기·전환 = 미수금)은 금액·통화를 크게 보여 주고 한 번 더 묻는다.
+ * - 견적서·영수증을 만들었으면 문서번호·합계와 [사이트에서 보기]·[이미지로 저장]·[고객에게 보낼 글].
+ *   보낼 글은 대화의 보내기 확인 카드로만 넘긴다(보내기는 그 카드에서 사장님이).
  * - 적용하려는데 그 사이 바뀌었거나(409) 10분이 지났으면(410) 미리보기를 다시 받아 새 내용으로 다시 묻는다(자동 적용 없음).
  * - 적용 뒤에는 서버 요약과 [되돌리기] 칩(24시간, 서버 undo_until 까지).
  * - mode=undo 카드(도로시가 "방금 거 되돌려줘"로 띄움): [되돌리기]를 눌러야 되돌린다.
@@ -19,12 +23,18 @@ export function CompanyWriteCard({
   onCancel,
   onApplied,
   onUndone,
+  onSaveImage,
+  onDraftMessage,
 }: {
   action: cw.CompanyWriteAction;
   onCancel: (a: cw.CompanyWriteAction) => void;
   /** 적용됐을 때(대화에 한 줄 남기기·'도로시가 한 일' 기록용). */
   onApplied?: (a: cw.CompanyWriteAction, r: cw.WriteApplied) => void;
   onUndone?: (a: cw.CompanyWriteAction, r: cw.WriteUndone) => void;
+  /** 문서를 이미지로(대화의 '이미지로 저장'과 같은 캡처). text = 그릴 글(표). */
+  onSaveImage?: (text: string) => void;
+  /** 고객에게 보낼 글 초안 → 대화의 보내기 확인 카드(보내지 않음). */
+  onDraftMessage?: (text: string, customerName: string) => void;
 }) {
   const t = useTheme();
   const [preview, setPreview] = useState<cw.WritePreview | null>(action.mode === 'apply' ? action.preview : null);
@@ -38,7 +48,10 @@ export function CompanyWriteCard({
   const isUndoCard = action.mode === 'undo';
   const op = action.op;
   const args = action.mode === 'apply' ? action.args : {};
-  const pay = preview ? cw.paymentOf(op, args, preview) : null;
+  const pay = preview ? cw.moneyConfirmOf(op, args, preview) : null;
+  const [doc, setDoc] = useState<cw.DocView | null>(null);
+  const [docBusy, setDocBusy] = useState(false);
+  const [docError, setDocError] = useState('');
   const lines = preview ? cw.changeLines(op, preview.before, preview.after, preview.details) : [];
   const warns = preview ? cw.warningRows(preview.warnings, preview.customer_notify) : [];
   const busy = phase === 'working';
@@ -168,10 +181,80 @@ export function CompanyWriteCard({
 
   if (phase === 'applied' && applied) {
     const left = cw.undoLeft(applied.undo_until);
+    const made = cw.appliedDocOf(op, applied);
+    const viewUrl = made ? cw.adminViewUrl(companyEndpointUrl(), made.adminViewPath) : null;
+    /** 문서 한 건(품목 포함)을 서버에서 한 번만 읽어 둔다. */
+    const loadDoc = async (): Promise<cw.DocView | null> => {
+      if (doc) return doc;
+      if (!made) return null;
+      setDocBusy(true);
+      setDocError('');
+      try {
+        const r = await cw.writeDoc(made.documentId);
+        const d = r.ok === true ? cw.parseDoc(r) : null;
+        if (!d) {
+          setDocError(r.ok === true ? '문서를 읽지 못했어요.' : cw.writeErrorText(r, 'preview'));
+          return null;
+        }
+        setDoc(d);
+        return d;
+      } catch (e) {
+        setDocError(fail(e));
+        return null;
+      } finally {
+        setDocBusy(false);
+      }
+    };
+    const openSite = () => {
+      if (!viewUrl) return;
+      markExternalLaunch();
+      Linking.openURL(viewUrl).catch(() => setDocError('브라우저를 열지 못했어요.'));
+    };
+    const saveImage = async () => {
+      const d = await loadDoc();
+      if (d) onSaveImage?.(cw.docMarkdown(d));
+    };
+    const draftMessage = async () => {
+      const d = await loadDoc();
+      const name = d?.customerName || '';
+      const text = cw.customerDocMessage(
+        d ? { docType: d.docType, docNo: d.docNo, total: d.total, currency: d.currency, customerName: name }
+          : { docType: made!.docType, docNo: made!.docNo, total: made!.total, currency: made!.currency },
+      );
+      onDraftMessage?.(text, name);
+    };
     return (
       <View style={[styles.card, { backgroundColor: t.card, borderColor: t.border }]}>
         <Text style={[styles.title, { color: t.text }]}>✅ 회사 자료에 적용했어요</Text>
         <Text selectable style={[styles.value, { color: t.text }]}>{applied.summary_ko}</Text>
+        {made && (
+          <View style={[styles.moneyBox, { borderColor: t.border, backgroundColor: t.bg }]}>
+            <Text selectable style={{ color: t.subtext, fontSize: 13 }}>{made.docType === 'quote' ? '견적서' : '영수증'} {made.docNo}</Text>
+            <Text selectable style={{ color: t.text, fontSize: 24, fontWeight: '800' }}>{cw.moneyText(made.total, made.currency) || `${made.total} ${made.currency}`}</Text>
+            {made.docType === 'receipt' && <Text style={{ color: t.subtext, fontSize: 12 }}>입금확인 전까지 미수금으로 잡혀요</Text>}
+          </View>
+        )}
+        {made && (
+          <View style={styles.wrapRow}>
+            {viewUrl ? (
+              <Pressable onPress={openSite} hitSlop={6} accessibilityRole="link" style={[styles.chip, { borderColor: t.border, backgroundColor: t.bg }]}>
+                <Text style={{ color: t.text, fontSize: 13 }}>📄 사이트에서 보기</Text>
+              </Pressable>
+            ) : null}
+            {onSaveImage ? (
+              <Pressable onPress={saveImage} disabled={docBusy} hitSlop={6} accessibilityRole="button" style={[styles.chip, { borderColor: t.border, backgroundColor: t.bg }]}>
+                <Text style={{ color: t.text, fontSize: 13 }}>🖼 이미지로 저장</Text>
+              </Pressable>
+            ) : null}
+            {onDraftMessage ? (
+              <Pressable onPress={draftMessage} disabled={docBusy} hitSlop={6} accessibilityRole="button" style={[styles.chip, { borderColor: t.border, backgroundColor: t.bg }]}>
+                <Text style={{ color: t.text, fontSize: 13 }}>💬 고객에게 보낼 글</Text>
+              </Pressable>
+            ) : null}
+            {docBusy ? <ActivityIndicator size="small" color={t.accent} /> : null}
+          </View>
+        )}
+        {!!docError && <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{docError}</Text>}
         {!!undoError && <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{undoError}</Text>}
         {left ? (
           <Pressable onPress={undo} disabled={busy} hitSlop={6} accessibilityRole="button" style={[styles.chip, { borderColor: t.border, backgroundColor: t.bg }]}>
@@ -194,9 +277,7 @@ export function CompanyWriteCard({
           {pay && (
             <View style={[styles.moneyBox, { borderColor: t.accent, backgroundColor: t.accentSoft }]}>
               <Text selectable style={{ color: t.text, fontSize: 28, fontWeight: '800' }}>{cw.moneyText(pay.amount, pay.currency) || `${pay.amount} ${pay.currency}`}</Text>
-              <Text style={{ color: t.subtext, fontSize: 13 }}>
-                {pay.currency === 'KRW' ? '원화(₩)' : pay.currency === 'PHP' ? '페소(₱)' : pay.currency} 입금{pay.account ? ` · 받은 계좌 ${pay.account}` : ''}
-              </Text>
+              <Text style={{ color: t.subtext, fontSize: 13, textAlign: 'center' }}>{pay.sub}</Text>
             </View>
           )}
           {lines.length > 0 && (
@@ -223,9 +304,9 @@ export function CompanyWriteCard({
       {!!error && <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>}
       {phase === 'confirmMoney' && pay ? (
         <>
-          <Text style={{ color: t.text, fontSize: 16, fontWeight: '800', marginTop: 8 }}>{cw.paymentConfirmLine(pay.amount, pay.currency)}</Text>
+          <Text style={{ color: t.text, fontSize: 16, fontWeight: '800', marginTop: 8 }}>{pay.question}</Text>
           <View style={styles.row}>
-            {btn('네, 기록할게요', apply, 'danger', 1.3)}
+            {btn(pay.yes, apply, 'danger', 1.3)}
             {btn('아니요', () => setPhase('ready'), 'ghost')}
           </View>
         </>
@@ -253,5 +334,6 @@ const styles = StyleSheet.create({
   btnText: { fontSize: 14, fontWeight: '700' },
   warn: { borderWidth: 1, borderRadius: 10, padding: 8, marginTop: 6 },
   moneyBox: { borderWidth: 1.5, borderRadius: 12, padding: 12, marginTop: 6, alignItems: 'center', gap: 2 },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   chip: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, marginTop: 6 },
 });
