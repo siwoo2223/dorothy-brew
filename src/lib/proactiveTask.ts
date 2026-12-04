@@ -95,6 +95,7 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('update', backgroundUpdateCheck);
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
+    await step('bookingRelay', backgroundBookingRelay);
     // 회사 서버 예약·감시 소식(wave4 PB): 바뀐 것만 대화 글 + 알림(밤에는 알림 없이 대화에만).
     await step('watchEvents', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -182,6 +183,26 @@ async function backgroundRecordings(): Promise<void> {
  * 사장님 자동 파악, 말투 학습, 작년 오늘, 저녁 '놓친 것' 정리도 한다. 각각 자기 스위치로만 켜고 끈다:
  * 챙김·회사·작년 오늘·저녁 정리 = '먼저 알려주기', 할 일 감지 = 감지할 방 목록, 자동 파악·말투 = 각자 스위치.
  */
+/** 고객 예약 요청 → 팀방 자동 전달(하루 2번, bookingRelay.ts). Claude 키가 있어야 고를 수 있다. */
+async function backgroundBookingRelay(): Promise<void> {
+  const apiKey = (await SecureStore.getItemAsync(API_KEY).catch(() => null)) ?? '';
+  const [model, workspaceId] = await Promise.all([readJson<string>('dorothy.model', 'haiku'), readJson<string>('dorothy.workspaceId', '')]);
+  const state = { apiKey, workspaceId, model } as AppState;
+  if (!apiKey) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const assistant: typeof import('./assistant') = require('./assistant');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const relay: typeof import('./bookingRelay') = require('./bookingRelay');
+  await relay.bookingRelayIfDue(
+    relay.defaultRelayDeps(
+      (system, user, max) => assistant.quickHaiku({ ...state, model: 'haiku' } as AppState, system, user, max),
+      async (text) => {
+        await pushIncomingChat({ id: `br-${Date.now().toString(36)}`, role: 'assistant', text, createdAt: new Date().toISOString() });
+      },
+    ),
+  );
+}
+
 async function runProactiveCheck(): Promise<void> {
   const proactiveOn = await readJson<boolean>(ENABLED_KEY, false);
   const apiKey = (await SecureStore.getItemAsync(API_KEY).catch(() => null)) ?? '';

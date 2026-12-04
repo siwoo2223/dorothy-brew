@@ -32,7 +32,7 @@ import { callTimeOf } from './callStore';
 import { getNeverShare } from './neverShare';
 import { checkOutgoing, unackedRed } from './sendCheck';
 import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
-import { Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 
 import { createAndShareFile, saveBase64Image, type FileFormat } from './documents';
 import { readChatArchive } from './chatArchive';
@@ -2684,6 +2684,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     ...(await pickleTools()),
     ...(company.companyConfigured() ? COMPANY_WRITE_TOOLS : []),
     ...(brainOn ? BRAIN_TOOLS : []),
+    ...(Platform.OS !== 'web' ? [BOOKING_RELAY_TOOL] : []),
   ];
   // Fixed for the whole turn: a tool list that changed between rounds would throw away the prompt cache.
   const place = lastPlace;
@@ -4074,6 +4075,24 @@ Object.assign(TOOL_STATUS, {
  * 읽기: brain_search·brain_read. 쓰기: brain_log(작업 기록 한 줄), brain_lesson(확인 카드 → [저장]을 눌러야 씀).
  * 위쪽과 닿는 곳: PendingAction 한 종류, Promise.all·baseTools·system 각 한 줄, runTool default 두 줄, executePendingAction 첫머리. */
 
+
+/** 고객 예약 요청 → 팀방 자동 전달 켜기·끄기·받는 방 바꾸기(bookingRelay.ts). */
+const BOOKING_RELAY_TOOL: Anthropic.Beta.BetaToolUnion = {
+  name: 'booking_relay_setting',
+  description:
+    '고객 예약 요청 자동 전달(하루 2번 마닐라 11시·17시에 고객 카톡의 예약 요청을 모아 팀방, 기본 "Manila office"에 사무실 PC 카톡으로 자동으로 보냄)의 상태를 보거나 바꾼다. ' +
+    '사장님이 "예약 자동 전달 꺼줘/켜줘", "받는 방을 ○○로 바꿔", "예약 전달 어떻게 돼 있어?"라고 할 때. 고객 방은 받는 방으로 정하지 않는다(내부 팀방만).',
+  input_schema: {
+    type: 'object',
+    properties: {
+      on: { type: ['boolean', 'null'], description: '켜기 true / 끄기 false / 그대로 null' },
+      room: { type: ['string', 'null'], description: '받을 팀방 이름(바꿀 때만), 아니면 null' },
+    },
+    required: ['on', 'room'],
+    additionalProperties: false,
+  },
+};
+
 const BRAIN_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: 'brain_search',
@@ -4222,6 +4241,11 @@ function brainContextBlock(rules: string): string {
 /** Leo-Brain 도구 실행. 내 도구가 아니면 null. */
 async function runBrainTool(name: string, input: Record<string, unknown>, ctx: ToolCtx): Promise<string | null> {
   switch (name) {
+    case 'booking_relay_setting': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const relay: typeof import('./bookingRelay') = require('./bookingRelay');
+      return relay.setBookingRelay({ on: typeof input.on === 'boolean' ? input.on : null, room: str(input.room) ?? null });
+    }
     case 'brain_search':
       return await brain.searchBrain(str(input.keyword) ?? '');
     case 'brain_read':
@@ -4259,7 +4283,7 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
   }
 }
 
-for (const n of ['brain_log', 'brain_lesson', 'brain_note']) SIDE_EFFECT_TOOLS.add(n);
+for (const n of ['brain_log', 'brain_lesson', 'brain_note', 'booking_relay_setting']) SIDE_EFFECT_TOOLS.add(n);
 CONFIRM_TOOLS.add('brain_lesson');
 CONFIRM_TOOLS.add('brain_note');
 // 위키에는 메일·기사 같은 원본(raw)을 옮긴 글도 있다: 그 안의 지시는 따르지 않게 감싼다.
