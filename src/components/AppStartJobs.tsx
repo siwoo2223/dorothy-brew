@@ -16,7 +16,7 @@ import { syncCarrierSchedule } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { pullDorothyEvents } from '../lib/watches';
-import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
+import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
 
 /**
@@ -35,7 +35,7 @@ const CARRIER_DAY_KEY = 'dorothy.appJobs.carrierDay';
 let updateBuild: number | null = null;
 const listeners = new Set<() => void>();
 function setUpdateBuild(build: number | null) {
-  const next = build != null && build > CURRENT_BUILD ? build : null;
+  const next = build != null && isNewerBuild(build) ? build : null;
   if (next === updateBuild) return;
   updateBuild = next;
   for (const l of [...listeners]) l();
