@@ -12,7 +12,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as google from './google';
 import {
   appendLine,
+  appendUnder,
+  checkItems,
   insertUnderHeading,
+  newPageMarkdown,
+  type NoteSave,
+  plainWiki,
+  PROFILE_QUESTIONS,
+  removeCheckItem,
+  replaceOnce,
+  safeNoteName,
+  touchUpdated,
   lessonFileName,
   lessonMarkdown,
   matchingLines,
@@ -267,6 +277,113 @@ export async function saveLesson(l: LessonSave): Promise<string> {
   rulesMem = null;
   indexMem = null;
   return done.join(' · ');
+}
+
+/**
+ * 위키 페이지 쓰기(카드에서 [저장]을 누른 뒤에만 부른다). text = 카드에서 보고 고친 글(새 페이지 본문 / 덧붙일 줄 / 바꿀 글).
+ * 새 페이지는 wiki 아래 이미 있는 폴더에만 만든다(폴더를 새로 만들지 않는다). 지우기는 없다 — 확인 필요 목록의 한 줄만 예외.
+ */
+export async function saveNote(n: NoteSave, text: string): Promise<string> {
+  const index = await loadIndex(true);
+  const date = manilaDate();
+  const done: string[] = [];
+  let page = '';
+  if (n.op === 'create') {
+    const folderPath = `wiki/${normalizeBrainPath(n.folder).replace(/\.md$/, '').replace(/^wiki\//, '')}`;
+    const folderId = index.folders.get(folderPath);
+    if (!folderId) {
+      const have = [...index.folders.keys()].filter((p) => /^wiki\/[^/]+$/.test(p)).map((p) => p.slice(5));
+      throw new Error(`위키에 '${folderPath}' 폴더가 없어요(있는 폴더: ${have.join(', ')}). 저장하지 않았어요.`);
+    }
+    const name = `${safeNoteName(n.title)}.md`;
+    page = `${folderPath}/${name}`;
+    if (index.files.has(page)) throw new Error(`${page} 페이지가 이미 있어요. 새로 만들지 않고 그 페이지에 덧붙이도록 다시 말씀해 주세요. 저장하지 않았어요.`);
+    await google.driveCreateText(index.root.email, folderId, name, newPageMarkdown(n.title, text, date));
+    done.push(`${page} 만듦`);
+    if (n.indexSection) {
+      const sec = n.indexSection.replace(/^#+\s*/, '').trim();
+      try {
+        await writeByPath(index, INDEX_PATH, (old) => insertUnderHeading(old, sec, `- [[${name.replace(/\.md$/, '')}]]`));
+        done.push(`목차 '${sec}'에 링크`);
+      } catch (e) {
+        done.push(`목차 링크 실패(${e instanceof Error ? e.message : String(e)})`);
+      }
+    }
+  } else {
+    const f = resolve(index, n.path);
+    if (!f) throw new Error(`"${n.path}" 페이지가 위키에 없어요. 저장하지 않았어요.`);
+    if ('ambiguous' in f) throw new Error(`"${n.path}"에 맞는 페이지가 여러 개예요(${f.ambiguous.join(', ')}). 저장하지 않았어요.`);
+    page = f.path;
+    const old = await google.driveReadText(index.root.email, f.id);
+    const next = n.op === 'append' ? appendUnder(old, n.heading, text) : replaceOnce(old, n.find, text);
+    if (next === old) return '바뀐 것이 없어 저장하지 않았어요.';
+    await google.driveWriteText(index.root.email, f.id, touchUpdated(next, date));
+    done.push(n.op === 'append' ? `${page}에 덧붙임` : `${page} 고침`);
+  }
+  if (n.resolves) {
+    try {
+      let removed = false;
+      await writeByPath(index, INDEX_PATH, (old) => {
+        const next = removeCheckItem(old, n.resolves ?? '');
+        removed = next !== old;
+        return next;
+      });
+      if (removed) done.push('목차 확인 필요에서 1줄 지움');
+    } catch {
+      // 확인 필요 정리는 덤 — 본 저장은 이미 됐다.
+    }
+  }
+  try {
+    await writeByPath(index, LOG_PATH, (old) => appendLine(old, `- ${date} | 위키 | 도로시 대화 → ${done.join(', ')}`));
+  } catch {
+    // 기록 실패는 무시
+  }
+  indexMem = null;
+  return done.join(' · ');
+}
+
+// ── 하루 한 질문 ──
+const QUESTION_DAY_KEY = 'dorothy.brainQuestion.day';
+const QUESTION_ASKED_KEY = 'dorothy.brainQuestion.asked';
+
+/**
+ * 하루에 한 번(마닐라 아침 7시 이후 첫 확인) 사장님께 드릴 질문 한 개. 위키 목차의 '확인 필요' 항목을 먼저,
+ * 다 정리되면 사장님 알아가기 질문을 차례로. 오늘 이미 물었거나 위키가 꺼져 있으면 null.
+ */
+export async function dailyQuestionOnce(now = new Date()): Promise<string | null> {
+  const hour = Number(now.toLocaleString('en-US', { timeZone: 'Asia/Manila', hour: 'numeric', hour12: false }));
+  if (hour < 7 || hour >= 22) return null;
+  const day = manilaDate(now);
+  if ((await AsyncStorage.getItem(QUESTION_DAY_KEY).catch(() => null)) === day) return null;
+  if (!(await brainAvailable())) return null;
+  let asked: string[] = [];
+  try {
+    asked = JSON.parse((await AsyncStorage.getItem(QUESTION_ASKED_KEY)) || '[]') as string[];
+  } catch {
+    asked = [];
+  }
+  const index = await loadIndex();
+  const f = index.files.get(INDEX_PATH);
+  const items = f ? checkItems(await google.driveReadText(index.root.email, f.id)) : [];
+  // 확인 필요: 아직 안 물은 것 먼저, 다 물었으면 남은 것 중 가장 오래전에 물은 것.
+  const fresh = items.filter((i) => !asked.includes(`c:${i}`));
+  const check = fresh[0] ?? items.sort((a, b) => asked.indexOf(`c:${a}`) - asked.indexOf(`c:${b}`))[0];
+  let text: string;
+  let key: string;
+  if (check) {
+    key = `c:${check}`;
+    text =
+      `🧠 오늘의 한 질문 (위키 '확인 필요' ${items.length}개 중)\n${plainWiki(check)}\n\n` +
+      '어느 쪽이 맞는지 한마디만 해 주세요. 위키를 고치는 카드를 띄워 드릴게요(저장을 눌러야 바뀌어요). 모르면 "패스"라고 하셔도 돼요.';
+  } else {
+    const qi = PROFILE_QUESTIONS.findIndex((_, i) => !asked.includes(`p:${i}`));
+    if (qi < 0) return null;
+    key = `p:${qi}`;
+    text = `🧠 오늘의 한 질문 (사장님 알아가기 ${qi + 1}/${PROFILE_QUESTIONS.length})\n${PROFILE_QUESTIONS[qi]}\n\n편하게 한두 마디로 답해 주세요. 위키 'Leo-프로필'에 남기는 카드를 띄워 드릴게요. 넘기려면 "패스".`;
+  }
+  await AsyncStorage.setItem(QUESTION_DAY_KEY, day).catch(() => {});
+  await AsyncStorage.setItem(QUESTION_ASKED_KEY, JSON.stringify([...asked.filter((a) => a !== key), key].slice(-200))).catch(() => {});
+  return text;
 }
 
 /** 설정·진단용 한 줄 상태. */

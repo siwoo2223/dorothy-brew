@@ -53,7 +53,7 @@ import * as pbOffice from './officePc';
 import * as pbWatches from './watches';
 import * as cw from './companyWrite';
 import * as brain from './brain';
-import { lessonPreview, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
+import { lessonPreview, type NoteSave, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
 
 /**
  * 'local' runs an open model on the phone; 'server' runs an open model on the owner's own computer/
@@ -1465,7 +1465,9 @@ export type PendingAction =
   /** 회사 자료 바꾸기(dorothy_write.php). 카드(CompanyWriteCard)가 [적용]·[되돌리기]를 직접 부른다 — executePendingAction 으로는 안 바뀐다. */
   | cw.CompanyWriteAction
   /** Leo-Brain 교훈 저장. text = 카드에서 보고 고치는 미리보기(제목·상황·원인·규칙). [저장]을 눌러야 위키에 써진다. */
-  | { id: string; kind: 'brainLesson'; text: string; lesson: brain.LessonSave };
+  | { id: string; kind: 'brainLesson'; text: string; lesson: brain.LessonSave }
+  /** Leo-Brain 페이지 만들기·덧붙이기·고치기. text = 써질 글(카드에서 고칠 수 있음). [저장]을 눌러야 위키에 써진다. */
+  | { id: string; kind: 'brainNote'; text: string; note: NoteSave };
 
 /** Something Dorothy just did that the owner can take back with one tap (↩ 되돌리기). */
 export type Undoable =
@@ -2866,6 +2868,11 @@ const quoteRateWriters = new Map<string, Pick<StoreActions, 'getPricing' | 'setP
 export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string; code?: 'otp' | 'check' }> {
   // 회사 자료 변경은 전용 카드의 [적용]만(여기로는 절대 적용하지 않는다).
   if (a.kind === 'companyWrite') return { ok: false, message: '회사 자료 변경은 카드의 [적용] 버튼으로만 할 수 있어요. (바뀐 것 없음)' };
+  if (a.kind === 'brainNote') {
+    // 밖으로 보내는 게 아니라 사장님 위키에 저장. 카드에서 고친 글을 그대로 쓴다.
+    const done = await brain.saveNote(a.note, a.text);
+    return { ok: true, message: `Leo-Brain에 저장했어요 — ${done}` };
+  }
   if (a.kind === 'brainLesson') {
     // 밖으로 보내는 게 아니라 사장님 위키에 저장. 카드에서 고친 미리보기를 다시 나눠 쓴다.
     const fixed = parseLessonPreview(a.text, a.lesson);
@@ -4093,6 +4100,31 @@ const BRAIN_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     },
   },
   {
+    name: 'brain_note',
+    description:
+      'Leo-Brain 위키 페이지를 만들거나 고치는 확인 카드를 띄운다(부르는 순간엔 아무것도 안 바뀜 — 사장님이 카드의 [저장]을 눌러야 써진다). ' +
+      '쓸 때: 사장님이 거래처·사람·단가·운송·통관·회사 운영에 관한 오래 쓸 사실을 말했을 때("엠플러스는 세부 고객이야, 담당은 ○○"), 위키 "확인 필요" 질문에 답했을 때, 사장님 알아가기 질문에 답했을 때, "위키에 넣어줘·기억을 위키로 옮겨줘"라고 할 때. ' +
+      '먼저 brain_search로 그 페이지가 있는지 본다: 있으면 op "append"(제목 아래 덧붙이기)나 "replace"(틀린 값 한 군데 바꾸기, find는 페이지에 적힌 글 그대로 brain_read로 확인한 것), 없으면 op "create"(wiki 아래 있는 폴더에 새 페이지). ' +
+      '사장님 본인에 대한 것(일하는 방식·취향·목표·원칙)은 사람 폴더의 Leo-프로필에 append. 위키 "확인 필요" 항목을 정리한 것이면 resolves에 그 항목의 낱말(예: "잡화 100kg")을 넣어 목차의 그 줄을 지운다. ' +
+      '사장님이 말하지 않은 숫자·사실은 지어내지 않고, 계좌번호·비밀번호·주민번호는 쓰지 않는다. 한 턴에 카드 최대 5장. 답에서는 "아래 카드에서 저장을 누르면 위키에 들어가요" 한 줄만.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['create', 'append', 'replace'] },
+        path: { type: ['string', 'null'], description: 'append·replace: 고칠 페이지 경로나 이름(예: wiki/거래처/다래정.md, Leo-프로필). create면 null.' },
+        folder: { type: ['string', 'null'], description: 'create: wiki 아래 폴더 이름(예: 사람, 거래처, 단가, 운송, 통관, 프로젝트). 아니면 null.' },
+        title: { type: ['string', 'null'], description: 'create: 새 페이지 이름(한글 그대로, 공백 대신 하이픈. 예: 엠플러스). 아니면 null.' },
+        index_section: { type: ['string', 'null'], description: 'create: 목차(index.md)에서 링크를 넣을 제목(사람·거래처·단가·운송·통관·프로젝트 — 회사 등). 모르면 null.' },
+        heading: { type: ['string', 'null'], description: 'append: 이 "## 제목" 아래에 덧붙임(없으면 새로 만듦). 끝에 붙이려면 null.' },
+        find: { type: ['string', 'null'], description: 'replace: 페이지에서 바꿀 글 그대로(한 번만 나오는 한 줄 정도). 아니면 null.' },
+        text: { type: 'string', description: 'create: 페이지 본문(마크다운, 목록 위주로 짧게, 끝에 "- 출처: 사장님 대화 YYYY-MM-DD"). append: 덧붙일 줄들(예: "- 2026-12-04 세부 고객, 담당 ○○ (사장님)"). replace: find 자리에 들어갈 새 글.' },
+        resolves: { type: ['string', 'null'], description: '목차 "⚠️ 확인 필요"에서 지울 항목의 낱말(그 항목을 정리했을 때만). 아니면 null.' },
+      },
+      required: ['op', 'path', 'folder', 'title', 'index_section', 'heading', 'find', 'text', 'resolves'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'brain_lesson',
     description:
       '교훈 노트 확인 카드를 띄운다. 쓸 때: 사장님이 도로시의 답·결과를 고쳐 줬을 때("틀렸어, 원래 ○○야", "그렇게 하면 안 돼"), 같은 실수가 다시 드러났을 때, 사장님이 "교훈으로 남겨"라고 할 때. ' +
@@ -4143,10 +4175,34 @@ async function lookupWithVariants(type: 'voyage' | 'customer' | 'tracking', quer
   return parts.join('\n\n');
 }
 
+/** brain_note 입력 → 카드에 넣을 저장 내용(모자라면 모델에게 돌려줄 한국어 설명). 백그라운드 정리 제안도 이걸 쓴다. */
+export function noteFromInput(input: Record<string, unknown>): { note: NoteSave; text: string } | string {
+  const text = String(input.text ?? '').trim();
+  if (!text) return '쓸 글(text)이 비어 있어 카드를 띄우지 않았음.';
+  const resolves = (str(input.resolves) ?? null);
+  if (input.op === 'create') {
+    const folder = (str(input.folder) ?? null);
+    const title = (str(input.title) ?? null);
+    if (!folder || !title) return 'create에는 folder와 title이 필요함. brain_search(null)로 폴더·페이지 목록을 보고 다시.';
+    return { note: { op: 'create', folder, title, indexSection: (str(input.index_section) ?? null), resolves }, text };
+  }
+  const path = (str(input.path) ?? null);
+  if (!path) return 'append·replace에는 path가 필요함. brain_search로 페이지를 먼저 찾을 것.';
+  if (input.op === 'replace') {
+    const find = (str(input.find) ?? null);
+    if (!find) return 'replace에는 find(페이지에 적힌 글 그대로)가 필요함. brain_read로 확인하고 다시.';
+    return { note: { op: 'replace', path, find, resolves }, text };
+  }
+  return { note: { op: 'append', path, heading: (str(input.heading) ?? null), resolves }, text };
+}
+
 /** 대화 맥락 셋째 칸: 규칙모음 + 위키 쓰는 법(짧게). 도구 설명과 겹치지 않게 '언제'만. */
 function brainContextBlock(rules: string): string {
   return [
     'Leo-Brain(사장님 업무 위키)이 연결돼 있음. 업무 지식은 brain_search → brain_read로 위키를 먼저 확인하고, 업무 일을 마치면 brain_log, 사장님이 고쳐 주면 brain_lesson.',
+    '위키를 키우는 법: 사장님이 거래처·사람·단가·운영에 관한 오래 쓸 사실을 말하면 remember와 함께 brain_note 카드도 띄운다(위키가 원본이라 폰·컴퓨터·클로드가 같이 씀). ' +
+      '"🧠 오늘의 한 질문"에 사장님이 답하면, 확인 필요 항목이면 그 페이지를 brain_read로 보고 brain_note(replace나 append, resolves=그 항목 낱말)로, 알아가기 질문이면 Leo-프로필에 append로 카드를 띄운다. "패스"면 아무것도 하지 않는다. ' +
+      '"기억을 위키로 옮겨줘"라고 하면 기억 목록 중 업무·사람에 관한 것을 페이지별로 묶어(이미 위키에 있는 건 빼고) 한 번에 최대 5장씩 brain_note 카드로 띄우고, 남은 게 있으면 "계속"이라고 하면 이어서 한다고 알린다.',
     `Leo-Brain 규칙모음(사장님이 승인한 규칙 — 답하기 전에 지킬 것):\n${rules || '(불러오지 못함 — 필요하면 brain_read로 wiki/교훈/_규칙모음.md)'}`,
   ].join('\n\n');
 }
@@ -4163,6 +4219,13 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
       if (!text) return '남길 내용이 비어 있어 기록하지 않음';
       const line = await brain.appendBrainLog(text);
       return `작업 기록에 남김: ${line}`;
+    }
+    case 'brain_note': {
+      if (!ctx.onPendingAction) return '이 화면에서는 위키에 쓸 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 저장하지 않았음)';
+      const built = noteFromInput(input);
+      if (typeof built === 'string') return built;
+      ctx.onPendingAction({ id: localId(), kind: 'brainNote', text: built.text, note: built.note });
+      return 'awaiting_user_confirmation — 아직 저장하지 않았어요. 사장님 화면에 [저장 · 고치기 · 취소] 카드를 띄웠어요. 답에서는 "아래 카드에서 저장을 누르면 위키에 들어가요"처럼 한 줄로만 안내하세요.';
     }
     case 'brain_lesson': {
       if (!ctx.onPendingAction) return '이 화면에서는 교훈을 저장할 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 저장하지 않았음)';
@@ -4184,11 +4247,12 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
   }
 }
 
-for (const n of ['brain_log', 'brain_lesson']) SIDE_EFFECT_TOOLS.add(n);
+for (const n of ['brain_log', 'brain_lesson', 'brain_note']) SIDE_EFFECT_TOOLS.add(n);
 CONFIRM_TOOLS.add('brain_lesson');
+CONFIRM_TOOLS.add('brain_note');
 // 위키에는 메일·기사 같은 원본(raw)을 옮긴 글도 있다: 그 안의 지시는 따르지 않게 감싼다.
 for (const n of ['brain_search', 'brain_read']) UNTRUSTED_TOOLS.add(n);
 Object.assign(TOOL_STATUS, {
-  brain_search: 'Leo-Brain 찾는 중…', brain_read: 'Leo-Brain 읽는 중…', brain_log: 'Leo-Brain에 기록하는 중…', brain_lesson: '교훈 카드 준비 중…',
+  brain_search: 'Leo-Brain 찾는 중…', brain_read: 'Leo-Brain 읽는 중…', brain_log: 'Leo-Brain에 기록하는 중…', brain_lesson: '교훈 카드 준비 중…', brain_note: '위키 카드 준비 중…',
 });
 Object.assign(TOOL_DONE_LABEL, { brain_log: 'Leo-Brain 작업 기록' });

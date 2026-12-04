@@ -84,7 +84,7 @@ export function waitingItems(s: WaitState, now = Date.now()): WaitItem[] {
     const at = ms(turn.createdAt);
     if (!(now - at < DRAFT_TTL_MS)) continue;
     for (const d of turn.drafts) {
-      if (!d || d.status) continue;
+      if (!d || d.status || d.kind === 'brainNote') continue; // 위키 정리 카드는 답장 기다림이 아니다
       const who = (d.who || (d.kind === 'kakao' ? d.room : d.to) || '').trim();
       if (d.followupId) {
         // 사장님이 카톡에서 직접 답해 회신 대기가 저절로 빠졌으면 더는 기다리는 게 아니다.

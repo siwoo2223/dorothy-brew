@@ -1,3 +1,5 @@
+import type { NoteSave } from './brainText';
+
 export type Task = {
   id: string;
   title: string;
@@ -195,6 +197,8 @@ export type ChatTurn = {
 export type ChatDraft = (
   | { id: string; kind: 'kakao'; room: string; text: string; app?: string }
   | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
+  /** Leo-Brain 위키 정리 제안(하루 한 번). 밖으로 보내지 않고 [저장]을 누르면 위키에 쓴다. */
+  | { id: string; kind: 'brainNote'; text: string; note: NoteSave }
 ) & { who?: string; followupId?: string; status?: 'sent' | 'cancelled' };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
