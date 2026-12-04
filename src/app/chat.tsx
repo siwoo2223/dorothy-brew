@@ -1184,7 +1184,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite') return '';
     // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
     const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text } : a;
     recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
@@ -1197,8 +1197,8 @@ export default function Chat() {
   /** '도로시가 한 일'에 보낸 것을 적는다(전화 브리핑 카드는 executePendingAction 이 적는다). */
   const logSent = (a: PendingAction, turnId?: string) => {
     if (a.kind === 'call') return;
-    const kind = a.kind === 'devRequest' ? 'devRequest' : a.kind === 'quoteRates' || a.kind === 'brainLesson' ? 'other' : 'sent';
-    const what = a.kind === 'gmail' ? `메일: ${a.subject}` : a.kind === 'devRequest' ? `개발 요청: ${a.title}` : a.kind === 'quoteRates' ? '견적 단가 저장' : a.kind === 'brainLesson' ? `Leo-Brain 교훈 저장: ${a.lesson.title}` : a.kind === 'aiCall' ? `대신 전화: ${a.text}` : a.kind === 'kakaoPc' ? `사무실 PC 카톡: ${a.text}` : a.text;
+    const kind = a.kind === 'devRequest' ? 'devRequest' : a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' ? 'other' : 'sent';
+    const what = a.kind === 'gmail' ? `메일: ${a.subject}` : a.kind === 'devRequest' ? `개발 요청: ${a.title}` : a.kind === 'quoteRates' ? '견적 단가 저장' : a.kind === 'brainLesson' ? `Leo-Brain 교훈 저장: ${a.lesson.title}` : a.kind === 'brainNote' ? 'Leo-Brain 위키 저장' : a.kind === 'aiCall' ? `대신 전화: ${a.text}` : a.kind === 'kakaoPc' ? `사무실 PC 카톡: ${a.text}` : a.text;
     const to = a.kind === 'gmail' ? a.to : a.kind === 'kakao' || a.kind === 'kakaoPc' ? a.room : a.kind === 'aiCall' ? a.to : undefined;
     logActivity({ kind, what, to, turnId }).catch(() => {});
   };
@@ -1215,7 +1215,9 @@ export default function Chat() {
   const draftAction = (d: ChatDraft): PendingAction =>
     d.kind === 'gmail'
       ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId }
-      : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
+      : d.kind === 'brainNote'
+        ? { id: d.id, kind: 'brainNote', text: d.text, note: d.note }
+        : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
   /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
   const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
     const res = await executePendingAction(a);

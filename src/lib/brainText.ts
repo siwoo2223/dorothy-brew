@@ -142,3 +142,114 @@ export function normalizeBrainPath(p: string): string {
   if (s && !/\.[a-z0-9]+$/i.test(s)) s = `${s}.md`;
   return s;
 }
+
+// ── 위키 페이지 쓰기(brain_note): 새 페이지 / 제목 아래 덧붙이기 / 한 군데 고치기 ──
+
+/** 도로시가 위키에 쓰는 한 가지 일. 카드에서 [저장]을 눌러야만 실제로 써진다. */
+export type NoteOp =
+  /** wiki/<folder>/<title>.md 새 페이지. indexSection: 목차(index.md)에서 링크를 넣을 '## 제목'(없으면 안 넣음). */
+  | { op: 'create'; folder: string; title: string; indexSection: string | null }
+  /** 있는 페이지의 '## heading' 아래(없으면 끝)에 덧붙이기. */
+  | { op: 'append'; path: string; heading: string | null }
+  /** 있는 페이지에서 find 글을 한 군데만 바꾸기(정확히 한 번 나와야 함). */
+  | { op: 'replace'; path: string; find: string };
+
+/** 저장과 함께 목차의 '⚠️ 확인 필요'에서 지울 줄(이 낱말이 든 줄 하나). 없으면 null. */
+export type NoteSave = NoteOp & { resolves: string | null };
+
+/** 새 페이지 본문(위키 다른 페이지와 같은 머리말). body가 '# '로 시작하면 제목 줄을 또 붙이지 않는다. */
+export function newPageMarkdown(title: string, body: string, date: string): string {
+  const b = String(body ?? '').trim();
+  return ['---', 'type: 노트', `updated: ${date}`, 'sources: [도로시 대화]', 'tags: []', '---', '', ...(/^#\s/.test(b) ? [] : [`# ${oneLine(title)}`, '']), b, ''].join('\n');
+}
+
+/** frontmatter의 updated: 날짜를 오늘로(없으면 그대로). */
+export function touchUpdated(text: string, date: string): string {
+  return text.replace(/^(---\s*\n[\s\S]*?\nupdated:\s*)([^\n]*)/, `$1${date}`);
+}
+
+/** 제목 아래(없으면 끝)에 여러 줄 덧붙이기. */
+export function appendUnder(text: string, heading: string | null, add: string): string {
+  const lines = String(add ?? '').replace(/\r\n/g, '\n').replace(/^\n+|\s+$/g, '');
+  if (!lines) return text;
+  const h = oneLine(heading).replace(/^#+\s*/, '');
+  return h ? insertUnderHeading(text, h, lines) : appendLine(text, lines);
+}
+
+/** find 글을 한 군데만 바꾼다. 없거나 여러 번 나오면 한국어 오류. */
+export function replaceOnce(text: string, find: string, repl: string): string {
+  const f = String(find ?? '');
+  if (!f.trim()) throw new Error('바꿀 글이 비어 있어요.');
+  const first = text.indexOf(f);
+  if (first < 0) throw new Error(`페이지에서 "${f.slice(0, 40)}"을(를) 찾지 못했어요(그사이 바뀌었을 수 있어요). 바꾸지 않았어요.`);
+  if (text.indexOf(f, first + f.length) >= 0) throw new Error(`"${f.slice(0, 40)}"이(가) 페이지에 여러 번 있어 어느 것인지 몰라요. 바꾸지 않았어요.`);
+  return text.slice(0, first) + repl + text.slice(first + f.length);
+}
+
+const CHECK_HEADING = /^##\s.*확인\s*필요/;
+
+/** 목차의 '⚠️ 확인 필요' 아래 항목 줄들(앞의 '- ' 뺀 글). */
+export function checkItems(indexText: string): string[] {
+  const lines = indexText.replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((l) => CHECK_HEADING.test(l.trim()));
+  if (start < 0) return [];
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^#{1,2}\s/.test(lines[i])) break;
+    const m = /^\s*-\s+(.*\S)/.exec(lines[i]);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
+/** '⚠️ 확인 필요' 아래에서 key가 든 첫 줄을 지운다(못 찾으면 글 그대로). */
+export function removeCheckItem(indexText: string, key: string): string {
+  const k = oneLine(key);
+  if (!k) return indexText;
+  const lines = indexText.replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((l) => CHECK_HEADING.test(l.trim()));
+  if (start < 0) return indexText;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^#{1,2}\s/.test(lines[i])) break;
+    if (/^\s*-\s/.test(lines[i]) && lines[i].includes(k)) {
+      lines.splice(i, 1);
+      return lines.join('\n');
+    }
+  }
+  return indexText;
+}
+
+/** 위키 링크([[이름]])·마크다운 기호를 걷어 낸 읽기 쉬운 한 줄. */
+export function plainWiki(s: string): string {
+  return oneLine(String(s ?? '').replace(/\\([[\]#*_-])/g, '$1').replace(/\[\[([^\]|]+)(\|[^\]]+)?\]\]/g, '$1').replace(/\*\*/g, ''));
+}
+
+/** 카드 '저장할 곳' 줄. */
+export function noteTarget(n: NoteSave): string {
+  const where =
+    n.op === 'create'
+      ? `wiki/${n.folder}/${safeNoteName(n.title)}.md 새 페이지${n.indexSection ? ` + 목차(${n.indexSection})` : ''}`
+      : n.op === 'append'
+        ? `${n.path}${n.heading ? ` · '${n.heading}' 아래에 덧붙이기` : ' · 끝에 덧붙이기'}`
+        : `${n.path} · "${oneLine(n.find).slice(0, 60)}" → 아래 글로 바꾸기`;
+  return n.resolves ? `${where}\n+ 목차 '확인 필요'에서 "${oneLine(n.resolves).slice(0, 40)}" 줄 지움` : where;
+}
+
+/**
+ * 하루 한 질문(사장님 알아가기): 확인 필요 항목이 없을 때 차례로 묻는 것들. 답은 위키 '사람/Leo-프로필'에 쌓는다.
+ * 순서대로, 이미 물은 것은 건너뛴다(물은 번호는 폰에 기억).
+ */
+export const PROFILE_QUESTIONS = [
+  '하루 중 언제 보고받는 게 제일 편하세요? (아침 몇 시, 저녁 몇 시 등)',
+  '고객에게 견적을 보낼 때 꼭 지키는 원칙이 있으세요? (최소 마진, 할인 한도 등)',
+  '가장 중요한 고객 3곳을 꼽는다면 어디예요? 이유도 한마디씩요.',
+  '제가 절대 하면 안 되는 일이 있다면요? (예: 이런 말은 고객에게 하지 마)',
+  '요즘 가장 신경 쓰이는 일(걱정거리)이 뭐예요?',
+  '이번 달 회사 목표가 있으세요? (매출, 컨테이너 수, 신규 고객 등)',
+  '보고는 짧게가 좋으세요, 자세히가 좋으세요? 숫자는 표가 편하세요?',
+  '손팀장·양대리 등 팀원에게 제가 대신 챙겨 줬으면 하는 일이 있나요?',
+  '돈 관련해서 제가 미리 알려 줬으면 하는 기준이 있나요? (예: 미수 ○일 넘으면 알림)',
+  '개인적으로 챙겨야 할 날(가족 생일, 기념일 등)이 있으면 알려 주세요.',
+  '거래처와 통화할 때 제가 미리 준비해 두면 좋은 게 뭐예요?',
+  '내년에 꼭 이루고 싶은 것 하나만 꼽는다면요?',
+] as const;

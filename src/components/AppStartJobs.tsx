@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { AppState, Pressable, Text } from 'react-native';
+import { AppState, Platform, Pressable, Text } from 'react-native';
 
 import { autoBackupIfDue as backupIfDue } from '../lib/backup';
 import { syncCalls } from '../lib/calls';
@@ -18,6 +18,9 @@ import { useTheme } from '../lib/theme';
 import { pullDorothyEvents } from '../lib/watches';
 import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
+import { noteFromInput, quickHaiku } from '../lib/assistant';
+import { dailyQuestionOnce } from '../lib/brain';
+import { wikiDigestIfDue } from '../lib/wikiDigest';
 
 /**
  * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
@@ -140,6 +143,22 @@ export function AppStartJobs() {
           await syncCarrierSchedule(actions);
           await AsyncStorage.setItem(CARRIER_DAY_KEY, day).catch(() => {});
         });
+        // Leo-Brain 키우기(폰에서만, 하루 한 번씩): 어제 대화 → 위키 정리 카드, 그리고 오늘의 한 질문.
+        if (Platform.OS !== 'web') {
+          await step('wikiDigest', () =>
+            wikiDigestIfDue({
+              chat: getState().chat,
+              memories: getState().memories,
+              ask: (system, user, max) => quickHaiku(getState(), system, user, max).catch(() => ''),
+              build: noteFromInput,
+              post: (turn) => actions.appendChat(turn),
+            }),
+          );
+          await step('brainQuestion', async () => {
+            const q = await dailyQuestionOnce();
+            if (q) actions.appendChat({ role: 'assistant', text: q });
+          });
+        }
         await updateJob;
       } finally {
         running.current = false;

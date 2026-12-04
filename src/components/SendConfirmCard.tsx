@@ -11,6 +11,7 @@ import { companyConfigured } from '../lib/company';
 import { companyReceivables } from '../lib/homeSummary';
 import { getNeverShare } from '../lib/neverShare';
 import { checkOutgoing, extractMoney, moneyLine, unackedRed, type CustomerName } from '../lib/sendCheck';
+import { noteTarget } from '../lib/brainText';
 import { useTheme } from '../lib/theme';
 
 /** 확인 카드를 취소했을 때 남기는 짧은 이름(예: '메일 · a@b.com', '카톡 · 거래처A', '개발 요청 · 제목'). */
@@ -19,6 +20,7 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'devRequest') return `개발 요청 · ${a.title}`;
   if (a.kind === 'quoteRates') return '견적 단가 변경 — 저장 안 함';
   if (a.kind === 'brainLesson') return `Leo-Brain 교훈 · ${a.lesson.title} — 저장 안 함`;
+  if (a.kind === 'brainNote') return `Leo-Brain 위키 · ${noteTarget(a.note).split('\n')[0]} — 저장 안 함`;
   if (a.kind === 'call') return `전화 · ${a.label}`;
   if (a.kind === 'aiCall') return `대신 전화 · ${a.to} — 걸지 않음`;
   if (a.kind === 'kakaoPc') return `사무실 PC 카톡 · ${a.room}`;
@@ -51,7 +53,7 @@ export function SendConfirmCard({
   const isDev = action.kind === 'devRequest';
   // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
   // Leo-Brain 교훈: 밖으로 보내지 않고 사장님 위키에 저장(고치기는 됨). 아래 '저장'·'저장할 곳' 문구는 단가와 같이 쓴다.
-  const isBrain = action.kind === 'brainLesson';
+  const isBrain = action.kind === 'brainLesson' || action.kind === 'brainNote';
   const isRates = action.kind === 'quoteRates';
   const isSave = isRates || isBrain;
   // 전화 전 브리핑: 보내는 게 아니라 [전화 걸기]로 전화 앱만 연다(고치기 없음).
@@ -139,7 +141,7 @@ export function SendConfirmCard({
       : isRates
         ? '💲 견적 단가를 이렇게 바꿀까요?'
         : isBrain
-          ? '🧠 Leo-Brain에 교훈으로 남길까요?'
+          ? action.kind === 'brainNote' ? '🧠 Leo-Brain 위키에 넣을까요?' : '🧠 Leo-Brain에 교훈으로 남길까요?'
         : action.kind === 'call'
           ? `📞 전화 전에 — ${action.who || action.label}`
           : isAiCall
@@ -152,6 +154,7 @@ export function SendConfirmCard({
       : action.kind === 'devRequest' ? 'AI 개발자 (GitHub · dorothy-brew)'
         : action.kind === 'quoteRates' ? '이 폰 · 설정 → 즉석 견적 단가'
           : action.kind === 'brainLesson' ? `Leo-Brain · wiki/교훈/ 새 노트 + _규칙모음(${action.lesson.section})`
+          : action.kind === 'brainNote' ? `Leo-Brain · ${noteTarget(action.note)}`
           : action.kind === 'call' ? action.label
             : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not })}`
               : action.kind === 'kakaoPc' ? `${action.room}\n🖥️ 사무실 PC 카카오톡(그 PC에 로그인된 계정)으로 보냄 · ${action.agentNote}`
