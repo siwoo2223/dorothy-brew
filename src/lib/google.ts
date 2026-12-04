@@ -979,7 +979,8 @@ export async function brainAccountEmails(): Promise<string[]> {
   const out: string[] = [];
   for (const a of order) {
     const scope = await scopesOf(a);
-    if (scope !== undefined && scope.split(/\s+/).includes(BRAIN_SCOPE)) out.push(a.email);
+    // 권한을 못 읽었을 때(tokeninfo 일시 실패)도 일단 켠다: 실제로 없으면 brain 도구가 켜는 법을 말해 준다.
+    if (scope === undefined || scope.split(/\s+/).includes(BRAIN_SCOPE)) out.push(a.email);
   }
   return out;
 }

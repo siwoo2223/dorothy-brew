@@ -2685,16 +2685,15 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     { type: 'text', text: PERSONA, cache_control: { type: 'ephemeral', ttl: '1h' } },
     { type: 'text', text: buildContext(state, googleEmails, releaseNotes) },
     ...(brainOn ? [{ type: 'text' as const, text: brainContextBlock(brainRules) }] : []),
-    ...(!brainOn
-      ? [
-          {
-            type: 'text' as const,
-            text:
-              'Leo-Brain(사장님 업무 위키, 구글 드라이브) 도구는 지금 꺼져 있음: 드라이브 권한이 있는 구글 계정이 아직 없어서. 위키를 물으면 "확인 불가"로 끝내지 말고 켜는 법을 정확히 알려 줄 것: ' +
-              '설정 → 구글 연결에서 그 계정을 [해제]한 뒤 다시 연결하고, 구글 화면에서 \'드라이브의 모든 파일 보기·수정\' 항목에 체크. 그러면 바로 위키를 찾아 읽을 수 있음.',
-          },
-        ]
-      : []),
+    {
+      type: 'text' as const,
+      // 매 턴 지금 상태를 적는다: 앞 대화(다른 기기·예전 빌드)에서 "위키 도구가 없다"고 한 말을 그대로 믿지 않게.
+      text: brainOn
+        ? '지금 이 턴에 Leo-Brain 위키 도구(brain_search·brain_read)가 켜져 있음. 앞 대화에서 "위키 도구가 없다·확인 불가"라고 했더라도 지금은 있으니, 위키를 물으면 바로 brain_search로 찾을 것.'
+        : googleEmails.length
+          ? 'Leo-Brain(사장님 업무 위키, 구글 드라이브) 도구는 지금 꺼져 있음: 연결된 구글 계정에 "드라이브 모든 파일" 권한이 없음(녹음 올리기용 "앱이 만든 파일만" 권한과는 다름). 위키를 물으면 켜는 법을 알려 줄 것: 설정 → 구글 연결에서 계정을 [해제]한 뒤 다시 연결하고 "Google Drive 파일 보기, 수정, 생성, 삭제"에 체크.'
+          : 'Leo-Brain(사장님 업무 위키) 도구는 지금 꺼져 있음: 이 기기(컴퓨터판이면 이 브라우저)에 구글 계정이 연결돼 있지 않음. 폰에서 연결했어도 컴퓨터는 따로 구글 로그인이 필요함. 위키를 물으면 그렇게 알려 줄 것.',
+    },
   ];
   const own = opts.ownText ?? userText ?? '';
   const ctx: ToolCtx = {
