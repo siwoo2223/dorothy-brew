@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { appendUnder, checkItems, newPageMarkdown, noteTarget, plainWiki, removeCheckItem, replaceOnce, touchUpdated } from '../src/lib/brainText.ts';
+import { appendUnder, checkItems, newPageMarkdown, noteTarget, plainWiki, removeCheckItem, replaceOnce, touchUpdated } from '../src/lib/brainText';
 
 const INDEX = ['# 목차', '', '## 거래처', '- [[다래정]]', '', '## ⚠️ 확인 필요', '- [[항공-한국-마닐라]] — 잡화 100kg 구간 중복', '- [[세부-보홀-프로모션]] — 최소요금 ₱1,000 vs ₱800', ''].join('\n');
 
