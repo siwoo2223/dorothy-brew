@@ -21,6 +21,7 @@ import { loadMeter } from '../lib/costMeter';
 import { noteFromInput, quickHaiku } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
+import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
 
 /**
  * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
@@ -153,6 +154,14 @@ export function AppStartJobs() {
               build: noteFromInput,
               post: (turn) => actions.appendChat(turn),
             }),
+          );
+          await step('bookingRelay', () =>
+            bookingRelayIfDue(
+              defaultRelayDeps(
+                (system, user, max) => quickHaiku({ ...getState(), model: 'haiku' }, system, user, max).catch(() => ''),
+                async (text) => actions.appendChat({ role: 'assistant', text }),
+              ),
+            ),
           );
           await step('brainQuestion', async () => {
             const q = await dailyQuestionOnce();
