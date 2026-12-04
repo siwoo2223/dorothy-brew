@@ -202,7 +202,8 @@ export async function searchBrain(keyword: string): Promise<string> {
     if (f) hits.set(f.path, f);
   }
   const rank = (p: string) => (p.startsWith('wiki/교훈/') ? 0 : p.startsWith('wiki/') ? 1 : 2);
-  const list = [...hits.values()].filter((f) => f.path.endsWith('.md')).sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
+  // .md 위키 페이지 + raw/ 의 .txt 원본(PC 카톡 내보내기 등).
+  const list = [...hits.values()].filter((f) => f.path.endsWith('.md') || (f.path.startsWith('raw/') && f.path.endsWith('.txt'))).sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
   if (!list.length) return `"${kw}"에 맞는 Leo-Brain 페이지가 없음. 추측하지 말고 사장님께 물어볼 것.`;
   const top = list.slice(0, 8);
   const lines = await Promise.all(
@@ -223,7 +224,10 @@ export async function readBrain(path: string): Promise<string> {
   if (!f) return `"${path}" 페이지가 Leo-Brain에 없음. brain_search로 이름을 먼저 찾을 것.`;
   if ('ambiguous' in f) return `"${path}"에 맞는 페이지가 여러 개: ${f.ambiguous.join(', ')} — 경로를 정확히 골라 다시 읽기.`;
   const text = await google.driveReadText(index.root.email, f.id);
-  const cut = text.length > READ_MAX ? `${text.slice(0, READ_MAX)}\n…(길어서 여기까지)` : text;
+  // 카톡 내보내기 같은 대화 기록(.txt)은 뒤쪽이 최신이라 길면 끝부분을 준다.
+  const isLog = f.path.endsWith('.txt');
+  const cut =
+    text.length <= READ_MAX ? text : isLog ? `…(앞부분 생략 — 최근 것만, 전체 ${text.length}자)\n${text.slice(-READ_MAX)}` : `${text.slice(0, READ_MAX)}\n…(길어서 여기까지)`;
   return `[${f.path}]${f.modifiedTime ? ` (수정 ${f.modifiedTime.slice(0, 10)})` : ''}\n${cut}`;
 }
 
