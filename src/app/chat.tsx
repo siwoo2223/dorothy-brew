@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router as appRouter, useFocusEffect, useLocalSearchParams, useRouter, type ErrorBoundaryProps, type Href } from 'expo-router';
 import { Component, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, FlatList, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
@@ -12,6 +12,7 @@ import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuActio
 import { markExternalLaunch } from '../lib/appReturn';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { checkImage } from '../lib/imageCheck';
+import { askShotPermission, clipboardImage, findRecentShot, readShot, type ShotState } from '../lib/recentShot';
 import { plainText, widestTable } from '../lib/markdown';
 import { useNavReady } from '../lib/useNavReady';
 import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
@@ -900,6 +901,66 @@ export default function Chat() {
       setImages((prev) => [...prev, ...picked].slice(0, 8));
     } catch (e) {
       Alert.alert('사진 오류', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // 클로드 앱처럼: 방금 찍은 스크린샷(10분 안)이나 복사해 둔 사진을 입력칸 위에 띄워, 누르면 바로 붙인다(폰만).
+  // 입력칸을 누를 때·앱으로 돌아올 때 다시 찾는다. 붙였거나 ✕로 닫은 것은 다시 안 띄운다.
+  const [shot, setShot] = useState<ShotState>({ kind: 'none' });
+  const [clipShot, setClipShot] = useState<{ base64: string; width: number; height: number; key: string } | null>(null);
+  const [shotNoAsk, setShotNoAsk] = useState(true);
+  const shotSkip = useRef(new Set<string>());
+  const checkShot = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const s = await findRecentShot(shotSkip.current);
+    setShot(s);
+    if (s.kind === 'shot') return setClipShot(null);
+    const c = await clipboardImage();
+    const key = c ? `clip-${c.base64.length}-${c.base64.slice(-48)}` : '';
+    setClipShot(c && !shotSkip.current.has(key) ? { ...c, key } : null);
+  }, []);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    AsyncStorage.getItem('dorothy.recentShot.noAsk').then((v) => setShotNoAsk(v === '1')).catch(() => {});
+    checkShot();
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') checkShot(); });
+    return () => sub.remove();
+  }, [checkShot]);
+  const attachShot = async () => {
+    try {
+      let img: Img | undefined;
+      let note: string | undefined;
+      if (shot.kind === 'shot') {
+        const a = shot.asset;
+        shotSkip.current.add(a.id);
+        ({ img, note } = checkImage(a.uri, await readShot(a), a.width, a.height));
+      } else if (clipShot) {
+        shotSkip.current.add(clipShot.key);
+        ({ img, note } = checkImage(`data:image/jpeg;base64,${clipShot.base64}`, clipShot.base64, clipShot.width, clipShot.height));
+      }
+      setShot({ kind: 'none' });
+      setClipShot(null);
+      if (note) Alert.alert('붙이지 못했어요', note);
+      if (img) { smooth(); setImages((prev) => [...prev, img].slice(0, 8)); }
+    } catch (e) {
+      Alert.alert('스크린샷을 읽지 못했어요', e instanceof Error ? e.message : String(e));
+    }
+  };
+  const dismissShot = () => {
+    if (shot.kind === 'shot') shotSkip.current.add(shot.asset.id);
+    if (clipShot) shotSkip.current.add(clipShot.key);
+    if (shot.kind === 'askPermission' || shot.kind === 'limited') {
+      setShotNoAsk(true);
+      AsyncStorage.setItem('dorothy.recentShot.noAsk', '1').catch(() => {});
+    }
+    setShot({ kind: 'none' });
+    setClipShot(null);
+  };
+  const allowShots = async () => {
+    if (await askShotPermission()) checkShot();
+    else {
+      setShot({ kind: 'limited' });
+      Alert.alert('사진 권한', "방금 찍은 스크린샷을 바로 붙이려면 사진 권한을 '모두 허용'으로 해 주세요.\n(설정 → 애플리케이션 → 도로시 → 권한 → 사진 및 동영상)");
     }
   };
 
@@ -1855,6 +1916,31 @@ export default function Chat() {
           )}
         </View>
       )}
+      {!busy && !micActive && images.length < 8 && (shot.kind === 'shot' || clipShot || (focused && !shotNoAsk && (shot.kind === 'askPermission' || shot.kind === 'limited'))) && (
+        <View style={[styles.imagePreview, { borderTopColor: t.border, backgroundColor: t.bg, alignItems: 'center' }]}>
+          {shot.kind === 'shot' || clipShot ? (
+            <Pressable onPress={() => { tap(); attachShot(); }} accessibilityLabel="방금 찍은 스크린샷 붙이기" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <Image source={{ uri: shot.kind === 'shot' ? shot.asset.uri : `data:image/jpeg;base64,${clipShot?.base64}` }} style={styles.thumb} />
+              <Text style={{ color: t.text, fontSize: 13, flex: 1 }}>
+                {shot.kind === 'shot' ? '📸 방금 찍은 스크린샷' : '📋 복사한 사진'} · <Text style={{ color: t.accent, fontWeight: '700' }}>눌러서 붙이기</Text>
+              </Text>
+            </Pressable>
+          ) : shot.kind === 'askPermission' ? (
+            <Pressable onPress={() => { tap(); allowShots(); }} style={{ flex: 1 }}>
+              <Text style={{ color: t.text, fontSize: 13 }}>
+                📸 방금 찍은 스크린샷을 바로 붙이려면 <Text style={{ color: t.accent, fontWeight: '700' }}>사진 권한 허용</Text>
+              </Text>
+            </Pressable>
+          ) : (
+            <Text style={{ color: t.subtext, fontSize: 12, flex: 1 }}>
+              📸 스크린샷 바로 붙이기는 사진 권한이 &apos;모두 허용&apos;이어야 돼요 (설정 → 애플리케이션 → 도로시 → 권한)
+            </Text>
+          )}
+          <Pressable onPress={() => { tap(); dismissShot(); }} hitSlop={10} accessibilityLabel="닫기" style={{ paddingHorizontal: 6 }}>
+            <Text style={{ color: t.subtext, fontSize: 14, fontWeight: '800' }}>✕</Text>
+          </Pressable>
+        </View>
+      )}
       {images.length > 0 && (
         <View style={[styles.imagePreview, { borderTopColor: t.border, backgroundColor: t.bg }]}>
           <View style={{ flexDirection: 'row', gap: 6, flex: 1, flexWrap: 'wrap' }}>
@@ -1978,7 +2064,7 @@ export default function Chat() {
               // 듣는 중엔 받아쓰는 말을 입력칸에 실시간으로 보여준다.
               value={micActive ? voice.transcript : transcribing ? (pendingVoice || '받아쓰는 중…') : draft}
               onChangeText={setDraft}
-              onFocus={() => setFocused(true)}
+              onFocus={() => { setFocused(true); checkShot(); }}
               onBlur={() => setFocused(false)}
               placeholder={micActive ? '듣고 있어요…' : Platform.OS === 'web' ? '도로시에게 메시지… (Enter 보내기 · Shift+Enter 줄바꿈)' : canListen && !focused ? '길게 눌러 말하세요' : '도로시에게 메시지…'}
               editable={!micActive && !transcribing}
