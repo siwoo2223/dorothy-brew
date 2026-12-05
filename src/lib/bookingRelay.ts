@@ -37,7 +37,7 @@ export function dueSlot(now: Date): string | null {
   return slot == null ? null : `${get('year')}-${get('month')}-${get('day')}-${slot}`;
 }
 
-export type BookingItem = { customer: string; amount: string; kind: string; note: string };
+export type BookingItem = { customer: string; amount: string; kind: string; note: string; time?: string; room?: string };
 
 /** AI 답(JSON 배열) → 항목. 손님·양이 없는 것은 버린다. */
 export function parseBookings(raw: string): BookingItem[] {
@@ -49,7 +49,7 @@ export function parseBookings(raw: string): BookingItem[] {
     const one = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
     return arr
       .map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {}))
-      .map((x) => ({ customer: one(x.customer), amount: one(x.amount), kind: one(x.kind), note: one(x.note) }))
+      .map((x) => ({ customer: one(x.customer), amount: one(x.amount), kind: one(x.kind), note: one(x.note), time: one(x.time), room: one(x.room) }))
       .filter((b) => b.customer && b.amount);
   } catch {
     return [];
@@ -62,14 +62,18 @@ export const bookingKey = (b: BookingItem) => `${b.customer}|${b.amount}|${b.kin
 export function relayText(items: BookingItem[], slot: string): string {
   const [, mo, d, h] = /^\d{4}-(\d{2})-(\d{2})-(\d+)$/.exec(slot) ?? [];
   const head = `📋 고객 예약 요청 (${Number(mo)}/${Number(d)} ${Number(h) < 12 ? '오전' : '오후'} ${Number(h) > 12 ? Number(h) - 12 : Number(h)}시 정리)`;
-  const lines = items.map((b, i) => `${i + 1}. ${b.customer} — ${[b.kind, b.amount].filter(Boolean).join(' ')}${b.note ? ` (${b.note})` : ''}`);
+  // 사장님 요청 순서: 시각 · 고객 · 카톡 방 이름 · 내용 (방 이름으로 바로 찾을 수 있게).
+  const lines = items.map(
+    (b, i) =>
+      `${i + 1}. ${[b.time, b.customer, b.room ? `💬 ${b.room}` : '', `${[b.kind, b.amount].filter(Boolean).join(' ')}${b.note ? ` (${b.note})` : ''}`].filter(Boolean).join(' · ')}`,
+  );
   return [head, ...lines, '', '※ 도로시(AI)가 고객 카톡을 보고 자동으로 모은 것이에요. 원문 확인 부탁드려요.'].join('\n');
 }
 
 const SYSTEM = `너는 필리핀 물류회사(KF LOGISTICS) 비서다. 메신저 알림 묶음에서 "고객이 화물 예약(선적·항공·냉동/드라이 배송 자리 예약, 보낼 물량 접수)을 요청한 것"만 골라 JSON 배열로 낸다.
 - 넣을 것: 고객이 직접 보낸 말 중 예약·접수 의사가 분명한 것(예: "냉동 30kg 예약할게요", "다음주 드라이 5박스 보낼게요", "250kg 확보해 주세요").
 - 뺄 것: 단순 문의(가능 여부·가격·일정만 물음), 회사 직원(KF 로 시작하는 이름, 손팀장·양대리·대리·팀장·Dave·KF CEBU 등)이 보낸 말, 도로시·자동 공지, 이미 끝난 건 안내, 개인 잡담, 팀방 자체의 말.
-- 각 항목: {"customer":"고객 이름(방 이름이나 보낸 사람 그대로)","kind":"냉동|드라이|항공|기타","amount":"양 그대로(예: 30kg, 5박스, 20피트)","note":"날짜·지역 등 짧게, 없으면 빈칸"}
+- 각 항목: {"time":"그 말이 온 시각 M/D HH:MM(24시간, 줄 앞 시각 그대로 옮김)","customer":"보낸 고객 이름 그대로","room":"[앱 · 방 이름] 머리줄의 방 이름 그대로(앱 이름 빼고)","kind":"냉동|드라이|항공|기타","amount":"양 그대로(예: 30kg, 5박스, 20피트)","note":"날짜·지역 등 짧게, 없으면 빈칸"}
 - 양이 없으면 넣지 않는다. 지어내지 않는다. 없으면 [].
 - JSON 배열만 출력.`;
 
