@@ -1061,6 +1061,21 @@ export async function driveWriteText(email: string, fileId: string, text: string
   if (!res.ok) throw describeGoogleError(res.status, (await res.text().catch(() => '')).slice(0, 2000), email, '드라이브');
 }
 
+/** 폴더 안에 새 폴더를 만든다. 새 폴더 id를 돌려준다. */
+export async function driveCreateFolder(email: string, parentId: string, name: string): Promise<string> {
+  const send = (t: string) =>
+    fetch('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, parents: [parentId], mimeType: FOLDER_MIME }),
+    });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  const out = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, out.slice(0, 2000), email, '드라이브');
+  return (JSON.parse(out) as { id: string }).id;
+}
+
 /** 폴더 안에 새 글 파일(.md)을 만든다. 새 파일 id를 돌려준다. */
 export async function driveCreateText(email: string, parentId: string, name: string, text: string): Promise<string> {
   const boundary = 'dorothy-' + Math.random().toString(36).slice(2);

@@ -130,7 +130,6 @@ export function defaultRelayDeps(ask: RelayDeps['ask'], post: RelayDeps['post'])
   const company: typeof import('./company') = require('./company');
   const office: typeof import('./officePc') = require('./officePc');
   /* eslint-enable @typescript-eslint/no-require-imports */
-  const norm = (s: string) => s.normalize('NFC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
   return {
     messages: (sinceMs) => inbox.getMessages(sinceMs, 1500),
     format: (msgs) => inbox.formatMessages(msgs, 12000),
@@ -144,8 +143,8 @@ export function defaultRelayDeps(ask: RelayDeps['ask'], post: RelayDeps['post'])
           if (r.blocked) why = `사무실 PC: ${r.blocked}`;
           else {
             const pick = office.pickRoom(r.rooms, room);
-            // 이름이 정확히 같지 않아도 띄어쓰기·대소문자만 다른 방 하나면 그 방(다른 방에 잘못 보내지 않게 그 외엔 안 보냄).
-            const target = pick.exact ?? (pick.candidates.filter((c) => norm(c.room) === norm(room)).length === 1 ? pick.candidates.find((c) => norm(c.room) === norm(room)) : undefined);
+            // pickRoom이 대소문자·띄어쓰기만 다른 같은 방을 실제 카톡 이름으로 골라 준다(애매하면 안 고름).
+            const target = pick.exact;
             if (!target) why = `사무실 PC 카톡 목록에 "${room}" 방이 없어요${pick.candidates.length ? `(비슷한 방: ${pick.candidates.map((c) => c.room).join(', ')})` : ''}`;
             else {
               const s = await office.officeSend(target.room, text, clientId);

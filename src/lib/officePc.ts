@@ -56,11 +56,23 @@ export function agentLabel(a: OfficeAgent): string {
 
 const key = (s: string) => s.normalize('NFC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 
+/** 카톡 방 이름이 같은지: 대소문자·띄어쓰기·대시 모양(–, —, －) 차이는 무시, 글자가 다르면 다른 방. */
+export function sameRoomName(a: string, b: string): boolean {
+  const n = (s: string) => (s || '').normalize('NFC').replace(/[\u2010-\u2015\u2212\uff0d]/g, '-').replace(/\s+/g, '').toLowerCase();
+  return n(a) === n(b) && n(a) !== '';
+}
+
 /** 말한 방 이름 → 똑같은 방(있으면) + 비슷한 후보(최대 8). 똑같지 않으면 보내지 않고 후보를 보여 준다. */
 export function pickRoom(rooms: OfficeRoom[], name: string): { exact: OfficeRoom | null; candidates: OfficeRoom[] } {
   const want = name.trim();
-  const exact = rooms.find((r) => r.room === want) ?? null;
+  // 대소문자·띄어쓰기·대시 모양만 다른 같은 방("manila office" = "MANILA OFFICE")은 같은 방으로 본다.
+  // 그중 PC 카톡에서 읽어 온 실제 이름(pc_list)을 쓴다 — 도우미는 카톡 창 제목과 글자가 같아야 보낸다.
+  // 그런 방이 서로 다른 이름으로 둘 이상이면 애매하니 고르지 않는다.
+  const same = rooms.filter((r) => sameRoomName(r.room, want));
+  const pick = (list: OfficeRoom[]) => (new Set(list.map((r) => r.room)).size === 1 ? list[0] : null);
+  const exact = pick(same.filter((r) => r.from === 'pc_list')) ?? (same.some((r) => r.from === 'pc_list') ? null : pick(same));
   if (exact) return { exact, candidates: [] };
+  if (same.length) return { exact: null, candidates: same.slice(0, 8) };
   const k = key(want);
   const candidates = k ? rooms.filter((r) => key(`${r.room} ${r.who}`).includes(k) || (key(r.room).length > 1 && k.includes(key(r.room)))) : [];
   return { exact: null, candidates: candidates.slice(0, 8) };

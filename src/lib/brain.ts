@@ -346,6 +346,23 @@ export async function saveNote(n: NoteSave, text: string): Promise<string> {
   return done.join(' · ');
 }
 
+// ── 개발 요청(GitHub이 막혔을 때) ──
+export const DEV_REQUEST_DIR = '_개발요청';
+
+/**
+ * 개발 요청을 Leo-Brain/_개발요청/ 에 글 파일로 남긴다(GitHub 토큰이 안 될 때의 길).
+ * 개발 담당(Claude 대화)이 정해진 시간마다 이 폴더를 확인해 고친다. 사장님 드라이브라 밖에 공개되지 않는다.
+ */
+export async function saveDevRequest(title: string, body: string, now = new Date()): Promise<string> {
+  const root = await findRoot();
+  const found = await google.driveQuery(root.email, `'${esc(root.id)}' in parents and name='${DEV_REQUEST_DIR}' and mimeType='${google.FOLDER_MIME}' and trashed=false`, 1);
+  const dir = found[0]?.id ?? (await google.driveCreateFolder(root.email, root.id, DEV_REQUEST_DIR));
+  const stamp = now.toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }).slice(0, 16).replace(' ', '_').replace(':', '');
+  const name = `${stamp}_${safeNoteName(title).slice(0, 40)}.md`;
+  await google.driveCreateText(root.email, dir, name, `# ${title}\n\n- 보낸 때: ${stamp} (마닐라)\n- 상태: 새 요청\n\n${body}\n`);
+  return `Leo-Brain/${DEV_REQUEST_DIR}/${name}`;
+}
+
 // ── 하루 한 질문 ──
 const QUESTION_DAY_KEY = 'dorothy.brainQuestion.day';
 const QUESTION_ASKED_KEY = 'dorothy.brainQuestion.asked';

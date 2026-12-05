@@ -2983,8 +2983,16 @@ export async function executePendingAction(a: PendingAction): Promise<{ ok: bool
   if (a.kind === 'kakaoPc' || a.kind === 'aiCall') return (await executePickleAction(a)) ?? { ok: false, message: '보내지 않았어요.' };
   if (a.kind === 'devRequest') {
     // Public repo: re-mask right before posting, including whatever the owner typed via 고치기.
-    const r = await sendDevDraft({ title: oneLine(a.title), text: a.text, appendix: a.appendix }, a.redactNames ?? []);
-    return { ok: true, message: `개발 요청을 보냈어요 (#${r.number}). 진행 상황은 설정 → 🛠️ 개발 요청 연결 → '내 요청'에서 볼 수 있고, "부탁한 거 어떻게 됐어?"라고 물어보셔도 돼요.` };
+    try {
+      const r = await sendDevDraft({ title: oneLine(a.title), text: a.text, appendix: a.appendix }, a.redactNames ?? []);
+      return { ok: true, message: `개발 요청을 보냈어요 (#${r.number}). 진행 상황은 설정 → 🛠️ 개발 요청 연결 → '내 요청'에서 볼 수 있고, "부탁한 거 어떻게 됐어?"라고 물어보셔도 돼요.` };
+    } catch (e) {
+      // GitHub(토큰)이 막히면 사장님 드라이브 Leo-Brain/_개발요청 에 남긴다 — 개발 담당이 정해진 시간마다 확인한다.
+      const why = e instanceof Error ? e.message : String(e);
+      if (!(await brain.brainAvailable())) throw e;
+      const path = await brain.saveDevRequest(oneLine(a.title), `${a.text}\n\n---\n${a.appendix}`);
+      return { ok: true, message: `개발 요청을 ${path} 에 넣었어요. 개발 담당이 정해진 시간마다 확인해서 고쳐요.\n(GitHub로는 못 보냈어요 — ${why.split('\n')[0]})` };
+    }
   }
   if (a.kind === 'gmail') {
     const s = await google.sendMail({ to: oneLine(a.to), subject: oneLine(a.subject), body: a.body, threadId: a.threadId });
