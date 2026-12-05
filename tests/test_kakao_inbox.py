@@ -88,3 +88,52 @@ def test_reader_none_or_error_is_quiet():
 
 def test_format_line():
     assert format_line(ChatRow("방", "", "", 0), dt.datetime(2026, 1, 2, 3, 4)) == "- 03:04 | 방 | (미리보기 없음)"
+
+
+# 2026-12-05 "채팅목록이 다 있는데 왜 못한걸까 ?" - 좁은 창·OCR 이 이름과 시간을 한 줄로 붙인 경우
+from receivables.kakao_inbox import looks_like_chat_list, split_by_gaps, split_merged  # noqa: E402
+
+
+def test_split_by_gaps_separates_name_and_time():
+    words = [OcrLine("기나글로벌", 600, 380, 60, 12), OcrLine("15", 664, 380, 14, 12),
+             OcrLine("오후", 800, 380, 18, 11), OcrLine("5:54", 820, 380, 26, 11)]
+    out = split_by_gaps(words)
+    assert [o.text for o in out] == ["기나글로벌 15", "오후 5:54"]
+    assert out[1].x == 800
+
+
+def test_merged_line_time_is_split_off():
+    merged = [OcrLine("기나글로벌 15 오후 5:54", 600, 380, 248, 12)]
+    out = split_merged(merged, 545, 325)
+    assert [o.text for o in out] == ["기나글로벌 15", "오후 5:54"]
+    assert out[1].x > 790
+
+
+def narrow_kakao():
+    # 보내 주신 화면처럼 좁은 카톡 창(목록 왼쪽 545, 너비 325): 긴 시간은 78% 선(798)보다 왼쪽에서 시작
+    L0 = 545
+    def r(y, name, prev, t, tx, badge=None):
+        out = [OcrLine(name, 600, y, 120, 13), OcrLine(prev, 600, y + 17, 150, 12), OcrLine(t, tx, y, 50, 11)]
+        if badge:
+            out.append(OcrLine(badge, 835, y + 20, 14, 11))
+        return out
+    lines = (r(300, "조용한 채팅방", "4개의 채팅방", "오후 6:01", 801, "300+")
+             + r(370, "기나글로벌 15", "@기나글로벌 @GINA GLOBAL", "오후 5:54", 800)
+             + r(440, "송장방 8", "[12/9 항공]", "오후 12:07", 794, "1")
+             + r(510, "월요일 퀘존 1675", "사진 2장을 보냈습니다.", "오후 6:05", 801, "40"))
+    return lines, L0, 325
+
+
+def test_narrow_window_times_still_found():
+    lines, l0, w = narrow_kakao()
+    rows = parse_chat_list(lines, l0, w)
+    assert [r.room for r in rows][:4] == ["조용한 채팅방", "기나글로벌", "송장방", "월요일 퀘존"]
+    assert all(r.time_label for r in rows)
+    assert rows[2].time_label == "오후 12:07" and rows[2].unread == 1 and rows[3].unread == 40
+    assert looks_like_chat_list(rows)
+
+
+def test_friends_list_still_rejected():
+    friends = [OcrLine("홍길동", 600, 300, 60, 13), OcrLine("상태메시지", 600, 317, 80, 12),
+               OcrLine("김철수", 600, 370, 60, 13)]
+    assert not looks_like_chat_list(parse_chat_list(friends, 545, 325))

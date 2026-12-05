@@ -52,3 +52,18 @@ def test_watcher_labels_viber(tmp_path):
     assert api.items[0]["room"] == "[바이버] Mark Lalamove"
     text = (tmp_path / "brain" / "2026-12-05.md").read_text(encoding="utf-8")
     assert text.startswith("# PC 바이버 수신 기록") and "바이버 10:50 AM | Mark Lalamove | Sir, where to unload?" in text
+
+
+def test_viber_merged_korean_time_lines():
+    # 한국어 바이버: OCR 이 '방 이름 ... 오후 5:52' 를 한 줄로 붙여 읽은 경우
+    from receivables.kakao_inbox import looks_like_chat_list, split_merged
+    raw = [OcrLine("MARTKETING UPDATE 오후 5:52", 64, 290, 210, 13), OcrLine("제레미: File message", 64, 310, 150, 12),
+           OcrLine("3", 260, 310, 10, 12),
+           OcrLine("KF CEBU 오후 5:36", 64, 450, 210, 13), OcrLine("Dave [Cebu]: Ok", 64, 470, 120, 12),
+           OcrLine("6", 260, 470, 10, 12),
+           OcrLine("Hello sir", 600, 300, 100, 14)]
+    lines, w = list_panel(split_merged(raw, 0, 476), 0, 953)
+    rows = parse_chat_list(lines, 0, w)
+    assert [r.room for r in rows] == ["MARTKETING UPDATE", "KF CEBU"]
+    assert rows[0].time_label == "오후 5:52" and rows[0].unread == 3
+    assert looks_like_chat_list(rows)

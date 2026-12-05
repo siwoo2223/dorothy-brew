@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .kakao_inbox import ChatRow, is_time_label, looks_like_chat_list, parse_chat_list
+from .kakao_inbox import ChatRow, is_time_label, looks_like_chat_list, parse_chat_list, split_merged
 from .kakao_names import OcrLine
 
 LEFT_SHARE = 0.5  # 창 왼쪽 이만큼에서 목록 칸을 찾는다
@@ -75,11 +75,21 @@ def _viber_window() -> int | None:
     return max(found)[1] if found else None
 
 
+def _read(img, left: int, top: int, width: int):
+    """창 그림 → (방 줄들, OCR 줄들). 목록 칸은 창 왼쪽 LEFT_SHARE 안에서 시간 글자의 오른쪽 끝까지."""
+    from .kakao_inbox import _ocr_image
+
+    img = img.crop((0, 0, int(img.width * LEFT_SHARE), img.height))
+    ocr = _ocr_image(img, left, top)
+    lines, panel_w = list_panel(split_merged(ocr, left, width * LEFT_SHARE), left, width)
+    return parse_chat_list(lines, left, panel_w), ocr
+
+
 def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
     import win32con
     import win32gui
 
-    from .kakao_inbox import _capture_window, _ocr_image
+    from .kakao_inbox import _capture_window, save_debug
     from .kakao_names import _dpi_aware
 
     _dpi_aware()
@@ -108,9 +118,22 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
 
             img = ImageGrab.grab(bbox=win32gui.GetWindowRect(main), all_screens=True)
         width = right - left
-        img = img.crop((0, 0, int(img.width * LEFT_SHARE), img.height))
-        lines, panel_w = list_panel(_ocr_image(img, left, top), left, width)
-        rows = parse_chat_list(lines, left, panel_w)
+        rows, ocr = _read(img, left, top, width)
+        if not looks_like_chat_list(rows) and not user_busy:
+            # 호환성 모드 바이버는 PrintWindow 그림이 비거나 배율이 어긋날 수 있다 → 잠깐 맨 앞에 두고 화면 그대로
+            from PIL import ImageGrab
+
+            from .kakao_inbox import topmost
+
+            topmost(main, True)
+            try:
+                left, top, right, _bottom = win32gui.GetWindowRect(main)
+                img = ImageGrab.grab(bbox=(left, top, right, _bottom), all_screens=True)
+            finally:
+                topmost(main, False)
+            rows, ocr = _read(img, left, top, right - left)
+            if not looks_like_chat_list(rows):
+                save_debug("viber", img, ocr)
     finally:
         if shown:
             try:
