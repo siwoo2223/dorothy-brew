@@ -1,0 +1,128 @@
+"""PC 바이버(Viber) 채팅 목록에서 새로 온 메시지를 읽는다 - 카톡 수신(kakao_inbox)과 같은 방식.
+
+2026-12-05 요청 - "옵시디언 / 회사 / 클로드 / 카톡 / 바이버 / 내휴대폰 / 내 컴퓨터 모두 상호 호환이 되어야 되고, 상시 업데이트":
+사무실 PC 바이버 창 왼쪽 채팅 목록을 몇 분마다 그림으로 찍어 글자 인식(OCR)하고,
+새로 바뀐 방을 사이트(→ 도로시)와 Leo-Brain raw/바이버/_수신 에 남긴다.
+
+- 방을 열지 않는다(목록만 읽음).
+- 바이버가 맨 앞 창이고 사람이 쓰는 중이면 건드리지 않는다.
+- 최소화·숨김 상태면 PC 를 안 쓸 때만 잠깐(활성화하지 않고) 꺼냈다가 원래대로 돌려놓는다.
+- 바이버는 목록 창이 따로 없어서, 창 왼쪽 절반을 읽고 시간 글자가 있는 오른쪽 끝까지를 목록 칸으로 본다.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Callable
+
+from .kakao_inbox import ChatRow, is_time_label, looks_like_chat_list, parse_chat_list
+from .kakao_names import OcrLine
+
+LEFT_SHARE = 0.5  # 창 왼쪽 이만큼에서 목록 칸을 찾는다
+
+
+def list_panel(lines: list[OcrLine], left: float, width: float) -> tuple[list[OcrLine], float]:
+    """창 왼쪽 OCR 줄 → (목록 칸 줄들, 목록 칸 너비). 시간 글자의 오른쪽 끝을 칸 끝으로 본다."""
+    cut = left + width * LEFT_SHARE
+    near = [ln for ln in lines if ln.x < cut]
+    times = [ln for ln in near if is_time_label(ln.text)]
+    if len(times) < 2:
+        return near, width * LEFT_SHARE
+    right = max(t.x + t.w for t in times) + 4
+    return [ln for ln in near if ln.x < right], right - left
+
+
+def default_brain_dir() -> Path | None:
+    """Leo-Brain raw/바이버/_수신. .env 의 KF_BRAIN_VIBER_DIR 가 있으면 그것(빈 값이면 끔)."""
+    env = os.getenv("KF_BRAIN_VIBER_DIR")
+    if env is not None:
+        return Path(env) if env.strip() else None
+    raw = Path(r"G:\내 드라이브\LEO\Leo-Brain\raw")
+    return raw / "바이버" / "_수신" if raw.is_dir() else None
+
+
+def _viber_window() -> int | None:
+    """Viber.exe 의 가장 큰 최상위 창."""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+
+    found: list[tuple[int, int]] = []
+
+    def visit(hwnd, _):
+        try:
+            if not win32gui.GetWindowText(hwnd):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            h = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            try:
+                exe = win32process.GetModuleFileNameEx(h, 0)
+            finally:
+                win32api.CloseHandle(h)
+            if os.path.basename(exe).lower() != "viber.exe":
+                return True
+            l, t, r, b = win32gui.GetWindowRect(hwnd)
+            found.append(((r - l) * (b - t), hwnd))
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    found = [f for f in found if f[0] > 200 * 200] or found
+    return max(found)[1] if found else None
+
+
+def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
+    import win32con
+    import win32gui
+
+    from .kakao_inbox import _capture_window, _ocr_image
+    from .kakao_names import _dpi_aware
+
+    _dpi_aware()
+    main = _viber_window()
+    if not main:
+        return None  # 바이버가 안 켜져 있음
+    fg = win32gui.GetForegroundWindow()
+    if user_busy and fg == main:
+        return None
+    hidden = not win32gui.IsWindowVisible(main)
+    minimized = bool(win32gui.IsIconic(main))
+    if (hidden or minimized) and user_busy:
+        return None
+    shown = False
+    try:
+        if hidden or minimized:
+            win32gui.ShowWindow(main, win32con.SW_SHOWNOACTIVATE)
+            shown = True
+            time.sleep(0.8)
+        img = _capture_window(main)
+        left, top, right, _bottom = win32gui.GetWindowRect(main)
+        if img is None:
+            if user_busy:
+                return None
+            from PIL import ImageGrab
+
+            img = ImageGrab.grab(bbox=win32gui.GetWindowRect(main), all_screens=True)
+        width = right - left
+        img = img.crop((0, 0, int(img.width * LEFT_SHARE), img.height))
+        lines, panel_w = list_panel(_ocr_image(img, left, top), left, width)
+        rows = parse_chat_list(lines, left, panel_w)
+    finally:
+        if shown:
+            try:
+                win32gui.ShowWindow(main, win32con.SW_HIDE if hidden else win32con.SW_SHOWMINNOACTIVE)
+            except Exception:
+                pass
+    if not looks_like_chat_list(rows):
+        log("바이버 새 메시지 확인: 바이버 창에 채팅 목록이 안 보입니다(통화·설정 화면 등).")
+        return None
+    return rows
+
+
+if sys.platform != "win32":
+    def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:  # noqa: F811
+        return None
