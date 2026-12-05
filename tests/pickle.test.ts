@@ -106,3 +106,17 @@ test('aiCall: script always starts with the AI + transcription disclosure and th
 test('aiCall: off by default', async () => {
   assert.equal(await c.aiCallEnabled(), false);
 });
+
+test('pickRoom: 대소문자만 다른 같은 방은 PC 카톡 실제 이름으로', async () => {
+  const o = await import('../src/lib/officePc');
+  const rooms = [
+    { room: 'manila office', tab: 'chats', who: '', from: 'mapped' as const },
+    { room: 'MANILA OFFICE', tab: 'chats', who: '', from: 'pc_list' as const },
+    { room: 'KF - 오선영 (세부)', tab: 'chats', who: '', from: 'pc_list' as const },
+  ];
+  assert.equal(o.pickRoom(rooms, 'manila office').exact?.room, 'MANILA OFFICE');
+  assert.equal(o.pickRoom(rooms, 'Manila  Office').exact?.room, 'MANILA OFFICE');
+  assert.equal(o.pickRoom(rooms, 'KF-오선영(세부)').exact?.room, 'KF - 오선영 (세부)');
+  const two = [...rooms, { room: 'Manila Office', tab: 'chats', who: '', from: 'pc_list' as const }];
+  assert.equal(o.pickRoom(two, 'manila office').exact, null);
+});
