@@ -402,7 +402,15 @@ export function describeGoogleError(status: number, body: string, email: string,
     return err(`구글이 잠깐 요청을 막았어요(너무 자주 요청). 몇 분 뒤 다시 해 주세요.`);
   }
   if (has('dailylimitexceeded', 'quotaexceeded')) return err(`오늘 구글 ${service} 사용 한도를 다 썼어요. 내일 다시 해 주세요.`);
-  if (has('accessnotconfigured', 'service_disabled')) return err(`구글 ${service} 기능이 앱 설정에서 꺼져 있어요(개발자 쪽 설정 문제). 건의·버그 신고로 알려 주세요.`);
+  if (has('accessnotconfigured', 'service_disabled')) {
+    // 구글 클라우드 프로젝트에서 그 API가 '사용 안 함'. 계정 권한·연결 문제가 아니다(다시 연결해도 안 고쳐짐).
+    const link = /https:\/\/console\.(?:developers|cloud)\.google\.com\/apis\/[^\s"']+/.exec(message)?.[0];
+    return err(
+      `구글 클라우드에서 ${service} API가 '사용 안 함'으로 되어 있어서 못 읽었어요(계정 연결·체크 문제가 아니라 다시 연결해도 안 돼요). ` +
+        `도로시 앱이 쓰는 구글 클라우드 프로젝트에서 ${service} API를 [사용]으로 켜면 몇 분 뒤 바로 돼요` +
+        (link ? `: ${link}` : ': console.cloud.google.com → API 및 서비스 → 라이브러리에서 찾아 [사용].'),
+    );
+  }
   if (has('invalid_grant')) return err(`${who} 연결이 만료됐어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
   if (status === 401) return err(`${who} 로그인이 풀렸어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
   if (status === 403) return err(`${email ? `${email} 계정으로는` : '이 구글 계정으로는'} 이 ${service} 항목을 볼 권한이 없어요. 그 파일 주인 계정이 연결돼 있는지 확인해 주세요.`);
