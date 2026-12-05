@@ -35,6 +35,11 @@ TIME_PATTERNS = [
     r"^\d{4}\s*[-.]\s*\d{1,2}\s*[-.]\s*\d{1,2}\.?$",
     r"^\d{1,2}\s*월\s*\d{1,2}\s*일$",
     r"^[월화수목금토일]요일$",
+    # 바이버(영문/숫자 날짜) - 2026-12-05
+    r"^\d{1,2}\s*:\s*\d{2}\s*(AM|PM|am|pm)$",
+    r"^(Yesterday|yesterday|Today)$",
+    r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*$",
+    r"^\d{1,2}\s*[/.]\s*\d{1,2}\s*[/.]\s*\d{2,4}$",
 ]
 BADGE_RE = re.compile(r"^(\d{1,3})\s*\+?$")
 AD_PREFIXES = ("(광고)", "[광고]")
@@ -165,9 +170,9 @@ class InboxState:
             pass
 
 
-def format_line(r: ChatRow, seen: dt.datetime) -> str:
+def format_line(r: ChatRow, seen: dt.datetime, label: str = "카톡") -> str:
     unread = f" (안읽음 {r.unread})" if r.unread else ""
-    when = f"{seen:%H:%M}" + (f" / 카톡 {r.time_label}" if r.time_label else "")
+    when = f"{seen:%H:%M}" + (f" / {label} {r.time_label}" if r.time_label else "")
     return f"- {when} | {r.room} | {r.preview or '(미리보기 없음)'}{unread}"
 
 
@@ -180,18 +185,18 @@ def default_brain_dir() -> Path | None:
     return base / "_수신" if base.is_dir() else None
 
 
-def append_brain(folder: Path | None, rows: list[ChatRow], seen: dt.datetime) -> None:
+def append_brain(folder: Path | None, rows: list[ChatRow], seen: dt.datetime, label: str = "카톡") -> None:
     if not folder or not rows:
         return
     try:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{seen:%Y-%m-%d}.md"
         head = "" if path.exists() else (
-            f"# PC 카톡 수신 기록 {seen:%Y-%m-%d}\n\n"
+            f"# PC {label} 수신 기록 {seen:%Y-%m-%d}\n\n"
             "사무실 PC 발송 도우미가 채팅 목록에서 읽은 새 메시지(미리보기 첫 줄). 방을 열지 않아 긴 메시지는 앞부분만 있다.\n\n"
         )
         with path.open("a", encoding="utf-8") as f:
-            f.write(head + "".join(format_line(r, seen) + "\n" for r in rows))
+            f.write(head + "".join(format_line(r, seen, label) + "\n" for r in rows))
     except OSError:
         pass
 
@@ -320,8 +325,10 @@ class InboxWatcher:
 
     def __init__(self, api, log: Callable[[str], None], state_path: Path, brain_dir: Path | None,
                  reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
-                 now: Callable[[], dt.datetime] = dt.datetime.now):
+                 now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = ""):
         self.api = api
+        self.label = label
+        self.room_prefix = room_prefix
         self.log = log
         self.state_path = state_path
         self.state = InboxState.load(state_path)
@@ -336,7 +343,7 @@ class InboxWatcher:
             rows = self.reader(user_busy, self.log)
         except Exception as exc:
             if not self.warned:
-                self.log(f"카톡 새 메시지 확인 실패(계속 다시 시도): {exc}")
+                self.log(f"{self.label} 새 메시지 확인 실패(계속 다시 시도): {exc}")
                 self.warned = True
             return 0
         if rows is None:
@@ -346,13 +353,14 @@ class InboxWatcher:
         new = self.state.diff(rows)
         self.state.save(self.state_path)
         if first:
-            self.log(f"카톡 새 메시지 확인을 시작합니다(채팅 목록 {len(rows)}개 방 기준을 잡았습니다).")
+            self.log(f"{self.label} 새 메시지 확인을 시작합니다(채팅 목록 {len(rows)}개 방 기준을 잡았습니다).")
         if not new:
             return 0
         seen = self.now()
-        self.api.inbox([dict(asdict(r), seen_at=seen.strftime("%Y-%m-%d %H:%M:%S")) for r in new])
-        append_brain(self.brain_dir, new, seen)
-        self.log(f"💬 카톡 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
+        self.api.inbox([dict(asdict(r), room=self.room_prefix + r.room, seen_at=seen.strftime("%Y-%m-%d %H:%M:%S"))
+                        for r in new])
+        append_brain(self.brain_dir, new, seen, self.label)
+        self.log(f"💬 {self.label} 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
         return len(new)
 
 
