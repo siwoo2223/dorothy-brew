@@ -16,3 +16,17 @@ test('describeGoogleError: API 사용 안 함 → 켜는 주소까지 안내', (
   assert.match(e.message, /Gmail API가 '사용 안 함'/);
   assert.match(e.message, /https:\/\/console\.developers\.google\.com\/apis\/api\/gmail\.googleapis\.com\/overview\?project=123$/);
 });
+
+import { listAttachments } from '../src/lib/google';
+
+test('listAttachments: 파일 이름 있는 부분만', () => {
+  const part = {
+    mimeType: 'multipart/mixed',
+    parts: [
+      { mimeType: 'text/plain', body: { data: 'aGk' } },
+      { mimeType: 'application/pdf', filename: 'SOA_Nov.pdf', body: { attachmentId: 'A1', size: 1234 } },
+      { mimeType: 'multipart/related', parts: [{ mimeType: 'image/png', filename: 'logo.png', body: { attachmentId: 'A2', size: 10 } }] },
+    ],
+  };
+  assert.deepEqual(listAttachments(part).map((a) => a.attachment_id), ['A1', 'A2']);
+});

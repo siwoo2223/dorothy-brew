@@ -243,7 +243,8 @@ export async function sendDevRequest(title: string, body: string): Promise<{ num
   if (!(await readToken())) {
     throw new Error('개발 요청 연결이 아직 안 돼 있어요. 설정 → 🛠️ 개발 요청 연결에서 GitHub 토큰을 넣어 주세요. (아직 보내지 않았어요)');
   }
-  await ensureLabel();
+  // 라벨 확인·만들기가 막혀도(토큰에 라벨 권한 없음) 요청 자체는 올린다 — 라벨은 아래에서 한 번 더 붙여 본다.
+  await ensureLabel().catch((e) => logError('devRequest.ensureLabel', e instanceof Error ? e.message : String(e)));
   const res = await gh(`/repos/${DEV_REPO}/issues`, { method: 'POST', body: { title, body, labels: [DEV_LABEL] } });
   if (!res.ok) throw new Error(explain(res, '요청 보내기'));
   const j = await jsonOf<GhIssue>(res);
