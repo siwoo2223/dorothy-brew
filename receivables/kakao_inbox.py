@@ -40,6 +40,11 @@ TIME_PATTERNS = [
     r"^(Yesterday|yesterday|Today)$",
     r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*$",
     r"^\d{1,2}\s*[/.]\s*\d{1,2}\s*[/.]\s*\d{2,4}$",
+    # 2026-12-06 요청 - "바이버는 더 넓게 봐줘": 바이버가 쓰는 다른 날짜 표기
+    r"^\d{1,2}\s*\.\s*\d{1,2}\s*\.?$",  # 12. 4.
+    r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}$",  # Dec 4
+    r"^\d{1,2}\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?$",  # 4 Dec
+    r"^(오늘|어제|그저께|[월화수목금토일])$",
 ]
 BADGE_RE = re.compile(r"^(\d{1,3})\s*\+?$")
 AD_PREFIXES = ("(광고)", "[광고]")
@@ -113,6 +118,9 @@ class ChatRow:
     preview: str = ""
     time_label: str = ""
     unread: int = 0
+    top: float = 0.0  # 화면에서 방 이름 줄의 위치(밤 전체 읽기 때 방을 누르는 데 쓴다, 사이트에는 안 보냄)
+    left: float = 0.0
+    height: float = 0.0
 
 
 def _clean_room(text: str) -> str:
@@ -172,7 +180,7 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
         if not room or is_time_label(room):
             continue
         preview = " ".join(ln.text.strip() for ln in g[1:]).strip()
-        row = ChatRow(room=room, preview=preview)
+        row = ChatRow(room=room, preview=preview, top=g[0].y, left=g[0].x, height=g[0].h)
         for s in sorted((s for s in side if top <= s.y + s.h / 2 <= bottom), key=lambda s: s.y):
             if not row.time_label and is_time_label(s.text):
                 row.time_label = re.sub(r"\s+", " ", s.text.strip())
@@ -191,6 +199,20 @@ def looks_like_chat_list(rows: list[ChatRow]) -> bool:
 
 
 # ───────────────────────── 새로 온 것 고르기 ─────────────────────────
+def same_preview(a: str, b: str, similarity: float = 0.8) -> bool:
+    """글자 인식이 매번 조금씩 다르게 읽는 같은 미리보기('세요'/'세으'/'Åtl으')를 같은 것으로 본다.
+
+    2026-12-06 - 'KF - 최유미 (세부)'의 같은 메시지가 글자만 조금씩 달라 3분마다 새 메시지로 4번 올라갔다.
+    """
+    import difflib
+
+    a, b = re.sub(r"\s+", "", a or ""), re.sub(r"\s+", "", b or "")
+    if a == b:
+        return True
+    if not a or not b:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= similarity
+
 @dataclass
 class InboxState:
     """방마다 마지막으로 본 (미리보기, 시간, 안 읽은 수). 같은 것은 다시 올리지 않는다."""
@@ -208,7 +230,7 @@ class InboxState:
                 continue
             if r.preview.startswith(AD_PREFIXES):
                 continue
-            if prev is None or prev[0] != r.preview or r.unread > int(prev[2] or 0):
+            if prev is None or r.unread > int(prev[2] or 0) or not same_preview(prev[0], r.preview):
                 new.append(r)
         self.ready = True
         if len(self.rooms) > 600:  # 오래된 방 기억은 줄인다
@@ -469,7 +491,8 @@ class InboxWatcher:
         if not new:
             return 0
         seen = self.now()
-        self.api.inbox([dict(asdict(r), room=self.room_prefix + r.room, seen_at=seen.strftime("%Y-%m-%d %H:%M:%S"))
+        self.api.inbox([{**{k: v for k, v in asdict(r).items() if k not in ("top", "left", "height")},
+                         "room": self.room_prefix + r.room, "seen_at": seen.strftime("%Y-%m-%d %H:%M:%S")}
                         for r in new])
         append_brain(self.brain_dir, new, seen, self.label)
         self.log(f"💬 {self.label} 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))

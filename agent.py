@@ -18,10 +18,11 @@ sys.path.insert(0, str(ROOT))
 
 from dotenv import load_dotenv  # noqa: E402
 
-from receivables import control, envfile, kakao_inbox, lalamove, viber_inbox, self_update, user_activity  # noqa: E402
+from receivables import (  # noqa: E402
+    control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-05c"
+VERSION = "2026-12-06a"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -108,6 +109,9 @@ def main(argv: list[str]) -> int:
     if "--startup" in argv:
         install_startup()
         return 0
+    if "--night-read-now" in argv:  # 전체읽기.bat - 밤 전체 읽기를 지금 바로 한 번(2026-12-06)
+        rest = argv[argv.index("--night-read-now") + 1:]
+        return night_read.main(rest[:1])
     url, token = setup()
     # 2026-10-10 - "컴퓨터가 껐다 켜질 때 계속 (처음 설정이) 나오는데": PC 를 켠 직후엔 인터넷이 아직 안 붙어
     # 첫 연결이 '주소를 찾지 못함'(getaddrinfo)으로 실패하고, 그걸 '사이트 주소가 틀림'으로 보고 주소를 지웠다.
@@ -153,6 +157,8 @@ def main(argv: list[str]) -> int:
     inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir())
     viber = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "viber_state.json", viber_inbox.default_brain_dir(),
                                      reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ")
+    files = file_watch.FileWatcher(log, ROOT / "logs" / "files_state.json")  # 받은 파일·사진 복사 - 2026-12-06
+    night = night_read.NightReader(log)  # 새벽에 어제 대화 있던 방 전체 읽기 - 2026-12-06
     next_inbox_check = time.time() + 30
     errors = 0
     next_update_check = time.time() + 120  # 켠 직후 2분 뒤 한 번, 그 뒤로 1시간마다
@@ -172,6 +178,13 @@ def main(argv: list[str]) -> int:
                 next_inbox_check = time.time() + INBOX_CHECK_SECONDS
                 inbox.check(agent.user_busy())  # 휠·창 꺼내기는 메시지로 보내서 사람 입력으로 잡히지 않는다
                 viber.check(agent.user_busy())  # 바이버 채팅 목록도 같은 방식 - 2026-12-05
+                try:
+                    files.check()  # 화면을 건드리지 않으므로 PC 를 쓰는 중에도 한다
+                except Exception as exc:
+                    log(f"받은 파일 확인 실패(다음에 다시 시도): {exc}")
+            # 밤 전체 읽기(새벽, PC 를 안 쓸 때 한 번) - 2026-12-06
+            if agent.inbox_check:
+                night.maybe_run(agent.user_busy)
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
                 next_lalamove_check = time.time() + LALAMOVE_CHECK_SECONDS

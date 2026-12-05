@@ -137,3 +137,13 @@ def test_friends_list_still_rejected():
     friends = [OcrLine("홍길동", 600, 300, 60, 13), OcrLine("상태메시지", 600, 317, 80, 12),
                OcrLine("김철수", 600, 370, 60, 13)]
     assert not looks_like_chat_list(parse_chat_list(friends, 545, 325))
+
+
+def test_ocr_noise_same_preview_not_new():
+    # 2026-12-06 - 같은 메시지가 글자 인식만 조금씩 달라 3분마다 다시 올라가던 문제
+    st = InboxState()
+    st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세요~ 저 20kg예약할계요. 입고는 수요일품 필것 같습니다.", "어제", 7)])
+    st.ready = True
+    st.rooms["KF - 최유미 (세부)"] = ["안녕하세요~ 저 20kg예약할계요. 입고는 수요일품 필것 같습니다.", "어제", 7]
+    assert st.diff([ChatRow("KF - 최유미 (세부)", "안녕하Åtl으~ 저 20kg예약할계으. 입 고는 수요일품 필것 같습니다.", "어제", 7)]) == []
+    assert st.diff([ChatRow("KF - 최유미 (세부)", "네 감사합니다", "오후 3:01", 8)]) != []
