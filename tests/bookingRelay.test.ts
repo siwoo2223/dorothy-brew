@@ -26,3 +26,37 @@ test('relayText / bookingKey', () => {
   assert.match(full, /\n1\. 12\/4 20:15 · 오선영 · 💬 오선영 · 냉동 30kg\n/);
   assert.equal(bookingKey({ customer: '오 선영', amount: '30 kg', kind: '냉동', note: 'x' }), '오선영|30kg|냉동');
 });
+
+test('bookingRelayIfDue: PC가 못 보내면 알리고 다음 차례에 다시 넣는다', async () => {
+  const mem = new Map<string, string>();
+  const store = {
+    getItem: async (k: string) => mem.get(k) ?? null,
+    setItem: async (k: string, v: string) => { mem.set(k, v); },
+    removeItem: async (k: string) => { mem.delete(k); },
+  };
+  const { bookingRelayIfDue } = await import('../src/lib/bookingRelay');
+  const posts: string[] = [];
+  const sends: string[] = [];
+  let status = 'pending';
+  const msg = { app: '카카오톡', conversation: 'KF - 오선영 (세부)', sender: '오선영', text: '30키로 예약부탁드립니다', time: Date.parse('2026-12-05T08:00:00Z') };
+  const deps = {
+    messages: async () => [msg as never],
+    format: () => 'x',
+    ask: async () => '[{"customer":"오선영","kind":"냉동","amount":"30kg","note":"","time":"12/5 16:00","room":"KF - 오선영 (세부)"}]',
+    send: async (_room: string, text: string) => { sends.push(text); return { ok: true, via: 'PC', message: '', queuedId: 7 }; },
+    status: async () => ({ status, note: '방 못 찾음' }),
+    post: async (t: string) => { posts.push(t); },
+    store: store as never,
+  };
+  await bookingRelayIfDue(deps, new Date('2026-12-05T17:05:00+08:00'));
+  assert.equal(sends.length, 1);
+  status = 'failed';
+  await bookingRelayIfDue(deps, new Date('2026-12-05T17:40:00+08:00'));
+  assert.match(posts.at(-1) ?? '', /못 보냈어요 — 방 못 찾음/);
+  await bookingRelayIfDue(deps, new Date('2026-12-06T11:10:00+08:00'));
+  assert.equal(sends.length, 2); // 다시 넣음
+  status = 'sent';
+  await bookingRelayIfDue(deps, new Date('2026-12-06T11:40:00+08:00'));
+  await bookingRelayIfDue(deps, new Date('2026-12-06T17:05:00+08:00'));
+  assert.equal(sends.length, 2); // 보낸 건은 다시 안 보냄
+});
