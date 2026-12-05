@@ -562,7 +562,16 @@ const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 export type MailSummary = { id: string; threadId: string; from: string; subject: string; date: string; snippet: string; unread: boolean; account?: string; /** 받는 사람(보낸 메일함에서 '받을 것' 찾기용). */ to?: string };
 
-type RawPart = { mimeType: string; body?: { data?: string }; parts?: RawPart[]; headers?: { name: string; value: string }[] };
+type RawPart = { mimeType: string; filename?: string; body?: { data?: string; attachmentId?: string; size?: number }; parts?: RawPart[]; headers?: { name: string; value: string }[] };
+
+export type MailAttachment = { attachment_id: string; name: string; mimeType: string; size: number };
+
+/** 메일 속 첨부(파일 이름이 있는 부분). */
+export function listAttachments(part: RawPart, out: MailAttachment[] = []): MailAttachment[] {
+  if (part.filename && part.body?.attachmentId) out.push({ attachment_id: part.body.attachmentId, name: part.filename, mimeType: part.mimeType, size: part.body.size ?? 0 });
+  for (const p of part.parts ?? []) listAttachments(p, out);
+  return out;
+}
 type RawMessage = { id: string; threadId: string; snippet: string; labelIds?: string[]; payload: RawPart };
 
 const header = (m: RawMessage, name: string) => m.payload.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
@@ -636,7 +645,7 @@ function findBody(part: RawPart, mime: string): string | undefined {
   return undefined;
 }
 
-export async function readMail(id: string): Promise<MailSummary & { body: string }> {
+export async function readMail(id: string): Promise<MailSummary & { body: string; attachments: MailAttachment[] }> {
   const { email, realId } = routeId(id);
   const token = await tokenForEmail(email);
   const m = await api<RawMessage>(token, `${GMAIL}/messages/${realId}?format=full`, {}, email);
@@ -654,7 +663,18 @@ export async function readMail(id: string): Promise<MailSummary & { body: string
     unread: m.labelIds?.includes('UNREAD') ?? false,
     account: email || undefined,
     body: text.slice(0, 8000),
+    attachments: listAttachments(m.payload),
   };
+}
+
+/** 메일 첨부 하나를 받아 base64(표준)로. 메일 id는 readMail의 id 그대로. */
+export async function readAttachment(messageId: string, attachmentId: string): Promise<string> {
+  const { email, realId } = routeId(messageId);
+  const token = await tokenForEmail(email);
+  const a = await api<{ data?: string; size?: number }>(token, `${GMAIL}/messages/${realId}/attachments/${encodeURIComponent(attachmentId)}`, {}, email);
+  if (!a.data) throw new Error('첨부 파일 내용을 받지 못했어요.');
+  const b64 = a.data.replace(/-/g, '+').replace(/_/g, '/');
+  return b64 + '='.repeat((4 - (b64.length % 4)) % 4);
 }
 
 /** A header value on one line: a CR/LF inside To/Subject would let the text inject extra headers (Bcc:…). */
