@@ -43,19 +43,34 @@ def default_brain_dir() -> Path | None:
     return raw / "바이버" / "_수신" if raw.is_dir() else None
 
 
+def choose_window(cands: list[dict]) -> dict | None:
+    """바이버 최상위 창 후보 중 진짜 메인 창을 고른다.
+
+    2026-12-06 요청 - "아직도 ... 바이버 ... 수집이 안되고 있는데 ?":
+    예전에는 '가장 큰 창'을 골랐는데, 바이버는 화면 전체를 덮는 투명 알림 창·숨은 보조 창도 만들어서
+    그것이 잡히면 목록이 영영 안 보였다. 보이는 창 > 제목에 Viber > 도구창 아님 > 큰 창 순으로 고른다.
+    cands: {hwnd, title, visible, tool, w, h}
+    """
+    ok = [c for c in cands if c["w"] >= 300 and c["h"] >= 300]
+    if not ok:
+        return None
+
+    def score(c):
+        return (bool(c["visible"]), "viber" in (c["title"] or "").lower(), not c["tool"], c["w"] * c["h"])
+    return max(ok, key=score)
+
+
 def _viber_window() -> int | None:
-    """Viber.exe 의 가장 큰 최상위 창."""
+    """Viber.exe 의 메인 창(choose_window 기준)."""
     import win32api
     import win32con
     import win32gui
     import win32process
 
-    found: list[tuple[int, int]] = []
+    cands: list[dict] = []
 
     def visit(hwnd, _):
         try:
-            if not win32gui.GetWindowText(hwnd):
-                return True
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             h = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             try:
@@ -64,15 +79,24 @@ def _viber_window() -> int | None:
                 win32api.CloseHandle(h)
             if os.path.basename(exe).lower() != "viber.exe":
                 return True
-            l, t, r, b = win32gui.GetWindowRect(hwnd)
-            found.append(((r - l) * (b - t), hwnd))
+            title = win32gui.GetWindowText(hwnd)
+            if not title:
+                return True
+            ex = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+            if win32gui.IsIconic(hwnd):  # 최소화된 창은 원래 크기로 본다
+                _f, _s, _mn, _mx, (l, t, r, b) = win32gui.GetWindowPlacement(hwnd)
+            else:
+                l, t, r, b = win32gui.GetWindowRect(hwnd)
+            cands.append({"hwnd": hwnd, "title": title, "visible": bool(win32gui.IsWindowVisible(hwnd)),
+                          "tool": bool(ex & (win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_TRANSPARENT)),
+                          "w": r - l, "h": b - t})
         except Exception:
             pass
         return True
 
     win32gui.EnumWindows(visit, None)
-    found = [f for f in found if f[0] > 200 * 200] or found
-    return max(found)[1] if found else None
+    best = choose_window(cands)
+    return best["hwnd"] if best else None
 
 
 def _read(img, left: int, top: int, width: int):
@@ -141,7 +165,12 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
             except Exception:
                 pass
     if not looks_like_chat_list(rows):
-        log("바이버 새 메시지 확인: 바이버 창에 채팅 목록이 안 보입니다(통화·설정 화면 등).")
+        try:
+            title = win32gui.GetWindowText(main)
+        except Exception:
+            title = "?"
+        log("바이버 새 메시지 확인: 바이버 창에 채팅 목록이 안 보입니다(통화·설정 화면 등). "
+            f"[창 '{title}' {right - left}x{_bottom - top}, 글자 {len(ocr)}줄, 시간 {sum(1 for r in rows if r.time_label)}개]")
         return None
     return rows
 

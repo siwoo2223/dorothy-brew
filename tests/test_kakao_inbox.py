@@ -137,3 +137,13 @@ def test_friends_list_still_rejected():
     friends = [OcrLine("홍길동", 600, 300, 60, 13), OcrLine("상태메시지", 600, 317, 80, 12),
                OcrLine("김철수", 600, 370, 60, 13)]
     assert not looks_like_chat_list(parse_chat_list(friends, 545, 325))
+
+
+def test_same_room_ocr_noise_not_reported_again():
+    st = InboxState()
+    a = ChatRow("KF - 최유미 (세부)", "안녕하세요~ 저 20kg예약할게요. 입고는 수요일쯤 될것 같습니다.", "어제", 7)
+    st.diff([a])
+    b = ChatRow("KF - 최유미 (세부)", "안녕하세으~ 저 20kg예약할계으. 입고는 수요일품 필것 같습니다.", "어제", 7)
+    assert st.diff([b]) == []
+    c = ChatRow("KF - 최유미 (세부)", "내일 오후 2시에 보내드릴게요", "오후 3:10", 8)
+    assert st.diff([c]) == [c]

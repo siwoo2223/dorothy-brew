@@ -191,6 +191,16 @@ def looks_like_chat_list(rows: list[ChatRow]) -> bool:
 
 
 # ───────────────────────── 새로 온 것 고르기 ─────────────────────────
+def same_text(a: str | None, b: str | None) -> bool:
+    """OCR 이 같은 미리보기를 조금씩 다르게 읽는 것(세요/세으)은 같은 글로 본다(2026-12-06, 같은 방 반복 기록 방지)."""
+    import difflib
+
+    a, b = (a or "").strip(), (b or "").strip()
+    if a == b:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.75
+
+
 @dataclass
 class InboxState:
     """방마다 마지막으로 본 (미리보기, 시간, 안 읽은 수). 같은 것은 다시 올리지 않는다."""
@@ -208,7 +218,7 @@ class InboxState:
                 continue
             if r.preview.startswith(AD_PREFIXES):
                 continue
-            if prev is None or prev[0] != r.preview or r.unread > int(prev[2] or 0):
+            if prev is None or r.unread > int(prev[2] or 0) or not same_text(prev[0], r.preview):
                 new.append(r)
         self.ready = True
         if len(self.rooms) > 600:  # 오래된 방 기억은 줄인다
