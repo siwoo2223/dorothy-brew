@@ -239,11 +239,16 @@ async function runProactiveCheck(): Promise<void> {
     const lastRaw = await AsyncStorage.getItem(LAST_KEY);
     const since = lastRaw ? Number(lastRaw) : now - 3 * 60 * 60 * 1000;
     const status = await inbox.inboxStatus();
-    const [messages, calls, mail] = await Promise.all([
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const officeInbox: typeof import('./officeInbox') = require('./officeInbox');
+    const [phoneMessages, office, calls, mail] = await Promise.all([
       status.messages ? inbox.getMessages(since, 200) : Promise.resolve([] as Msg[]),
+      // 2026-12-05 - 사무실 PC 카톡 새 메시지도 같이 본다(PC 카톡 쓰는 동안 휴대폰 알림이 안 와서 놓친 문의).
+      officeInbox.fetchOfficeInbox(Math.min(72, Math.max(1, Math.ceil((now - since) / 3600000) + 1))).catch(() => null),
       proactiveOn && status.calls ? inbox.getCalls(since, 50) : Promise.resolve([] as Call[]),
       proactiveOn ? fetchUnreadMail() : Promise.resolve([] as Mail[]),
     ]);
+    const messages: Msg[] = [...phoneMessages, ...(office ? officeInbox.toMessages(office.items).filter((m) => m.time >= since) : [])];
     // 지난번에 이미 본 것은 빼고 새것만.
     seen = await readJson<string[]>(SEEN_KEY, []);
     if (!Array.isArray(seen)) seen = [];
