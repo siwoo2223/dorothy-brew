@@ -112,6 +112,11 @@ class SiteAPI:
         d = self._post({"action": "lalamove_done", "id": shipment_id, "link": link, "completed_date": completed_date})
         return {"changed": bool(d.get("changed")), "stale": bool(d.get("stale"))}
 
+    def inbox(self, items: list[dict]) -> None:
+        """2026-12-05 - PC 카톡 채팅 목록에서 읽은 새 메시지 올리기(도로시 브리핑·챙김용)."""
+        if items:
+            self._post({"action": "inbox", "items": items})
+
     def send_names(self, tab: str, exact: bool, names: list[str], error: str = "") -> None:
         self._post({"action": "names", "tab": tab, "exact": exact, "names": names, "error": error})
 
@@ -215,6 +220,7 @@ class Agent:
         self.auto_update = True
         self.update_requested = False
         self.lalamove_check = True
+        self.inbox_check = True
         self.waiting_logged = False
 
     def user_busy(self) -> bool:
@@ -244,6 +250,7 @@ class Agent:
         # 자동 업데이트: 사이트 설정(auto_update) / 「지금 업데이트」 요청 - agent.py 가 묶음 사이에 처리한다
         self.auto_update = str(settings.get("auto_update", "1")) != "0"
         self.lalamove_check = str(settings.get("lalamove_check", "1")) != "0"
+        self.inbox_check = str(settings.get("inbox_check", "1")) != "0"
         self.update_requested = self.update_requested or bool(data.get("update_request"))
         if str(settings.get("idle_seconds", "")).strip().isdigit():
             self.need_idle = float(settings["idle_seconds"])
