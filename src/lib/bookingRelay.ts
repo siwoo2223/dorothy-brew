@@ -205,7 +205,7 @@ export function defaultRelayDeps(ask: RelayDeps['ask'], post: RelayDeps['post'])
             const target = pick.exact;
             if (!target) why = `사무실 PC 카톡 목록에 "${room}" 방이 없어요${pick.candidates.length ? `(비슷한 방: ${pick.candidates.map((c) => c.room).join(', ')})` : ''}`;
             else {
-              const s = await office.officeSend(target.room, text, clientId);
+              const s = await office.officeSend(target.room, text, clientId, { auto: true });
               if (s.ok) return { ok: true, via: '사무실 PC 카톡 보낼 줄에 넣음 — 20분 안에 나가요', message: '', queuedId: s.id };
               why = s.message.replace(/\n/g, ' ');
             }

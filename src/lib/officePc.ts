@@ -47,7 +47,7 @@ export function agentLabel(a: OfficeAgent): string {
   if (a.stopped) return '관리자 화면에서 카톡 발송 「중지」 상태 — 보내지 않아요';
   if (!a.online) return `PC 꺼짐 — ${a.seen_at ? `마지막 확인 ${a.seen_at.slice(5, 16)}` : '연결된 적 없음'}`;
   const parts = [`PC 켜짐(${agoLabel(a.age_sec) || '방금'} 확인)`];
-  if (a.quiet) parts.push(`쉬는 시간(${a.quiet_hours}) — 지금은 안 보냄`);
+  if (a.quiet) parts.push(`쉬는 시간(${a.quiet_hours}) — 자동 발송은 쉬고, 사장님이 [보내기]를 누른 건 바로 보냄`);
   if (a.busy) parts.push('PC를 사람이 쓰는 중이면 끝날 때까지 기다림');
   if (a.queue > 0) parts.push(`앞에 ${a.queue}건 대기`);
   parts.push(`${a.expire_min || 20}분 안에 못 보내면 취소`);
@@ -95,10 +95,13 @@ export async function officeSendStatus(id: number): Promise<{ status: string; no
   return { status: r.status ?? '', note: r.note ?? '' };
 }
 
-/** 사장님이 카드의 [보내기]를 누른 뒤에만 부른다. clientId = 카드 id(두 번 눌러도 한 번만). */
-export async function officeSend(room: string, text: string, clientId: string): Promise<{ ok: boolean; message: string; id?: number; expiresAt?: string; agent?: OfficeAgent }> {
+/**
+ * 사장님이 카드의 [보내기]를 누른 뒤에만 부른다. clientId = 카드 id(두 번 눌러도 한 번만).
+ * auto = 앱이 스스로 보내는 것(예약 요청 자동 전달 등) — 서버가 쉬는 시간을 지킨다. 사장님이 누른 건 쉬는 시간에도 보낸다.
+ */
+export async function officeSend(room: string, text: string, clientId: string, opts: { auto?: boolean } = {}): Promise<{ ok: boolean; message: string; id?: number; expiresAt?: string; agent?: OfficeAgent }> {
   const r = await companyCall<{ id?: number; expires_at?: string; agent?: OfficeAgent; suggest?: string[] }>(FILE, {
-    body: { action: 'send', room, text, client_id: clientId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) },
+    body: { action: 'send', room, text, client_id: clientId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40), ...(opts.auto ? { auto: true } : {}) },
   });
   if (!r.ok) {
     const near = r.suggest?.length ? `\n비슷한 방: ${r.suggest.join(', ')}` : '';
