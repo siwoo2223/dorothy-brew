@@ -18,12 +18,13 @@ sys.path.insert(0, str(ROOT))
 
 from dotenv import load_dotenv  # noqa: E402
 
-from receivables import control, envfile, lalamove, self_update, user_activity  # noqa: E402
+from receivables import control, envfile, kakao_inbox, lalamove, self_update, user_activity  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-11-21a"
+VERSION = "2026-12-05a"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
+INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
 POLL_SECONDS = 20
 LOG_FILE = ROOT / "logs" / "agent.log"
 STARTUP_NAME = "KF카톡발송도우미.bat"
@@ -149,6 +150,8 @@ def main(argv: list[str]) -> int:
                   idle_seconds=user_activity.idle_seconds, input_tick=user_activity.last_input_tick)
     log(f"사이트 {url} 에 연결됐습니다. {POLL_SECONDS}초마다 보낼 메시지를 확인합니다. (끄려면 이 창을 닫으세요)")
     log("PC 를 쓰는 중에는 기다렸다가, 마우스·키보드를 잠시(기본 60초) 안 쓰면 보냅니다. 보내는 중에 손을 대면 바로 멈춥니다.")
+    inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir())
+    next_inbox_check = time.time() + 30
     errors = 0
     next_update_check = time.time() + 120  # 켠 직후 2분 뒤 한 번, 그 뒤로 1시간마다
     next_lalamove_check = time.time() + 60
@@ -162,6 +165,10 @@ def main(argv: list[str]) -> int:
             if n:
                 log("이번 묶음을 끝냈습니다.")
                 continue  # 남은 것이 있을 수 있으니 바로 다시 확인
+            # 카톡 새 메시지 확인(보내는 일이 없을 때, 3분마다) - 2026-12-05
+            if agent.inbox_check and time.time() >= next_inbox_check:
+                next_inbox_check = time.time() + INBOX_CHECK_SECONDS
+                inbox.check(agent.user_busy())  # 휠·창 꺼내기는 메시지로 보내서 사람 입력으로 잡히지 않는다
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
                 next_lalamove_check = time.time() + LALAMOVE_CHECK_SECONDS

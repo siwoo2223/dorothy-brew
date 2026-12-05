@@ -1,0 +1,361 @@
+"""PC 카카오톡 채팅 목록에서 새로 온 메시지를 읽어 사이트(→ 도로시)로 보낸다.
+
+2026-12-05 요청 - "카톡 어제 저녁에 들어왔던건데 왜 오늘 아침에 브리핑이 안되었던거야" / "컴퓨터는 항시 켜져있는데":
+PC 카톡을 쓰는 동안에는 휴대폰에 카톡 알림이 안 와서 도로시(휴대폰 알림을 읽음)가 놓친다.
+그래서 항상 켜져 있는 사무실 PC 에서 채팅 목록을 몇 분마다 읽어, 안 읽은 표시가 새로 생긴 방을 사이트에 올린다.
+
+- 방을 열지 않는다(목록만 읽음) → 상대 화면의 '1'이 지워지지 않는다.
+- 목록 창을 그림으로 찍어 글자 인식(OCR)한다. 다른 창에 가려져 있어도 PrintWindow 로 찍고,
+  창이 트레이에 숨겨져 있거나 최소화돼 있으면 PC 를 안 쓸 때만 잠깐 꺼냈다가 원래대로 돌려놓는다.
+- 카톡이 맨 앞 창이고 사람이 쓰는 중이면 건드리지 않는다.
+- 같은 방·같은 미리보기는 한 번만 올린다(마지막 상태를 logs/inbox_state.json 에 기억).
+- Leo-Brain 원본 폴더(raw/카카오톡/_수신)가 있으면 하루 파일에 한 줄씩 덧붙인다(밤 정리 작업이 읽는다).
+
+순수 함수(parse_chat_list, InboxState.diff, format_line)는 tests/test_kakao_inbox.py.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .kakao_names import OcrLine, clean_name
+
+# ───────────────────────── 목록 글자 → 방 줄 ─────────────────────────
+TIME_PATTERNS = [
+    r"^(오전|오후)\s*\d{1,2}\s*[:;.]\s*\d{2}$",
+    r"^\d{1,2}\s*:\s*\d{2}$",
+    r"^(어제|그저께)$",
+    r"^\d{4}\s*[-.]\s*\d{1,2}\s*[-.]\s*\d{1,2}\.?$",
+    r"^\d{1,2}\s*월\s*\d{1,2}\s*일$",
+    r"^[월화수목금토일]요일$",
+]
+BADGE_RE = re.compile(r"^(\d{1,3})\s*\+?$")
+AD_PREFIXES = ("(광고)", "[광고]")
+
+
+def is_time_label(text: str) -> bool:
+    t = text.strip()
+    return any(re.match(p, t) for p in TIME_PATTERNS)
+
+
+def badge_count(text: str) -> int | None:
+    m = BADGE_RE.match(text.strip().replace("O", "0").replace("o", "0"))
+    return int(m.group(1)) if m else None
+
+
+@dataclass
+class ChatRow:
+    room: str
+    preview: str = ""
+    time_label: str = ""
+    unread: int = 0
+
+
+def _clean_room(text: str) -> str:
+    text = clean_name(text)
+    text = re.sub(r"\s+\d{1,4}$", "", text)  # 단체방 인원수 '기나글로벌 15'
+    text = re.sub(r"^[0OoＯ○◎@]\s+", "", text)  # 오픈채팅·채널 아이콘을 글자로 읽은 것
+    return text.strip()
+
+
+def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[ChatRow]:
+    """채팅 목록 창의 OCR 줄들 → 방마다 (이름, 미리보기, 시간, 안 읽은 수).
+
+    카톡 채팅 목록 한 줄: 왼쪽 사진 | [굵은 방 이름 + 인원수] 아래 [미리보기 1~2줄] | 오른쪽 위 시간, 그 아래 빨간 숫자.
+    이름 칸(가장 많은 줄이 시작하는 x)의 줄들을 간격으로 묶어 방을 나누고, 오른쪽 칸의 시간·숫자를 높이로 짝짓는다.
+    """
+    if not lines:
+        return []
+    right_edge = left + width * 0.78
+    body = [ln for ln in lines if ln.x < right_edge]
+    side = [ln for ln in lines if ln.x >= right_edge]
+    if not body:
+        return []
+    buckets: dict[int, int] = {}
+    for ln in body:
+        k = round(ln.x / 5)
+        buckets[k] = buckets.get(k, 0) + 1
+    column_x = max(buckets.items(), key=lambda kv: (kv[1], -kv[0]))[0] * 5
+    column = sorted((ln for ln in body if abs(ln.x - column_x) <= max(width * 0.04, 8)), key=lambda ln: ln.y)
+    if not column:
+        return []
+    heights = sorted(ln.h for ln in column)
+    line_h = heights[len(heights) // 2] or 10
+
+    groups: list[list[OcrLine]] = []
+    prev_bottom = None
+    for ln in column:
+        if prev_bottom is None or ln.y - prev_bottom > line_h * 0.9:
+            groups.append([ln])
+        else:
+            groups[-1].append(ln)
+        prev_bottom = ln.y + ln.h
+
+    rows: list[ChatRow] = []
+    for i, g in enumerate(groups):
+        top = g[0].y - line_h * 0.6
+        bottom = (groups[i + 1][0].y - line_h * 0.3) if i + 1 < len(groups) else g[-1].y + g[-1].h + line_h * 1.5
+        room = _clean_room(g[0].text)
+        if not room or is_time_label(room):
+            continue
+        preview = " ".join(ln.text.strip() for ln in g[1:]).strip()
+        row = ChatRow(room=room, preview=preview)
+        for s in sorted((s for s in side if top <= s.y + s.h / 2 <= bottom), key=lambda s: s.y):
+            if not row.time_label and is_time_label(s.text):
+                row.time_label = re.sub(r"\s+", " ", s.text.strip())
+            else:
+                n = badge_count(s.text)
+                if n is not None and not row.unread:
+                    row.unread = n
+        rows.append(row)
+    return rows
+
+
+def looks_like_chat_list(rows: list[ChatRow]) -> bool:
+    """친구 목록이 아니라 채팅 목록인지(시간이 붙은 줄이 둘 이상)."""
+    return sum(1 for r in rows if r.time_label) >= 2
+
+
+# ───────────────────────── 새로 온 것 고르기 ─────────────────────────
+@dataclass
+class InboxState:
+    """방마다 마지막으로 본 (미리보기, 시간, 안 읽은 수). 같은 것은 다시 올리지 않는다."""
+
+    rooms: dict[str, list] = field(default_factory=dict)
+    ready: bool = False  # 첫 번째 읽기는 기준만 잡는다(켜자마자 예전 안 읽음이 한꺼번에 쏟아지지 않게)
+
+    def diff(self, rows: list[ChatRow]) -> list[ChatRow]:
+        new: list[ChatRow] = []
+        for r in rows:
+            prev = self.rooms.get(r.room)
+            cur = [r.preview, r.time_label, r.unread]
+            self.rooms[r.room] = cur
+            if not self.ready or r.unread <= 0:
+                continue
+            if r.preview.startswith(AD_PREFIXES):
+                continue
+            if prev is None or prev[0] != r.preview or r.unread > int(prev[2] or 0):
+                new.append(r)
+        self.ready = True
+        if len(self.rooms) > 600:  # 오래된 방 기억은 줄인다
+            for k in list(self.rooms)[: len(self.rooms) - 600]:
+                del self.rooms[k]
+        return new
+
+    @classmethod
+    def load(cls, path: Path) -> "InboxState":
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            return cls(rooms=dict(d.get("rooms") or {}), ready=bool(d.get("ready")))
+        except (OSError, ValueError):
+            return cls()
+
+    def save(self, path: Path) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(asdict(self), ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def format_line(r: ChatRow, seen: dt.datetime) -> str:
+    unread = f" (안읽음 {r.unread})" if r.unread else ""
+    when = f"{seen:%H:%M}" + (f" / 카톡 {r.time_label}" if r.time_label else "")
+    return f"- {when} | {r.room} | {r.preview or '(미리보기 없음)'}{unread}"
+
+
+def default_brain_dir() -> Path | None:
+    """Leo-Brain 원본 카톡 폴더 아래 _수신. .env 의 KF_BRAIN_INBOX_DIR 가 있으면 그것(빈 값이면 끔)."""
+    env = os.getenv("KF_BRAIN_INBOX_DIR")
+    if env is not None:
+        return Path(env) if env.strip() else None
+    base = Path(r"G:\내 드라이브\LEO\Leo-Brain\raw\카카오톡")
+    return base / "_수신" if base.is_dir() else None
+
+
+def append_brain(folder: Path | None, rows: list[ChatRow], seen: dt.datetime) -> None:
+    if not folder or not rows:
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{seen:%Y-%m-%d}.md"
+        head = "" if path.exists() else (
+            f"# PC 카톡 수신 기록 {seen:%Y-%m-%d}\n\n"
+            "사무실 PC 발송 도우미가 채팅 목록에서 읽은 새 메시지(미리보기 첫 줄). 방을 열지 않아 긴 메시지는 앞부분만 있다.\n\n"
+        )
+        with path.open("a", encoding="utf-8") as f:
+            f.write(head + "".join(format_line(r, seen) + "\n" for r in rows))
+    except OSError:
+        pass
+
+
+# ───────────────────────── Windows: 목록 창 찍기 ─────────────────────────
+def _capture_window(hwnd: int):
+    """창을 그림으로(다른 창에 가려져 있어도). 실패하거나 까만 그림이면 None."""
+    import ctypes
+
+    import win32gui
+    import win32ui
+    from PIL import Image
+
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    w, h = right - left, bottom - top
+    if w <= 0 or h <= 0:
+        return None
+    hdc = win32gui.GetWindowDC(hwnd)
+    src = win32ui.CreateDCFromHandle(hdc)
+    mem = src.CreateCompatibleDC()
+    bmp = win32ui.CreateBitmap()
+    bmp.CreateCompatibleBitmap(src, w, h)
+    mem.SelectObject(bmp)
+    try:
+        ok = ctypes.windll.user32.PrintWindow(hwnd, mem.GetSafeHdc(), 2)  # PW_RENDERFULLCONTENT
+        img = Image.frombuffer("RGB", (w, h), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1) if ok else None
+    finally:
+        win32gui.DeleteObject(bmp.GetHandle())
+        mem.DeleteDC()
+        src.DeleteDC()
+        win32gui.ReleaseDC(hwnd, hdc)
+    if img is None or img.convert("L").getextrema()[1] < 40:  # 거의 까만 그림 = 못 찍음
+        return None
+    return img
+
+
+def _ocr_image(img, left: int, top: int) -> list[OcrLine]:
+    import asyncio
+
+    from PIL import Image, ImageOps
+    from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.storage.streams import DataWriter
+
+    from .kakao_names import _korean_ocr_engine
+
+    engine = _korean_ocr_engine()
+    scale = 3
+    g = ImageOps.autocontrast(ImageOps.grayscale(img))
+    g = g.resize((g.width * scale, g.height * scale), Image.LANCZOS).convert("RGBA")
+
+    async def recognize():
+        writer = DataWriter()
+        writer.write_bytes(g.tobytes())
+        bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.RGBA8, g.width, g.height)
+        return await engine.recognize_async(bitmap)
+
+    out = []
+    for line in asyncio.run(recognize()).lines:
+        rects = [w.bounding_rect for w in line.words]
+        if not rects:
+            continue
+        x0 = min(r.x for r in rects)
+        y0 = min(r.y for r in rects)
+        x1 = max(r.x + r.width for r in rects)
+        y1 = max(r.y + r.height for r in rects)
+        out.append(OcrLine(line.text, left + x0 / scale, top + y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale))
+    return out
+
+
+def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
+    """PC 카톡 채팅 목록 맨 위 화면을 읽는다. 지금 읽으면 안 되면(사람이 카톡을 쓰는 중 등) None."""
+    import win32con
+    import win32gui
+
+    from .kakao_names import _dpi_aware, _keep_on_top, _list_window, _main_window, _scroll
+
+    _dpi_aware()
+    main = _main_window()
+    fg = win32gui.GetForegroundWindow()
+    if user_busy and fg == main:
+        return None  # 사장님이 카톡 창을 쓰는 중
+    placement = win32gui.GetWindowPlacement(main)[1]
+    hidden = not win32gui.IsWindowVisible(main)
+    minimized = placement == win32con.SW_SHOWMINIMIZED or win32gui.IsIconic(main)
+    if (hidden or minimized) and user_busy:
+        return None  # 꺼내면 화면이 바뀐다 - 손을 뗄 때 읽는다
+    shown = False
+    try:
+        if hidden or minimized:
+            _keep_on_top(main, True)
+            shown = True
+        lst = _list_window(main)
+        if fg != main:  # 보고 있지 않을 때만 맨 위로 올린다(보는 중이면 그 화면 그대로 읽음)
+            for _ in range(5):
+                _scroll(lst, 15)
+            time.sleep(0.4)
+        img = _capture_window(lst)
+        left, top, right, _bottom = win32gui.GetWindowRect(lst)
+        if img is None:
+            if user_busy:
+                return None
+            from PIL import ImageGrab
+
+            _keep_on_top(main, True)
+            shown = True
+            img = ImageGrab.grab(bbox=win32gui.GetWindowRect(lst), all_screens=True)
+        rows = parse_chat_list(_ocr_image(img, left, top), left, right - left)
+    finally:
+        if shown:
+            _keep_on_top(main, False)
+            try:
+                if hidden:
+                    win32gui.ShowWindow(main, win32con.SW_HIDE)
+                elif minimized:
+                    win32gui.ShowWindow(main, win32con.SW_MINIMIZE)
+            except Exception:
+                pass
+    if not looks_like_chat_list(rows):
+        log("카톡 새 메시지 확인: 지금 카톡 창이 '채팅' 목록이 아닌 것 같습니다(친구 목록 등). 채팅 탭을 눌러 두세요.")
+        return None
+    return rows
+
+
+class InboxWatcher:
+    """agent.py 가 몇 분마다 check() 를 부른다."""
+
+    def __init__(self, api, log: Callable[[str], None], state_path: Path, brain_dir: Path | None,
+                 reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
+                 now: Callable[[], dt.datetime] = dt.datetime.now):
+        self.api = api
+        self.log = log
+        self.state_path = state_path
+        self.state = InboxState.load(state_path)
+        self.brain_dir = brain_dir
+        self.reader = reader or read_chat_list_windows
+        self.now = now
+        self.warned = False
+
+    def check(self, user_busy: bool) -> int:
+        """반환: 새로 올린 방 수(못 읽었으면 0)."""
+        try:
+            rows = self.reader(user_busy, self.log)
+        except Exception as exc:
+            if not self.warned:
+                self.log(f"카톡 새 메시지 확인 실패(계속 다시 시도): {exc}")
+                self.warned = True
+            return 0
+        if rows is None:
+            return 0
+        self.warned = False
+        first = not self.state.ready
+        new = self.state.diff(rows)
+        self.state.save(self.state_path)
+        if first:
+            self.log(f"카톡 새 메시지 확인을 시작합니다(채팅 목록 {len(rows)}개 방 기준을 잡았습니다).")
+        if not new:
+            return 0
+        seen = self.now()
+        self.api.inbox([dict(asdict(r), seen_at=seen.strftime("%Y-%m-%d %H:%M:%S")) for r in new])
+        append_brain(self.brain_dir, new, seen)
+        self.log(f"💬 카톡 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
+        return len(new)
+
+
+if sys.platform != "win32":  # 다른 OS 에서는 읽지 않는다(테스트는 reader 를 바꿔 끼운다)
+    def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:  # noqa: F811
+        return None
