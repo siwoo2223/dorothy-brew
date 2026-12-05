@@ -88,6 +88,13 @@ export async function officeRooms(q = ''): Promise<{ rooms: OfficeRoom[]; total:
   return { rooms: r.rooms ?? [], total: r.total ?? 0, agent: r.agent, blocked: r.blocked ?? '', namesReadAt: r.names_read_at ?? null };
 }
 
+/** 보낼 줄에 넣은 것의 결과: sent=보냄, failed/cancelled=못 보냄, 그 외=아직. */
+export async function officeSendStatus(id: number): Promise<{ status: string; note: string }> {
+  const r = await companyCall<{ status?: string; note?: string }>(FILE, { params: { action: 'status', id: String(id) } });
+  if (!r.ok) throw new Error(r.message || '발송 결과를 못 읽었어요.');
+  return { status: r.status ?? '', note: r.note ?? '' };
+}
+
 /** 사장님이 카드의 [보내기]를 누른 뒤에만 부른다. clientId = 카드 id(두 번 눌러도 한 번만). */
 export async function officeSend(room: string, text: string, clientId: string): Promise<{ ok: boolean; message: string; id?: number; expiresAt?: string; agent?: OfficeAgent }> {
   const r = await companyCall<{ id?: number; expires_at?: string; agent?: OfficeAgent; suggest?: string[] }>(FILE, {
