@@ -79,6 +79,12 @@ FRIEND_HEADER = re.compile(r"^\W*(친\s*구|즐겨\s*찾기|내\s*프로필|채�
 
 def has_fail_marks(img, scale: float = 1.0) -> bool:
     """채팅방 화면 그림에 카톡 '전송 실패' 표시(흰 상자 안의 빨간 ✕)가 있는지. 빨간 점 중 둘레가 흰색인 것이 몇 개 이상."""
+    return bool(find_fail_marks(img, scale))
+
+
+def find_fail_marks(img, scale: float = 1.0) -> list[tuple[int, int]]:
+    """카톡 '전송 실패' 표시(↻ ✕)마다 ✕ 의 가운데 좌표(그림 안 좌표). 위에서 아래 순서.
+    2026-12-05 - 실패한 사진을 ↻(다시 보내기)로 다시 보내려고 위치까지 돌려준다."""
     img = img.convert("RGB")
     w, h = img.size
     px = img.load()
@@ -101,7 +107,7 @@ def has_fail_marks(img, scale: float = 1.0) -> bool:
                         return True
         return False
 
-    hits = 0
+    hits = []
     for y in range(d, h - d, 2):
         for x in range(d, w - d, 2):
             r, g, b = px[x, y]
@@ -109,10 +115,18 @@ def has_fail_marks(img, scale: float = 1.0) -> bool:
                 ring = [(x + d, y), (x - d, y), (x, y + d), (x, y - d),
                         (x + d, y + d), (x - d, y - d), (x + d, y - d), (x - d, y + d)]
                 if sum(white(a, c) for a, c in ring) >= 6 and retry_left(x, y):
-                    hits += 1
-                    if hits >= 3:
-                        return True
-    return False
+                    hits.append((x, y))
+    # 가까운 점끼리 묶어 표시 하나로(빨간 점이 3개 이상 모인 묶음만 진짜 ✕ 로 본다)
+    groups: list[list[tuple[int, int]]] = []
+    near = int(16 * scale)
+    for x, y in hits:
+        for g in groups:
+            if abs(g[0][0] - x) <= near and abs(g[0][1] - y) <= near:
+                g.append((x, y))
+                break
+        else:
+            groups.append([(x, y)])
+    return [(sum(p[0] for p in g) // len(g), sum(p[1] for p in g) // len(g)) for g in groups if len(g) >= 3]
 
 
 def find_line(lines, want: str, exact: bool = False, below: float | None = None):
@@ -1587,9 +1601,45 @@ class Win32KakaoDriver:
             scale = __import__("ctypes").windll.user32.GetDpiForWindow(chat) / 96.0
         except Exception:
             scale = 1.0
-        if has_fail_marks(img, scale):
-            self._log("채팅방에 카톡 '전송 실패'(↻ ✕) 표시가 보임")
+        marks = find_fail_marks(img, scale)
+        self._fail_marks = [(left + x, top + y) for x, y in marks]
+        self._fail_scale = scale
+        if marks:
+            self._log(f"채팅방에 카톡 '전송 실패'(↻ ✕) 표시가 보임({len(marks)}곳)")
             return True
+        return False
+
+    def retry_failed(self, chat) -> bool:
+        """2026-12-05 - "사진이 계속 안 나가는데 18개 정도": 큰 사진이 카톡 업로드 중 실패해 ↻ ✕ 가 붙은 경우, 바로 옆 ↻(다시 보내기)를
+        눌러 다시 보낸다(최대 2번). 다시 확인해 표시가 사라졌으면 True."""
+        _, win32con, win32gui = self._w()
+        for attempt in (1, 2):
+            marks = list(getattr(self, "_fail_marks", []))
+            if not marks:
+                return True
+            sc = getattr(self, "_fail_scale", 1.0)
+            for x, y in marks:
+                self._raise_chat(chat)
+                before = self._kakao_windows()
+                self._click_at(x - 22 * sc, y)  # ✕ 왼쪽의 ↻
+                time.sleep(1.0)
+                # '다시 보낼까요?' 같은 확인 창이 뜨면 확인/전송을 누른다
+                dlg = next((h for h in self._kakao_windows() if h not in before and h != chat), 0)
+                if dlg:
+                    try:
+                        from .kakao_names import ocr_all_lines
+                        lines = ocr_all_lines(dlg)
+                        btn = next((b for b in (find_line(lines, w, exact=True) for w in ("확인", "재전송", "전송", "다시 보내기")) if b), None)
+                        if btn:
+                            self._click_at(btn.x + btn.w / 2, btn.y + btn.h / 2)
+                        else:
+                            self._key(win32con.VK_RETURN)
+                    except Exception as exc:
+                        self._log(f"다시 보내기 확인 창 처리 실패: {exc}")
+            self._log(f"전송 실패 표시 {len(marks)}곳에서 ↻(다시 보내기)를 누름({attempt}번째)")
+            time.sleep(8.0 + 2.0 * len(marks))  # 다시 올라가는 시간
+            if not self.send_failed_marks(chat):
+                return True
         return False
 
     def _seen_in_chat(self, chat, text: str) -> bool:
@@ -1856,7 +1906,9 @@ class KakaoPCSender:
                 note += f" ⚠️ 첨부 실패: {exc}"
         if hasattr(self.driver, "send_failed_marks"):
             time.sleep(2.5)  # 카톡이 보내기를 끝내고 실패면 ↻ ✕ 를 띄울 시간
-            if self.driver.send_failed_marks(chat):
+            if self.driver.send_failed_marks(chat) and hasattr(self.driver, "retry_failed") and self.driver.retry_failed(chat):
+                note += " (카톡 '전송 실패'가 떠서 ↻ 다시 보내기로 전송됨)"
+            elif self.driver.send_failed_marks(chat):
                 self._close(chat)
                 return SendResult(m.key, m.to, False,
                                   f"{where}'{name}': 카톡 화면에 '전송 실패'(↻ ✕) 표시 - 카톡 인터넷 연결을 확인하고 다시 보내 주세요"
