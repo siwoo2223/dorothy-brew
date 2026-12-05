@@ -516,6 +516,8 @@ export default function Chat() {
    * 받아쓴 말을 입력칸 끝에 붙인다(보내지 않음). audioUri를 주면 회사 Gemini가 뒤에서 다듬고,
    * 사장님이 아직 안 고쳤을 때만 바꿔 넣는다. 입력칸 길게 누르기·🎤 받아쓰기·아래 고정 입력창이 같이 쓴다.
    */
+  // 이번에 보낼 말이 음성 받아쓰기였는지(도로시가 오인식을 문맥으로 바로잡게 알려 준다).
+  const dictatedRef = useRef(false);
   const putVoiceInDraft = (said: string, audioUri?: string | null) => {
     const prev = draftRef.current;
     const next = (prev.trim() ? prev.replace(/\s*$/, '') + ' ' : '') + said;
@@ -549,6 +551,7 @@ export default function Chat() {
         const refine = !!audioUri && companyConfigured() && getState().voiceHiAccuracy;
         if (fromHold && getState().voiceAutoSend) {
           if (!refine) {
+            dictatedRef.current = true;
             sendRef.current(said);
             return;
           }
@@ -557,6 +560,7 @@ export default function Chat() {
           refineVoice(said, audioUri!, 2500).then((better) => {
             setTranscribing(false);
             setPendingVoice('');
+            dictatedRef.current = true;
             sendRef.current(better ?? said);
           });
           return;
@@ -1165,8 +1169,11 @@ export default function Chat() {
       // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
       const scope = getChatScope();
       const scoped = scope?.context;
+      const dictated = dictatedRef.current || voiceReply;
+      dictatedRef.current = false;
       const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
+        dictated,
         extra: [extra, scoped].filter(Boolean).join('\n\n') || undefined,
         images: imgs.length ? imgs.map((i) => ({ base64: i.base64, mediaType: i.mediaType })) : undefined,
         documents: docs.length ? docs : undefined,
@@ -1578,6 +1585,7 @@ export default function Chat() {
     const base = voiceBase.current;
     voiceBase.current = null;
     const sent = draft;
+    dictatedRef.current = !!base;
     if (base && base.trim() !== sent.trim()) {
       recordCorrections(base, sent)
         .then((learned) => {
