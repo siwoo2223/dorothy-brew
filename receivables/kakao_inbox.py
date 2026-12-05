@@ -55,6 +55,58 @@ def badge_count(text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+_TIME_CORE = (r"(?:오전|오후)\s*\d{1,2}\s*[:;.]\s*\d{2}|\d{1,2}\s*:\s*\d{2}(?:\s*(?:AM|PM|am|pm))?|어제|그저께"
+              r"|Yesterday|yesterday|Today|\d{4}\s*[-.]\s*\d{1,2}\s*[-.]\s*\d{1,2}\.?|\d{1,2}\s*월\s*\d{1,2}\s*일"
+              r"|\d{1,2}\s*[/.]\s*\d{1,2}\s*[/.]\s*\d{2,4}")
+TRAIL_TIME_RE = re.compile(r"^(.*?\S)\s+(" + _TIME_CORE + r")$")
+TRAIL_BADGE_RE = re.compile(r"^(.*\S)\s+(\d{1,3}\+?)$")
+
+
+def split_by_gaps(words: list[OcrLine], gap_factor: float = 2.2) -> list[OcrLine]:
+    """OCR 한 줄 안의 낱말들을 큰 빈칸에서 끊는다.
+
+    2026-12-05 요청 - "채팅목록이 다 있는데 왜 못한걸까 ?":
+    Windows OCR 은 같은 높이의 '방 이름'과 오른쪽 끝 '시간'(또는 미리보기와 빨간 숫자)을 한 줄로 붙여 읽을 때가 있다.
+    그러면 시간이 따로 안 잡혀 채팅 목록이 아니라고 잘못 판단했다. 낱말 사이가 글자 높이의 몇 배 이상 벌어지면 다른 칸으로 본다.
+    """
+    if not words:
+        return []
+    words = sorted(words, key=lambda w: w.x)
+    hs = sorted(w.h for w in words)
+    h = hs[len(hs) // 2] or 10
+    segs: list[list[OcrLine]] = [[words[0]]]
+    for w in words[1:]:
+        prev = segs[-1][-1]
+        if w.x - (prev.x + prev.w) > h * gap_factor:
+            segs.append([w])
+        else:
+            segs[-1].append(w)
+    out = []
+    for g in segs:
+        x0, y0 = min(w.x for w in g), min(w.y for w in g)
+        x1, y1 = max(w.x + w.w for w in g), max(w.y + w.h for w in g)
+        out.append(OcrLine(" ".join(w.text for w in g), x0, y0, x1 - x0, y1 - y0))
+    return out
+
+
+def split_merged(lines: list[OcrLine], left: float, width: float) -> list[OcrLine]:
+    """낱말 위치를 모를 때를 위한 두 번째 안전장치: 줄 끝에 붙은 시간·숫자를 떼어 오른쪽 칸 줄로 만든다."""
+    out: list[OcrLine] = []
+    for ln in lines:
+        text = ln.text.strip()
+        m = TRAIL_TIME_RE.match(text)
+        if not m and ln.x + ln.w >= left + width * 0.75:
+            m = TRAIL_BADGE_RE.match(text)
+        if not m or is_time_label(text):
+            out.append(ln)
+            continue
+        head, tail = m.group(1), m.group(2)
+        tail_w = min(ln.w * 0.5, len(tail) * ln.h * 0.65)  # 시간·숫자는 오른쪽 끝에 붙어 있다(사이 빈칸은 넓다)
+        out.append(OcrLine(head, ln.x, ln.y, max(ln.w - tail_w, 1), ln.h))
+        out.append(OcrLine(tail, ln.x + ln.w - tail_w, ln.y, tail_w, ln.h))
+    return out
+
+
 @dataclass
 class ChatRow:
     room: str
@@ -78,9 +130,18 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
     """
     if not lines:
         return []
+    lines = split_merged(lines, left, width)
     right_edge = left + width * 0.78
-    body = [ln for ln in lines if ln.x < right_edge]
-    side = [ln for ln in lines if ln.x >= right_edge]
+
+    def is_side(ln: OcrLine) -> bool:
+        # 창이 좁으면 '오후 12:07' 같은 긴 시간이 78% 선보다 왼쪽에서 시작한다 → 시간·숫자 글자는 55% 오른쪽이면 오른쪽 칸
+        if ln.x >= right_edge:
+            return True
+        t = ln.text.strip()
+        return ln.x >= left + width * 0.55 and (is_time_label(t) or badge_count(t) is not None)
+
+    side = [ln for ln in lines if is_side(ln)]
+    body = [ln for ln in lines if not is_side(ln)]
     if not body:
         return []
     buckets: dict[int, int] = {}
@@ -124,8 +185,9 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
 
 
 def looks_like_chat_list(rows: list[ChatRow]) -> bool:
-    """친구 목록이 아니라 채팅 목록인지(시간이 붙은 줄이 둘 이상)."""
-    return sum(1 for r in rows if r.time_label) >= 2
+    """친구 목록이 아니라 채팅 목록인지(시간이 붙은 줄이 둘 이상, 또는 시간 하나 + 안 읽은 숫자 하나 이상)."""
+    timed = sum(1 for r in rows if r.time_label)
+    return timed >= 2 or (timed >= 1 and any(r.unread for r in rows))
 
 
 # ───────────────────────── 새로 온 것 고르기 ─────────────────────────
@@ -202,6 +264,20 @@ def append_brain(folder: Path | None, rows: list[ChatRow], seen: dt.datetime, la
 
 
 # ───────────────────────── Windows: 목록 창 찍기 ─────────────────────────
+def topmost(hwnd: int, on: bool) -> None:
+    """창 크기·최대화 상태는 그대로 두고 잠깐 맨 앞에만 올렸다가(on) 푼다."""
+    import win32con
+    import win32gui
+
+    try:
+        flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
+        win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST if on else win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        if on:
+            time.sleep(0.4)
+    except Exception:
+        pass
+
+
 def _capture_window(hwnd: int):
     """창을 그림으로(다른 창에 가려져 있어도). 실패하거나 까만 그림이면 None."""
     import ctypes
@@ -255,15 +331,34 @@ def _ocr_image(img, left: int, top: int) -> list[OcrLine]:
 
     out = []
     for line in asyncio.run(recognize()).lines:
-        rects = [w.bounding_rect for w in line.words]
-        if not rects:
-            continue
-        x0 = min(r.x for r in rects)
-        y0 = min(r.y for r in rects)
-        x1 = max(r.x + r.width for r in rects)
-        y1 = max(r.y + r.height for r in rects)
-        out.append(OcrLine(line.text, left + x0 / scale, top + y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale))
+        words = [OcrLine(w.text, left + w.bounding_rect.x / scale, top + w.bounding_rect.y / scale,
+                         w.bounding_rect.width / scale, w.bounding_rect.height / scale) for w in line.words]
+        out.extend(split_by_gaps(words))
     return out
+
+
+DEBUG_EVERY = 1800  # 못 읽은 화면은 30분에 한 장만 남긴다
+_last_debug: dict[str, float] = {}
+
+
+def save_debug(label: str, img, lines: list[OcrLine], folder: Path | None = None) -> None:
+    """못 읽었을 때 찍은 그림과 OCR 글자를 logs/inbox_debug 에 남긴다(원인 확인용, 최근 20장만)."""
+    now = time.time()
+    if img is None or now - _last_debug.get(label, 0) < DEBUG_EVERY:
+        return
+    _last_debug[label] = now
+    try:
+        folder = folder or Path(__file__).resolve().parent.parent / "logs" / "inbox_debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{label}_{dt.datetime.now():%Y%m%d_%H%M%S}"
+        img.save(folder / f"{stem}.png")
+        (folder / f"{stem}.txt").write_text(
+            "\n".join(f"{ln.x:.0f},{ln.y:.0f},{ln.w:.0f},{ln.h:.0f} | {ln.text}" for ln in lines), encoding="utf-8")
+        for old in sorted(folder.glob("*.png"))[:-20]:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".txt").unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
@@ -303,7 +398,24 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
             _keep_on_top(main, True)
             shown = True
             img = ImageGrab.grab(bbox=win32gui.GetWindowRect(lst), all_screens=True)
-        rows = parse_chat_list(_ocr_image(img, left, top), left, right - left)
+        lines = _ocr_image(img, left, top)
+        rows = parse_chat_list(lines, left, right - left)
+        if not looks_like_chat_list(rows) and not user_busy:
+            # PrintWindow 그림이 비거나 덜 그려졌을 수 있다 → 잠깐 맨 앞에 두고 화면 그대로 한 번 더
+            from PIL import ImageGrab
+
+            if shown:
+                img = ImageGrab.grab(bbox=win32gui.GetWindowRect(lst), all_screens=True)
+            else:
+                topmost(main, True)
+                try:
+                    img = ImageGrab.grab(bbox=win32gui.GetWindowRect(lst), all_screens=True)
+                finally:
+                    topmost(main, False)
+            lines = _ocr_image(img, left, top)
+            rows = parse_chat_list(lines, left, right - left)
+            if not looks_like_chat_list(rows):
+                save_debug("kakao", img, lines)
     finally:
         if shown:
             _keep_on_top(main, False)
