@@ -26,3 +26,19 @@ def test_ignores_red_emoji_in_yellow_bubble():
     d.ellipse((140, 60, 152, 72), fill=(230, 40, 40))  # 🔴 이모지
     d.text((160, 60), "OR", fill=(60, 60, 60))
     assert not has_fail_marks(img)
+
+
+def test_finds_each_mark_position():
+    from receivables.kakao_pc import find_fail_marks
+
+    img = chat_bg()
+    d = ImageDraw.Draw(img)
+    for top in (60, 200):  # 실패한 말풍선 두 개
+        d.rounded_rectangle((60, top, 110, top + 25), 6, fill=(255, 255, 255))
+        d.ellipse((66, top + 6, 78, top + 18), outline=(90, 90, 90), width=2)
+        d.line((90, top + 7, 100, top + 17), fill=(240, 80, 50), width=2)
+        d.line((100, top + 7, 90, top + 17), fill=(240, 80, 50), width=2)
+    marks = find_fail_marks(img)
+    assert len(marks) == 2
+    for (x, y), top in zip(sorted(marks, key=lambda m: m[1]), (60, 200)):
+        assert 85 <= x <= 105 and top + 5 <= y <= top + 20
