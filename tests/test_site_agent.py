@@ -290,6 +290,8 @@ def test_same_title_ignores_dash_and_space_differences():
     assert same_title("KF - 양승태", "KF - 양승태")
     assert not same_title("KF - 유니2", "KF - 유니")
     assert not same_title("671 KF - 짱구분식", "KF - 짱구분식")
+    assert same_title("MANILA OFFICE", "manila office")
+    assert not same_title("MANILA OFFICE 2", "manila office")
 
 
 def test_same_title_ignores_spaces_around_dash():

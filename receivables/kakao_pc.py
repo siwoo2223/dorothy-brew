@@ -53,12 +53,13 @@ class KakaoDriver(Protocol):
 def same_title(a: str, b: str) -> bool:
     """카톡 창 제목과 방 이름이 같은지. 한글 조합 방식·대시 모양(–, —, －)·띄어쓰기 차이는 같은 것으로 본다.
     2026-10-09 - 사이트에는 'KF - 유진애견샵', 실제 방은 'KF-유진애견샵'(띄어쓰기 없음)이라 못 보낸 일이 있어
-    띄어쓰기는 아예 무시한다. (글자 자체가 다르면 다른 방 - 엉뚱한 방에 보내지 않기 위해 그 이상은 느슨하게 보지 않는다)"""
+    띄어쓰기는 아예 무시한다. 2026-12-05 - 사이트 목록엔 'manila office', 실제 방은 'MANILA OFFICE'라 못 보내
+    영문 대소문자도 무시한다. (글자 자체가 다르면 다른 방 - 엉뚱한 방에 보내지 않기 위해 그 이상은 느슨하게 보지 않는다)"""
     def norm(s: str) -> str:
         s = unicodedata.normalize("NFC", s or "")
         for d in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d":
             s = s.replace(d, "-")
-        return "".join(s.split())
+        return "".join(s.split()).casefold()
     return norm(a) == norm(b)
 
 
