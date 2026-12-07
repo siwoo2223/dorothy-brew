@@ -774,6 +774,46 @@ export async function fetchCompanyQuotePreview(q: {
   return d;
 }
 
+/** dorothy_report.php 옆의 다른 도로시 주소(file) + 물음표 뒤 값들. 토큰은 넣지 않는다(토큰은 늘 머리줄로만). */
+export function companyFileUrl(file: string, params: Record<string, string> = {}): string {
+  const base = endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  return qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
+}
+
+/**
+ * 토큰이 있어야 받을 수 있는 그림 한 장(예: PC 원격 조작 스크린샷)을 같은 토큰 머리줄로 받아 base64 로 돌려준다.
+ * 주소에 토큰을 넣지 않으려고 이렇게 받는다(받은 걸 폰 임시 파일로 저장해 보여 주는 건 부르는 쪽).
+ */
+export async function companyFetchBase64(file: string, params: Record<string, string>, timeoutMs = 30000): Promise<{ base64: string; mime: string }> {
+  if (!endpointUrl || !token) {
+    throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  let buf: ArrayBuffer;
+  try {
+    res = await fetch(companyFileUrl(file, params), { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'image/*' }, signal: ctrl.signal });
+    buf = await res.arrayBuffer();
+  } catch {
+    throw new Error('회사 서버에 연결할 수 없어요(인터넷 또는 응답 늦음).');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  if (res.status === 404) throw new Error('그림이 서버에 없어요(지워졌거나 아직 안 올라옴).');
+  if (!res.ok) throw new Error(`회사 서버 오류 (${res.status})`);
+  const mime = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+  if (!mime.startsWith('image/')) throw new Error('서버가 그림이 아닌 것을 보냈어요.');
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { base64: btoa(bin), mime };
+}
+
 /**
  * (wave4 PB) dorothy_report.php 옆의 다른 도로시 주소(dorothy_watch.php·dorothy_kakao_send.php·dorothy_mail.php·
  * dorothy_call.php)를 같은 토큰 헤더로 부른다. body 가 있으면 POST JSON. 서버의 {ok:false,message} 는 그대로 돌려준다
@@ -786,11 +826,7 @@ export async function companyCall<T = Record<string, unknown>>(
   if (!endpointUrl || !token) {
     throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
-  const base = endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
-  const qs = Object.entries(opts.params ?? {})
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-    .join('&');
-  const url = qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
+  const url = companyFileUrl(file, opts.params);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000);
   let res: Response;

@@ -19,6 +19,8 @@ import { MemoryNoteRows, type ShownNote } from '../components/MemoryNoteRows';
 import { setCiteHandler, showTurnSnippet } from '../lib/citeLink';
 import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
 import { hasTurnExtras, TurnExtras } from '../layouts/a/TurnExtras';
+import { PcActionCard } from '../components/PcActionCard';
+import { statusText as pcStatusText, type PcAction, type PcResult } from '../lib/pcRemote';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -1252,7 +1254,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite' || a.kind === 'pcAction') return '';
     // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
     const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text } : a;
     recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
@@ -1332,9 +1334,19 @@ export default function Chat() {
   const cancelSend = (a: PendingAction) => {
     tap();
     const company = a.kind === 'companyWrite';
-    logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : company ? '안 바꿈' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
+    const pcAct = a.kind === 'pcAction';
+    logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : company ? '안 바꿈' : pcAct ? '실행 안 함' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: company ? `✋ 회사 자료는 바꾸지 않았어요 (${a.text})` : `✋ 보내지 않았어요 (${pendingLabel(a)})` });
+    actions.appendChat({
+      role: 'assistant',
+      text: company ? `✋ 회사 자료는 바꾸지 않았어요 (${a.text})` : pcAct ? `✋ PC에서 실행하지 않았어요 (${a.text})` : `✋ 보내지 않았어요 (${pendingLabel(a)})`,
+    });
+    stickToEnd();
+  };
+  /** PC 조작 카드의 [실행]이 끝났을 때: 카드는 그대로(결과·새 화면) 두고, 대화와 '도로시가 한 일'에 남긴다. */
+  const pcDone = (a: PcAction, r: PcResult) => {
+    logActivity({ kind: 'other', what: `PC 조작 — ${a.text} (${pcStatusText(r)})` }).catch(() => {});
+    actions.appendChat({ role: 'assistant', text: `${r.status === 'done' ? '✅' : '⚠️'} PC 조작: ${a.text} — ${pcStatusText(r)}` });
     stickToEnd();
   };
   /** 회사 자료 변경 카드의 [적용]이 끝났을 때: 카드는 그대로(되돌리기 칩) 두고, 대화와 '도로시가 한 일'에 남긴다. */
@@ -1778,7 +1790,9 @@ export default function Chat() {
               </View>
             ) : null}
             {pending.map((a) =>
-              a.kind === 'companyWrite' ? (
+              a.kind === 'pcAction' ? (
+                <PcActionCard key={a.id} action={a} onCancel={cancelSend} onDone={pcDone} />
+              ) : a.kind === 'companyWrite' ? (
                 <CompanyWriteCard
                   key={a.id}
                   action={a}
