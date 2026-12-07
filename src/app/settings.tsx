@@ -142,6 +142,11 @@ export default function Settings() {
         <BackupCard />
         <SheetsCard />
         <CompanyCard />
+        <Card>
+          <Title>🖥️ PC 원격 조작</Title>
+          <Body muted>사무실 PC 화면을 보고 휴대폰으로 누르고 입력해요. 빨간 [중지]로 바로 멈출 수 있고, 모든 동작은 기록돼요. 회사 현황 연결이 필요해요.</Body>
+          <Button label="🖥️ PC 원격 조작 열기" variant="ghost" onPress={() => router.navigate('/pc')} />
+        </Card>
         <TelegramCard />
         <MailboxCard />
         <AiCallCard />

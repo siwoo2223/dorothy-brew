@@ -19,6 +19,7 @@ export const SCREENS = {
   watches: '/watches',
   activity: '/activity',
   logs: '/logs',
+  pc: '/pc',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -78,6 +79,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   watches: '예약·감시',
   activity: '도로시가 한 일·회사 변경 기록',
   logs: '기록 검색',
+  pc: 'PC 원격 조작',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */
