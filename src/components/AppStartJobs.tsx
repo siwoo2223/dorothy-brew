@@ -20,6 +20,7 @@ import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
 import { noteFromInput, quickHaiku } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
+import { kfSyncIfDue } from '../lib/kfSync';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
 import { flushServerLog } from '../lib/serverLog';
@@ -147,7 +148,7 @@ export function AppStartJobs() {
           await syncCarrierSchedule(actions);
           await AsyncStorage.setItem(CARRIER_DAY_KEY, day).catch(() => {});
         });
-        // Leo-Brain 키우기(폰에서만, 하루 한 번씩): 어제 대화 → 위키 정리 카드, 그리고 오늘의 한 질문.
+        // Leo-Brain 키우기(폰에서만, 하루 한 번씩): 어제 대화 → 위키 정리 카드, 오늘의 한 질문, kf-project 자동 위키.
         if (Platform.OS !== 'web') {
           await step('wikiDigest', () =>
             wikiDigestIfDue({
@@ -173,6 +174,11 @@ export function AppStartJobs() {
           await step('brainQuestion', async () => {
             const q = await dailyQuestionOnce();
             if (q) actions.appendChat({ role: 'assistant', text: q });
+          });
+          // kf-project 원본(_원본/kf-project) → 위키 자동 페이지(하루 한 번, 민감한 항목 빼고). 바뀐 게 있을 때만 한 줄.
+          await step('kfSync', async () => {
+            const line = await kfSyncIfDue();
+            if (line) actions.appendChat({ role: 'assistant', text: line });
           });
         }
         await updateJob;

@@ -233,14 +233,14 @@ export async function readBrain(path: string): Promise<string> {
 }
 
 /** 위키 루트 아래 한 폴더(예: '_스킬')에 바로 든 파일들(하위 폴더 안 것은 빼고). force = 목록을 새로 읽기. */
-export async function brainFolderFiles(dir: string, force = false): Promise<{ id: string; path: string; name: string; modifiedTime?: string }[]> {
+export async function brainFolderFiles(dir: string, force = false): Promise<{ id: string; path: string; name: string; mimeType: string; modifiedTime?: string }[]> {
   const index = await loadIndex(force);
   // 맥에서 올린 한글 이름은 자모가 나뉜(NFD) 채일 수 있어 맞춰서 비교한다.
   const prefix = `${dir.replace(/\/+$/, '')}/`.normalize('NFC');
   return [...index.files.values()]
     .map((f) => ({ f, p: f.path.normalize('NFC') }))
     .filter(({ p }) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
-    .map(({ f, p }) => ({ id: f.id, path: f.path, name: p.slice(prefix.length), modifiedTime: f.modifiedTime }));
+    .map(({ f, p }) => ({ id: f.id, path: f.path, name: p.slice(prefix.length), mimeType: f.mimeType, modifiedTime: f.modifiedTime }));
 }
 
 /** 경로 그대로 파일 전체 글(자르지 않음). 없으면 null. */
@@ -249,6 +249,59 @@ export async function readBrainFileFull(path: string): Promise<string | null> {
   const f = index.files.get(path);
   if (!f) return null;
   return google.driveReadText(index.root.email, f.id);
+}
+
+// ── kf-project 자동 위키(kfSync.ts): _원본/kf-project 를 읽어 wiki/kf-project 에만 쓴다. 지우는 일은 없다. ──
+export const KF_SOURCE_DIR = '_원본/kf-project';
+export const KF_WIKI_DIR = 'wiki/kf-project';
+
+const nfc = (s: string) => s.normalize('NFC');
+const folderIdOf = (index: Index, dir: string) => [...index.folders].find(([p]) => nfc(p) === nfc(dir))?.[1];
+const fileOf = (index: Index, path: string) => index.files.get(path) ?? [...index.files.values()].find((f) => nfc(f.path) === nfc(path));
+
+/** 위키 루트 아래 폴더가 있는지(맥 한글 이름도 맞춰서). force = 목록을 새로 읽기. */
+export async function brainFolderExists(dir: string, force = false): Promise<boolean> {
+  return folderIdOf(await loadIndex(force), dir) !== undefined;
+}
+
+/** 원본 파일 하나를 글로(구글 문서·시트·PDF·워드도 바꿔서). */
+export async function readBrainSource(f: { id: string; mimeType: string; name: string }): Promise<string> {
+  const index = await loadIndex();
+  return google.driveExportText(index.root.email, f.id, f.mimeType, f.name);
+}
+
+const autoPath = (name: string) => {
+  if (!name || /[/\\]/.test(name) || name.startsWith('.')) throw new Error(`자동 페이지 이름이 이상해요: ${name}`);
+  return `${KF_WIKI_DIR}/${name}`;
+};
+
+/** wiki/kf-project/<name> 전체 글. 없으면 null. */
+export async function readAutoPage(name: string): Promise<string | null> {
+  const index = await loadIndex();
+  const f = fileOf(index, autoPath(name));
+  return f ? google.driveReadText(index.root.email, f.id) : null;
+}
+
+/** wiki/kf-project/<name> 을 만들거나 통째로 바꾼다(폴더가 없으면 만든다). 이 폴더 밖에는 쓰지 않는다. */
+export async function writeAutoPage(name: string, text: string): Promise<'created' | 'updated'> {
+  const path = autoPath(name);
+  const index = await loadIndex();
+  const old = fileOf(index, path);
+  if (old) {
+    await google.driveWriteText(index.root.email, old.id, text);
+    return 'updated';
+  }
+  let dir = folderIdOf(index, KF_WIKI_DIR);
+  if (!dir) {
+    const wiki = folderIdOf(index, 'wiki');
+    if (!wiki) throw new Error('Leo-Brain에 wiki 폴더가 없어요.');
+    dir = await google.driveCreateFolder(index.root.email, wiki, 'kf-project');
+    index.folders.set(KF_WIKI_DIR, dir);
+  }
+  const id = await google.driveCreateText(index.root.email, dir, name, text);
+  // 같은 실행 안에서 다시 쓰면 새로 만들지 않고 바꾸게 목록에도 넣어 둔다.
+  index.files.set(path, { id, path, mimeType: 'text/markdown', modifiedTime: new Date().toISOString() });
+  return 'created';
 }
 
 export const SKILL_DIR = '_스킬';

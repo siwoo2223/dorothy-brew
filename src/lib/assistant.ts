@@ -4407,6 +4407,13 @@ const BRAIN_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'kf_sync',
+    description:
+      'kf-project 원본 폴더(Leo-Brain/_원본/kf-project)를 지금 읽어 위키(wiki/kf-project)의 자동 페이지를 갱신한다(평소엔 하루 한 번 저절로 함). ' +
+      '비밀번호·계좌·아이디·카드 번호 같은 민감한 항목은 빼고 옮긴다. 사장님이 "kf-project 위키 갱신해줘·원본 올렸어"라고 할 때. 결과 한 줄을 그대로 전한다.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 ];
 
 /**
@@ -4558,6 +4565,11 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
       return await brain.searchBrain(str(input.keyword) ?? '');
     case 'brain_read':
       return await brain.readBrain(String(input.path ?? ''));
+    case 'kf_sync': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const kf: typeof import('./kfSync') = require('./kfSync');
+      return await kf.kfSyncToolText();
+    }
     case 'brain_log': {
       const text = String(input.text ?? '').trim();
       if (!text) return '남길 내용이 비어 있어 기록하지 않음';
@@ -4591,7 +4603,7 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
   }
 }
 
-for (const n of ['brain_log', 'brain_lesson', 'brain_note', 'skill_save', 'booking_relay_setting']) SIDE_EFFECT_TOOLS.add(n);
+for (const n of ['brain_log', 'brain_lesson', 'brain_note', 'skill_save', 'booking_relay_setting', 'kf_sync']) SIDE_EFFECT_TOOLS.add(n);
 CONFIRM_TOOLS.add('skill_save');
 Object.assign(TOOL_STATUS, { skill_read: '스킬 읽는 중…', skill_list: '스킬 목록 보는 중…', skill_save: '스킬 카드 준비 중…' });
 CONFIRM_TOOLS.add('brain_lesson');
@@ -4603,7 +4615,8 @@ Object.assign(TOOL_STATUS, { log_search: '기록 찾는 중…' });
 Object.assign(TOOL_STATUS, {
   brain_search: 'Leo-Brain 찾는 중…', brain_read: 'Leo-Brain 읽는 중…', brain_log: 'Leo-Brain에 기록하는 중…', brain_lesson: '교훈 카드 준비 중…', brain_note: '위키 카드 준비 중…',
 });
-Object.assign(TOOL_DONE_LABEL, { brain_log: 'Leo-Brain 작업 기록' });
+Object.assign(TOOL_DONE_LABEL, { brain_log: 'Leo-Brain 작업 기록', kf_sync: 'kf-project 위키 갱신' });
+Object.assign(TOOL_STATUS, { kf_sync: 'kf-project 위키 갱신하는 중…' });
 
 /** XRP 원장 읽기 전용 조회(xrpl.ts). 송금·서명 도구는 없다. */
 const XRP_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
