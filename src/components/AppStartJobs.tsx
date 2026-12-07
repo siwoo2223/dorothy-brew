@@ -22,6 +22,7 @@ import { noteFromInput, quickHaiku } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
+import { flushServerLog } from '../lib/serverLog';
 
 /**
  * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
@@ -118,6 +119,8 @@ export function AppStartJobs() {
         }
         // 회사 서버의 예약·감시 소식·사무실 PC 카톡 결과(wave4 PB)를 대화로(가벼워서 매번, 45초에 한 번까지).
         if (companyConfigured()) await step('watchEvents', () => pullDorothyEvents());
+        // 폰에 쌓인 기록(오류·자동 작업 결과)을 회사 서버 기록장으로(가벼워서 매번; 인터넷이 없으면 다음에).
+        if (companyConfigured()) flushServerLog().catch(() => {});
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
         if (Date.now() - last < EVERY_MS) return;
         await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});

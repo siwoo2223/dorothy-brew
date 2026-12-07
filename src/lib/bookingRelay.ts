@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 
 import type { InboxMessage } from './inbox';
+import { logEvent } from './serverLog';
 
 const ON_KEY = 'dorothy.bookingRelay.on';
 const ROOM_KEY = 'dorothy.bookingRelay.room';
@@ -201,6 +202,8 @@ export type RelayLast = { at: number; slot: string; result: string; ok: boolean 
 
 async function saveLast(S: KV, l: RelayLast): Promise<void> {
   await S.setItem(LAST_KEY, JSON.stringify(l)).catch(() => {});
+  // 회사 서버 기록장(검색용): 차례·결과 한 줄만(고객 메시지 본문은 넣지 않음).
+  logEvent('bookingRelay', l.ok ? 'info' : 'warn', `${l.slot} ${l.result}`.slice(0, 300), { slot: l.slot, ok: l.ok });
 }
 
 /** 마지막 실행 기록(언제·어느 차례·결과). 도로시가 "예약 전달 어떻게 돼 있어?"에 답할 때 쓴다. */
