@@ -243,3 +243,11 @@ def test_debug_keeps_only_5(tmp_path):
     ki._last_debug.clear()
     save_debug("kakao", Image.new("RGB", (4, 4), "white"), [], folder=tmp_path)
     assert len(list(tmp_path.glob("*.png"))) == 5 and len(list(tmp_path.glob("*.txt"))) == 5
+
+
+def test_same_room_ocr_noise_not_reported_again():
+    st = InboxState()
+    st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세요~ 저 20kg예약할게요.", "어제", 7)])
+    assert st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세으~ 저 20kg예약할계으.", "어제", 7)]) == []
+    c = ChatRow("KF - 최유미 (세부)", "내일 오후 2시에 보내드릴게요", "오후 3:10", 8)
+    assert st.diff([c]) == [c]

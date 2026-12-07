@@ -22,7 +22,7 @@ from receivables import control, envfile, kakao_inbox, lalamove, viber_inbox, se
 from receivables import log_shipper, pc_remote, viber_files  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-07"
+VERSION = "2026-12-07b"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)

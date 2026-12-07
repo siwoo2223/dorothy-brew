@@ -199,6 +199,21 @@ def preview_key(preview: str) -> str:
     return "h:" + hashlib.sha256((preview or "").encode("utf-8")).hexdigest()[:16]
 
 
+def preview_sketch(preview: str, k: int = 16) -> list[str]:
+    """미리보기의 되돌릴 수 없는 짧은 지문: 두 글자 묶음 해시 중 가장 작은 k개(글자 자체는 남기지 않는다)."""
+    t = "".join((preview or "").split())
+    grams = {t[i:i + 2] for i in range(max(len(t) - 1, 1))} if t else set()
+    hs = sorted(hashlib.sha256(g.encode("utf-8")).hexdigest()[:6] for g in grams)
+    return hs[:k]
+
+
+def sketch_similar(a: list[str], b: list[str], threshold: float = 0.4) -> bool:
+    if not a or not b:
+        return a == b
+    sa, sb = set(a), set(b)
+    return len(sa & sb) / len(sa | sb) >= threshold
+
+
 @dataclass
 class InboxState:
     """방마다 마지막으로 본 [미리보기 지문, 시간, 안 읽은 수, 답장 기다림(0/1)]. 같은 것은 다시 올리지 않는다.
@@ -221,14 +236,18 @@ class InboxState:
             waiting = int(prev[3]) if prev is not None and len(prev) > 3 and prev[3] else 0
             if self.ready:
                 if r.unread > 0:
+                    # 2026-12-06: OCR 이 같은 미리보기를 조금씩 다르게 읽어도(세요/세으) 다시 올리지 않는다.
+                    # 글자 대신 되돌릴 수 없는 짧은 지문(sketch)만 기억해 비슷한지 본다.
+                    old_sk = prev[4] if prev is not None and len(prev) > 4 else None
+                    same_msg = old_sk is not None and sketch_similar(old_sk, preview_sketch(r.preview))
                     if not r.preview.startswith(AD_PREFIXES) and (
-                            prev is None or prev[0] != key or r.unread > int(prev[2] or 0)):
+                            prev is None or r.unread > int(prev[2] or 0) or (prev[0] != key and not same_msg)):
                         new.append(r)
                         waiting = 1
                 elif waiting and prev is not None and prev[0] != key:
                     handled.append(r)
                     waiting = 0
-            self.rooms[r.room] = [key, r.time_label, r.unread, waiting]
+            self.rooms[r.room] = [key, r.time_label, r.unread, waiting, preview_sketch(r.preview)]
         self.ready = True
         if len(self.rooms) > 600:  # 오래된 방 기억은 줄인다
             for k in list(self.rooms)[: len(self.rooms) - 600]:

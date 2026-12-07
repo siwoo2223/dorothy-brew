@@ -67,3 +67,17 @@ def test_viber_merged_korean_time_lines():
     assert [r.room for r in rows] == ["MARTKETING UPDATE", "KF CEBU"]
     assert rows[0].time_label == "오후 5:52" and rows[0].unread == 3
     assert looks_like_chat_list(rows)
+
+
+def test_choose_window_skips_hidden_overlay():
+    from receivables.viber_inbox import choose_window
+    cands = [
+        {"hwnd": 1, "title": "ViberOverlay", "visible": False, "tool": True, "w": 3840, "h": 1080},  # 화면 전체 투명 창
+        {"hwnd": 2, "title": "Rakuten Viber", "visible": True, "tool": False, "w": 953, "h": 1013},
+        {"hwnd": 3, "title": "QTrayIconMessageWindow", "visible": False, "tool": False, "w": 400, "h": 400},
+    ]
+    assert choose_window(cands)["hwnd"] == 2
+    # 트레이로 숨긴 경우: 보이는 창이 없으면 제목에 Viber 가 있는 창
+    for c in cands:
+        c["visible"] = False
+    assert choose_window(cands)["hwnd"] == 2
