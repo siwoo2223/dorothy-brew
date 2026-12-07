@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { checkImage, isHeic, MAX_IMAGE_B64, sniffMedia } from '../src/lib/imageCheck';
+import { canShrink, checkImage, fitLongSide, isHeic, MAX_IMAGE_B64, MAX_IMAGE_SIDE, SHRINK_STEPS, sniffMedia } from '../src/lib/imageCheck';
 
 const b64 = (bytes: number[]) => Buffer.from(bytes).toString('base64');
 const JPEG = b64([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
@@ -27,4 +27,35 @@ test('checkImage: too big, too wide, unreadable → a note instead of the photo'
   assert.match(checkImage('u', HEIC).note ?? '', /HEIC/);
   assert.match(checkImage('u', BMP).note ?? '', /JPG·PNG/);
   assert.equal(checkImage('u', JPEG).img?.mediaType, 'image/jpeg'); // no size given: fine
+});
+
+test('fitLongSide keeps the aspect ratio and only ever shrinks', () => {
+  assert.deepEqual(fitLongSide(8160, 6120, 4000), { width: 4000, height: 3000 });
+  assert.deepEqual(fitLongSide(1080, 9000, 4000), { width: 480, height: 4000 }); // tall screen capture
+  assert.deepEqual(fitLongSide(40000, 10, 4000), { width: 4000, height: 1 }); // never 0 px
+  assert.equal(fitLongSide(4000, 3000, 4000), null); // already small enough
+  assert.equal(fitLongSide(1200, 800, 4000), null);
+  assert.equal(fitLongSide(0, 800, 4000), null); // unknown size
+  assert.equal(fitLongSide(NaN, 800, 4000), null);
+});
+
+test('shrink steps all land under the Claude side limit, getting smaller', () => {
+  let prev = Infinity;
+  for (const s of SHRINK_STEPS) {
+    assert.ok(s.side < MAX_IMAGE_SIDE && s.side < prev);
+    assert.ok(s.quality > 0 && s.quality <= 1);
+    prev = s.side;
+  }
+  const r = fitLongSide(8160, 6120, SHRINK_STEPS[0].side)!;
+  assert.ok(Math.max(r.width, r.height) <= MAX_IMAGE_SIDE);
+  assert.ok(Math.abs(r.width / r.height - 8160 / 6120) < 0.01);
+});
+
+test('canShrink: over the limits or HEIC can be fixed by the app; a fine photo or unknown format cannot', () => {
+  assert.equal(canShrink(JPEG, 8160, 6120), true);
+  assert.equal(canShrink(JPEG, 1080, 9000), true);
+  assert.equal(canShrink(JPEG + 'A'.repeat(MAX_IMAGE_B64)), true);
+  assert.equal(canShrink(HEIC), true);
+  assert.equal(canShrink(JPEG, 4000, 3000), false);
+  assert.equal(canShrink(BMP), false);
 });

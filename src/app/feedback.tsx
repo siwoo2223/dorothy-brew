@@ -7,6 +7,7 @@ import { Body, Button, Card, Input, Title } from '../components/ui';
 import { DevRequestList } from '../components/DevRequestList';
 import { SendConfirmCard } from '../components/SendConfirmCard';
 import type { PendingAction } from '../lib/assistant';
+import * as brainStore from '../lib/brain';
 import { devConnected, draftDevRequest, sendDevDraft } from '../lib/devRequest';
 import { publicNames } from '../lib/devRequestLogic';
 import { useStore } from '../lib/store';
@@ -98,7 +99,20 @@ export default function Feedback() {
   const onSend = async (a: PendingAction) => {
     if (a.kind !== 'devRequest') return;
     // 공개 저장소: [고치기]로 고친 글도 보내기 직전에 다시 가린다(키·토큰·금액·거래처 이름).
-    const r = await sendDevDraft(a, a.redactNames ?? names());
+    let r: { number: number };
+    try {
+      r = await sendDevDraft(a, a.redactNames ?? names());
+    } catch (e) {
+      // 채팅과 같이: GitHub(토큰 권한 등)이 막히면 사장님 드라이브 Leo-Brain/_개발요청 에 남긴다.
+      // 드라이브도 연결 전이면 카드에 이유와 [공유창으로 보내기]가 뜬다.
+      if (!(await brainStore.brainAvailable().catch(() => false))) throw e;
+      const why = (e instanceof Error ? e.message : String(e)).split('\n')[0];
+      const path = await brainStore.saveDevRequest(a.title.replace(/\s+/g, ' ').trim(), `${a.text}\n\n---\n${a.appendix}`);
+      setPending(null);
+      setText('');
+      setSent(`✅ ${path} 에 넣었어요. 개발 담당이 정해진 시간마다 확인해서 고쳐요.\n(GitHub로는 못 보냈어요 — ${why})`);
+      return;
+    }
     setPending(null);
     setText('');
     setSent(`✅ 보냈어요 (#${r.number}). AI 개발자가 작업하면 아래 '내 요청'에서 진행 상황이 바뀌어요.`);
