@@ -155,7 +155,7 @@ def main(argv: list[str]) -> int:
     log("PC 를 쓰는 중에는 기다렸다가, 마우스·키보드를 잠시(기본 60초) 안 쓰면 보냅니다. 보내는 중에 손을 대면 바로 멈춥니다.")
     inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir())
     viber = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "viber_state.json", viber_inbox.default_brain_dir(),
-                                     reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ")
+                                     reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ", source="viber")
     # 2026-12-07 - 바이버로 받은 엑셀·PDF 를 읽어 Leo-Brain raw/바이버/첨부 에 넣는다(파일만 읽음)
     vfiles = viber_files.ViberFilesWatcher(log, ROOT / "logs" / "viber_files_state.json",
                                            viber_files.default_downloads_dir(), viber_files.default_brain_dir(),
