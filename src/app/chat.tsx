@@ -11,7 +11,7 @@ import { ChatKeyboardFrame } from '../components/ChatKeyboardFrame';
 import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuAction, type MenuAnchor } from '../components/MessageMenu';
 import { markExternalLaunch } from '../lib/appReturn';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
-import { checkImage } from '../lib/imageCheck';
+import { prepareImage } from '../lib/imageShrink';
 import { askShotPermission, clipboardImage, findRecentShot, readShot, type ShotState } from '../lib/recentShot';
 import { plainText, widestTable } from '../lib/markdown';
 import { useNavReady } from '../lib/useNavReady';
@@ -804,7 +804,7 @@ export default function Chat() {
   // until the owner taps send.
   useEffect(
     () =>
-      watchShares((items) => {
+      watchShares(async (items) => {
         router.navigate('/chat');
         const model = getState().model;
         const textOnly = model === 'local' || model === 'server';
@@ -815,7 +815,7 @@ export default function Chat() {
         if (hasMedia && !textOnly) {
           const ok: Img[] = [];
           for (const i of items.images) {
-            const c = checkImage(i.uri, i.base64);
+            const c = await prepareImage(i.uri, i.base64);
             if (c.img) ok.push(c.img);
             else if (c.note) imageNotes.add(c.note);
           }
@@ -892,7 +892,7 @@ export default function Chat() {
       const notes = new Set<string>();
       for (const a of res.assets) {
         if (!a.base64) continue;
-        const c = checkImage(a.uri, a.base64, a.width, a.height);
+        const c = await prepareImage(a.uri, a.base64, a.width, a.height);
         if (c.img) picked.push(c.img);
         else if (c.note) notes.add(c.note);
       }
@@ -937,10 +937,10 @@ export default function Chat() {
       if (shot.kind === 'shot') {
         const a = shot.asset;
         shotSkip.current.add(a.id);
-        ({ img, note } = checkImage(a.uri, await readShot(a), a.width, a.height));
+        ({ img, note } = await prepareImage(a.uri, await readShot(a), a.width, a.height));
       } else if (clipShot) {
         shotSkip.current.add(clipShot.key);
-        ({ img, note } = checkImage(`data:image/jpeg;base64,${clipShot.base64}`, clipShot.base64, clipShot.width, clipShot.height));
+        ({ img, note } = await prepareImage(`data:image/jpeg;base64,${clipShot.base64}`, clipShot.base64, clipShot.width, clipShot.height));
       }
       setShot({ kind: 'none' });
       setClipShot(null);

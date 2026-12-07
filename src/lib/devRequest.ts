@@ -109,7 +109,7 @@ async function gh(path: string, init: GhInit = {}): Promise<Response> {
 function explain(res: Response, what: string): string {
   if (res.status === 401) return `${what} 실패 — 토큰이 맞지 않거나 만료됐어요. 설정 → 🛠️ 개발 요청 연결에서 새 토큰을 넣어 주세요.`;
   if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') return `${what} 실패 — GitHub 요청이 잠깐 너무 많았어요. 몇 분 뒤 다시 해 주세요.`;
-  if (res.status === 403) return `${what} 실패 — 토큰 권한이 모자라요(Issues 읽기/쓰기 · Pull requests 읽기 필요).`;
+  if (res.status === 403) return `${what} 실패 — 토큰 권한이 모자라요(Issues 읽기/쓰기 · Pull requests 읽기 필요). 설정 → 🛠️ 개발 요청 연결에서 토큰의 Issues를 "Read and write"로 바꿔 주세요.`;
   if (res.status === 404) return `${what} 실패 — 저장소를 찾지 못했어요. 토큰에 dorothy-brew 저장소가 선택됐는지 확인해 주세요.`;
   if (res.status === 410) return `${what} 실패 — 저장소의 Issues 기능이 꺼져 있어요.`;
   return `${what} 실패 (GitHub ${res.status})`;
