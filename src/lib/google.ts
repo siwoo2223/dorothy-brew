@@ -1097,6 +1097,63 @@ export async function driveCreateText(email: string, parentId: string, name: str
   return (JSON.parse(out) as { id: string }).id;
 }
 
+const DOC_MIME = 'application/vnd.google-apps.document';
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+/** 구글 문서로 바꿔(사본) 글을 뽑는 파일 형식: PDF·워드. */
+const TO_DOC = new Set(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword']);
+/** 구글 시트로 바꿔(사본) CSV를 뽑는 형식: 엑셀. */
+const TO_SHEET = new Set(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel']);
+
+/** 드라이브 요청 하나(401이면 토큰을 새로 받아 한 번 더). 실패면 오류를 던진다. */
+async function driveFetch(email: string, url: string, init: RequestInit = {}): Promise<Response> {
+  const send = (t: string) => fetch(url, { ...init, headers: { Authorization: `Bearer ${t}`, ...init.headers } });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  if (!res.ok) throw describeGoogleError(res.status, (await res.text().catch(() => '')).slice(0, 2000), email, '드라이브');
+  return res;
+}
+
+/** 구글 문서·시트 내보내기. 문서는 표가 살아 있는 마크다운을 먼저, 안 되면 일반 글. */
+async function exportGoogleFile(email: string, fileId: string, mimeType: string): Promise<string> {
+  const url = (as: string) => `${DRIVE}/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(as)}&supportsAllDrives=true`;
+  if (mimeType === SHEET_MIME) return (await driveFetch(email, url('text/csv'))).text();
+  try {
+    return await (await driveFetch(email, url('text/markdown'))).text();
+  } catch (e) {
+    if (!(e instanceof GoogleApiError) || e.status !== 400) throw e;
+    return (await driveFetch(email, url('text/plain'))).text();
+  }
+}
+
+/**
+ * 드라이브 파일을 글로 읽는다(kf-project 자동 위키용). 구글 문서 → 마크다운(안 되면 일반 글), 구글 시트 → 첫 시트 CSV,
+ * PDF·워드·엑셀 → 잠깐 구글 문서·시트 사본으로 바꿔 읽고 사본은 휴지통에, 글 파일(.md·.txt·.csv) → 그대로.
+ */
+export async function driveExportText(email: string, fileId: string, mimeType: string, name = ''): Promise<string> {
+  if (mimeType === DOC_MIME || mimeType === SHEET_MIME) return exportGoogleFile(email, fileId, mimeType);
+  const toDoc = TO_DOC.has(mimeType);
+  if (toDoc || TO_SHEET.has(mimeType)) {
+    const target = toDoc ? DOC_MIME : SHEET_MIME;
+    const res = await driveFetch(email, `${DRIVE}/files/${encodeURIComponent(fileId)}/copy?supportsAllDrives=true&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '_dorothy_tmp_변환', mimeType: target, parents: ['root'] }),
+    });
+    const tmp = ((await res.json()) as { id: string }).id;
+    try {
+      return await exportGoogleFile(email, tmp, target);
+    } finally {
+      await driveFetch(email, `${DRIVE}/files/${encodeURIComponent(tmp)}?supportsAllDrives=true&fields=id`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trashed: true }),
+      }).catch(() => {});
+    }
+  }
+  if (mimeType.startsWith('text/') || /\.(md|markdown|txt|csv)$/i.test(name)) return driveReadText(email, fileId);
+  throw new Error(`이 파일 형식은 글로 읽을 수 없어요(${name || fileId}, ${mimeType}). 구글 문서·시트, PDF, 워드, 엑셀, .md·.txt·.csv 파일만 읽어요.`);
+}
+
 // ---------- Sheets (read-only) ----------
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
 
