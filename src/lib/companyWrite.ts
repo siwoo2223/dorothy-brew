@@ -11,10 +11,33 @@ import { logEvent } from './serverLog';
 
 const FILE = 'dorothy_write.php';
 
-export type WriteOp = 'set_shipment_status' | 'add_memo' | 'record_payment' | 'set_voyage_dates' | 'create_quote' | 'convert_quote_to_receipt' | 'create_receipt';
-export const WRITE_OPS: WriteOp[] = ['set_shipment_status', 'add_memo', 'record_payment', 'set_voyage_dates', 'create_quote', 'convert_quote_to_receipt', 'create_receipt'];
-/** 돈이 걸린 변경: 카드에서 금액·통화를 크게 보여 주고 한 번 더 묻는다(입금 기록, 영수증 = 미수금). */
-export const MONEY_OPS: ReadonlySet<string> = new Set(['record_payment', 'create_receipt', 'convert_quote_to_receipt']);
+export type WriteOp =
+  | 'set_shipment_status'
+  | 'add_memo'
+  | 'record_payment'
+  | 'set_voyage_dates'
+  | 'create_quote'
+  | 'convert_quote_to_receipt'
+  | 'create_receipt'
+  | 'create_txn'
+  | 'edit_txn'
+  | 'delete_txn';
+export const WRITE_OPS: WriteOp[] = [
+  'set_shipment_status',
+  'add_memo',
+  'record_payment',
+  'set_voyage_dates',
+  'create_quote',
+  'convert_quote_to_receipt',
+  'create_receipt',
+  'create_txn',
+  'edit_txn',
+  'delete_txn',
+];
+/** 회사 장부(통장·현금) 거래 넣기·고치기·지우기(회계 > 일별 입력과 같음). 카드는 서버 details.view 의 이전·새 줄로 그린다. */
+export const LEDGER_OPS: ReadonlySet<string> = new Set(['create_txn', 'edit_txn', 'delete_txn']);
+/** 돈이 걸린 변경: 카드에서 금액·통화를 크게 보여 주고 한 번 더 묻는다(입금 기록, 영수증 = 미수금, 장부 거래). */
+export const MONEY_OPS: ReadonlySet<string> = new Set(['record_payment', 'create_receipt', 'convert_quote_to_receipt', 'create_txn', 'edit_txn', 'delete_txn']);
 /** 적용하면 견적서·영수증 문서가 생기는 변경(적용 카드에 문서번호·합계·[사이트에서 보기] 등). */
 export const DOC_OPS: ReadonlySet<string> = new Set(['create_quote', 'create_receipt', 'convert_quote_to_receipt']);
 
@@ -30,6 +53,9 @@ export const OP_LABEL: Record<WriteOp, string> = {
   create_quote: '견적서 초안 만들기',
   convert_quote_to_receipt: '견적서 → 영수증 전환',
   create_receipt: '영수증 만들기',
+  create_txn: '장부 거래 넣기',
+  edit_txn: '장부 거래 고치기',
+  delete_txn: '장부 거래 지우기',
 };
 
 type Obj = Record<string, unknown>;
@@ -138,6 +164,7 @@ export function moneyConfirmOf(
   preview: Pick<WritePreview, 'after' | 'details'>,
 ): { amount: string; currency: string; sub: string; question: string; yes: string } | null {
   if (!MONEY_OPS.has(op)) return null;
+  if (LEDGER_OPS.has(op)) return ledgerConfirmOf(op, preview);
   const pay = paymentOf(op, args, preview);
   if (pay) {
     const cur = pay.currency === 'KRW' ? '원화(₩)' : pay.currency === 'PHP' ? '페소(₱)' : pay.currency;
@@ -157,6 +184,60 @@ export function moneyConfirmOf(
     question: `${shownAmt} 영수증을 ${convert ? '전환해 만들까요' : '만들까요'}? 만들면 바로 미수금으로 잡혀요.`,
     yes: convert ? '네, 전환할게요' : '네, 만들게요',
   };
+}
+
+/**
+ * 장부 거래의 두 번째 확인. 금액은 서버 details.money(그 계좌 통화 하나)로만 - 환전 짝의 받은 금액은 sub 에 따로 적고 더하지 않는다.
+ */
+export function ledgerConfirmOf(
+  op: string,
+  preview: Pick<WritePreview, 'after' | 'details'>,
+): { amount: string; currency: string; sub: string; question: string; yes: string } | null {
+  if (!LEDGER_OPS.has(op)) return null;
+  const d = obj(preview.details);
+  const m = obj(d.money);
+  const amount = s(m.amount);
+  const currency = s(m.currency).toUpperCase();
+  const shownAmt = moneyText(amount, currency) || `${amount} ${currency}`.trim();
+  const pair = s(d.kind) === 'transfer';
+  const inMoney = obj(d.in_money);
+  const inText = s(inMoney.amount) ? moneyText(inMoney.amount, inMoney.currency) : '';
+  const dirWord = pair ? '자금이동' : s(m.direction) === 'in' ? '입금' : '출금';
+  const sub = `회사 장부 · ${dirWord}${pair && inText && s(inMoney.currency).toUpperCase() !== currency ? ` · 받은 금액 ${inText}(따로)` : ''}`;
+  if (op === 'delete_txn') return { amount, currency, sub, question: `${shownAmt} ${dirWord} 거래를 장부에서 지울까요?${pair ? ' (두 줄 같이)' : ''}`, yes: '네, 지울게요' };
+  if (op === 'edit_txn') return { amount, currency, sub, question: `장부 거래를 이렇게 고칠까요? (고친 뒤 금액 ${shownAmt})`, yes: '네, 고칠게요' };
+  return { amount, currency, sub, question: `${shownAmt} ${dirWord} 거래를 장부에 넣을까요?`, yes: '네, 넣을게요' };
+}
+
+/** 장부 거래 한 줄(서버 view row)을 짧게: '2026-11-12 Cash 출금 ₱500.00 · 지출 · 적요'. */
+export function ledgerRowText(r: Obj): string {
+  const bits = [`${s(r['날짜'])} ${s(r['계좌'])} ${s(r['구분'])} ${s(r['금액'])}`.trim(), s(r['유형'])];
+  if (s(r['적요'])) bits.push(s(r['적요']).length > 40 ? `${s(r['적요']).slice(0, 40)}…` : s(r['적요']));
+  if (s(r['거래처'])) bits.push(`거래처 ${s(r['거래처'])}`);
+  if (s(r['분류'])) bits.push(`분류 ${s(r['분류'])}`);
+  if (s(r['항차'])) bits.push(`항차 ${s(r['항차'])}`);
+  return bits.filter(Boolean).join(' · ');
+}
+
+const LEDGER_FIELDS = ['날짜', '계좌', '구분', '유형', '금액', '적요', '거래처', '분류', '항차'];
+
+/** 장부 거래 카드 줄: 넣기 = 새 줄, 지우기 = 지울 줄, 고치기 = 줄마다 바뀌는 칸 '칸: 이전 → 새'. */
+export function ledgerLines(op: string, details: unknown): string[] {
+  const d = obj(details);
+  const view = obj(d.view);
+  const before = (Array.isArray(view.before) ? (view.before as unknown[]) : []).map(obj);
+  const after = (Array.isArray(view.after) ? (view.after as unknown[]) : []).map(obj);
+  const pair = s(d.kind) === 'transfer';
+  if (op === 'create_txn') return after.map((r) => `${pair ? '새 자금이동 줄' : '새 거래'}: ${ledgerRowText(r)}`);
+  if (op === 'delete_txn') return before.map((r) => `지울 거래${s(r.id) ? ` #${s(r.id)}` : ''}: ${ledgerRowText(r)}`);
+  const lines: string[] = [];
+  before.forEach((b, i) => {
+    const a = after[i] ?? {};
+    const diffs = LEDGER_FIELDS.filter((k) => s(b[k]) !== s(a[k])).map((k) => `${k}: ${s(b[k]) || '(없음)'} → ${s(a[k]) || '(없음)'}`);
+    if (!diffs.length) return;
+    lines.push(`거래 #${s(b.id)} (${s(b['구분'])} ${s(b['금액'])})`, ...diffs.map((x) => `  ${x}`));
+  });
+  return lines.length ? lines : ['바뀌는 칸 없음'];
 }
 
 const VOYAGE_FIELDS: [string, string][] = [
@@ -255,6 +336,10 @@ export function changeLines(op: string, before: unknown, after: unknown, details
       lines.push(`합계 ${moneyText(total, cur)}${vat} · 새 영수증 ${s(doc.doc_no) || ''}`.trim());
       return [...head, ...lines];
     }
+    case 'create_txn':
+    case 'edit_txn':
+    case 'delete_txn':
+      return ledgerLines(op, d);
     default:
       return flatDiff(b, a);
   }
@@ -467,6 +552,9 @@ export function previewErrorForModel(res: WriteFail): string {
   if (res.error === 'already_converted') extra.push(`이 견적서는 이미 영수증으로 전환됐어요${res.receipt_id ? `(영수증 id ${s(res.receipt_id)})` : ''}. 새로 만들지 말고 company_document로 그 영수증을 보여 주세요.`);
   if (res.error === 'not_a_quote') extra.push('견적서가 아니라 이미 영수증이에요. 전환할 필요가 없어요.');
   if (res.error === 'not_found') extra.push('대상을 찾지 못했어요. 번호를 짐작하지 말고 조회 도구로 다시 찾으세요.');
+  if (res.error === 'month_closed') extra.push('결산이 마감된 달이라 장부를 바꿀 수 없어요. 도로시는 마감을 풀지 않아요 — 회계 > 월별·결산에서 마감을 먼저 풀어야 한다고 전하세요.');
+  if (res.error === 'linked_elsewhere') extra.push('다른 화면과 연결된 거래예요. 서버가 말한 그 화면에서 처리해야 한다고 그대로 전하세요(도로시가 우회해서 바꾸지 않음).');
+  if (res.error === 'split_mismatch') extra.push('나눠 적은 거래예요. 관리자 일별 입력 화면에서 나눠 적기를 먼저 고쳐야 해요.');
   if (res.error === 'bad_request' && res.field) extra.push(`잘못된 칸: ${s(res.field)}${Array.isArray(res.allowed) ? ` (가능: ${(res.allowed as unknown[]).join(', ')})` : ''}`);
   return `미리보기 실패 — 아무것도 바뀌지 않았고 확인 카드도 띄우지 않았어요.\n${writeErrorText(res, 'preview')}${extra.length ? `\n${extra.join('\n')}` : ''}`;
 }
@@ -595,6 +683,11 @@ export async function writeAccounts(): Promise<WriteAccount[]> {
     currency: s(a.currency) === 'KRW' ? 'KRW' : 'PHP',
     is_virtual: a.is_virtual === true,
   }));
+}
+
+/** 회사 장부 거래 한 건(자금이동 짝·나눈 줄·다른 화면 연결·마감·도로시가 할 수 있는 것). 응답은 그대로(모델이 읽음). */
+export async function writeTxn(id: number): Promise<Obj> {
+  return companyCall<Obj>(FILE, { params: { action: 'txn', id: String(id) } });
 }
 
 /** 화물무관 문서(견적서·영수증) 목록 / 한 건. 응답은 그대로(모델이 읽음). */
