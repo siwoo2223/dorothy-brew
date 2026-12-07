@@ -116,31 +116,41 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
 
   let rooms: w.WaitingRoom[] = [];
   let unverified = false;
-  if (inbox.notificationAccessGranted()) {
+  // 2026-12-07 #197 - 사무실 PC 카톡·바이버 목록에서 읽은 것도(휴대폰 알림 권한이 없어도) 회신 대기 후보로.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const officeInbox: typeof import('./officeInbox') = require('./officeInbox');
+  const office = await officeInbox.fetchOfficeInbox(72).catch(() => null);
+  const notif = inbox.notificationAccessGranted();
+  if (notif || office) {
     const since = now - w.MAX_WAIT_AGE_MS;
-    const watch = inbox.replyWatchGranted();
-    unverified = !watch;
-    const [msgs, sends, replies, seen, fxRooms] = await Promise.all([
-      inbox.getMessages(since, 800).catch(() => []),
+    const watch = notif && inbox.replyWatchGranted();
+    unverified = notif && !watch;
+    const [phoneMsgs, sends, replies, seen, fxRooms] = await Promise.all([
+      notif ? inbox.getMessages(since, 800).catch(() => []) : Promise.resolve([]),
       readDorothySends(since),
       watch ? inbox.getSentReplies(since, 400).catch(() => []) : Promise.resolve([]),
       watch ? inbox.getSeenRooms(since, 400) : Promise.resolve([]),
       readJson<string[]>('dorothy.fxRooms', []).then((v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])),
     ]);
+    const msgs = [...phoneMsgs, ...(office ? officeInbox.toMessages(office.items).filter((m) => m.time >= since) : [])];
+    const handled = office?.handled ?? [];
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { replyAnswers }: typeof import('./followupSync') = require('./followupSync');
     const allRooms = [...new Set(msgs.map((m) => String(m.conversation || m.sender || '').trim()).filter(Boolean))];
-    rooms = w.findWaitingRooms(msgs, {
-      now,
-      skipApps: ['문자'],
-      skipRooms: fxRooms,
-      isTagged: (k) => !!tags[k],
-      alreadyAlerted: (k, t) => alerted[k] === t,
-      ownText: (room, text) => sends.some((s) => s.kind === 'kakao' && w.sameName(s.to, room) && sameText(s.text, text)),
-      repliedAfter: (room, _app, t) =>
-        sends.some((s) => s.kind === 'kakao' && s.time > t && w.sameName(s.to, room)) ||
-        (watch && replyAnswers(room, t, replies, seen, allRooms.filter((r) => !w.sameName(r, room)))),
-    });
+    rooms = officeInbox.dropOfficeDupes(
+      w.findWaitingRooms(msgs, {
+        now,
+        skipApps: ['문자'],
+        skipRooms: fxRooms,
+        isTagged: (k) => !!tags[k],
+        alreadyAlerted: (k, t) => alerted[k] === t,
+        ownText: (room, text) => sends.some((s) => s.kind === 'kakao' && w.sameName(s.to, room) && sameText(s.text, text)),
+        repliedAfter: (room, app, t) =>
+          sends.some((s) => s.kind === 'kakao' && s.time > t && w.sameName(s.to, room)) ||
+          officeInbox.officeReplied(handled, room, app, t) ||
+          (watch && replyAnswers(room, t, replies, seen, allRooms.filter((r) => !w.sameName(r, room)))),
+      }),
+    );
     if (firstRun) {
       // 처음 켠 날은 지난 사흘 치가 한꺼번에 쏟아지지 않게, 하루 넘은 방은 조용히 본 것으로만 적는다.
       for (const r of rooms) if (now - r.lastAt > DAY) alerted[r.key] = r.lastAt;
@@ -193,13 +203,14 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
     createdAt: new Date(r.lastAt).toISOString(),
     source: r.app,
     direction: 'owe',
-    via: { kind: 'kakao', to: r.room },
+    // 바이버 방은 도로시가 보낼 길이 없다(카톡으로 잘못 보내지 않게 via 없음).
+    ...(r.app === officeInbox.OFFICE_VIBER_APP ? {} : { via: { kind: 'kakao' as const, to: r.room } }),
   }));
   if (owe.length) await pushIncoming('followups', owe);
 
   const drafts: ChatDraft[] = [];
   replyRooms.forEach(({ r, draft }, i) => {
-    if (draft) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id });
+    if (draft && r.app !== officeInbox.OFFICE_VIBER_APP) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id });
   });
   const nudgeItems: w.NudgeItem[] = nudges.map((f, i) => {
     const draft = answer.nudges.find((x) => x.id === `N${i + 1}`)?.draft ?? '';
