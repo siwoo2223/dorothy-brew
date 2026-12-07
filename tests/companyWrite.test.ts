@@ -148,3 +148,40 @@ test('companyWrite: preview normalization and the model text say nothing changed
   assert.match(text, /고객에게 알림이 갑니다/);
   assert.match(text, /\[적용\]을 눌러야만/);
 });
+
+test('companyWrite: ledger create/delete/edit lines come from the server view rows, one currency per line', () => {
+  const row = { id: 12, 날짜: '2026-11-12', 계좌: 'TestCash', 통화: 'PHP', 구분: '출금', 유형: '지출', 금액: '₱500.00', 적요: '테스트 지출', 거래처: '', 분류: 'Meal', 항차: '' };
+  assert.deepEqual(cw.changeLines('create_txn', {}, {}, { kind: 'single', view: { before: [], after: [{ ...row, id: null }] } }), [
+    '새 거래: 2026-11-12 TestCash 출금 ₱500.00 · 지출 · 테스트 지출 · 분류 Meal',
+  ]);
+  assert.deepEqual(cw.changeLines('delete_txn', {}, {}, { kind: 'single', view: { before: [row], after: [] } }), [
+    '지울 거래 #12: 2026-11-12 TestCash 출금 ₱500.00 · 지출 · 테스트 지출 · 분류 Meal',
+  ]);
+  const edited = cw.changeLines('edit_txn', {}, {}, { kind: 'single', view: { before: [row], after: [{ ...row, 금액: '₱650.00', 적요: '' }] } });
+  assert.deepEqual(edited, ['거래 #12 (출금 ₱500.00)', '  금액: ₱500.00 → ₱650.00', '  적요: 테스트 지출 → (없음)']);
+  assert.deepEqual(cw.changeLines('edit_txn', {}, {}, { view: { before: [row], after: [row] } }), ['바뀌는 칸 없음']);
+});
+
+test('companyWrite: ledger money confirm uses the account currency and keeps an exchange pair apart', () => {
+  const single = cw.moneyConfirmOf('create_txn', {}, { after: {}, details: { kind: 'single', money: { amount: '500.00', currency: 'PHP', direction: 'out' } } });
+  assert.equal(single?.question, '₱500.00 출금 거래를 장부에 넣을까요?');
+  assert.equal(single?.yes, '네, 넣을게요');
+  const fx = cw.moneyConfirmOf('create_txn', {}, {
+    after: {},
+    details: { kind: 'transfer', money: { amount: '100000', currency: 'KRW', direction: 'out' }, in_money: { amount: '4000.00', currency: 'PHP' } },
+  });
+  assert.equal(fx?.currency, 'KRW');
+  assert.equal(fx?.sub, '회사 장부 · 자금이동 · 받은 금액 ₱4,000.00(따로)');
+  assert.ok(!fx?.question.includes('₱'));
+  const del = cw.moneyConfirmOf('delete_txn', {}, { after: {}, details: { kind: 'transfer', money: { amount: '3000.00', currency: 'PHP', direction: 'out' } } });
+  assert.equal(del?.question, '₱3,000.00 자금이동 거래를 장부에서 지울까요? (두 줄 같이)');
+  assert.equal(cw.moneyConfirmOf('edit_txn', {}, { after: {}, details: { money: { amount: '90000', currency: 'KRW', direction: 'in' } } })?.yes, '네, 고칠게요');
+  assert.ok(cw.WRITE_OPS.includes('delete_txn') && cw.LEDGER_OPS.has('edit_txn') && cw.OP_LABEL.create_txn === '장부 거래 넣기');
+});
+
+test('companyWrite: ledger refusals tell the model not to work around them', () => {
+  const closed = cw.previewErrorForModel({ ok: false, error: 'month_closed', message_ko: '2026-01 결산이 마감된 달이에요.' });
+  assert.ok(closed.includes('마감을 풀지 않아요'));
+  const linked = cw.previewErrorForModel({ ok: false, error: 'linked_elsewhere', message_ko: '고객 통합입금(고객 통합입금 내역 화면)과 연결돼 있어요.' });
+  assert.ok(linked.includes('고객 통합입금 내역 화면') && linked.includes('우회'));
+});
