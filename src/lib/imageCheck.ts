@@ -50,3 +50,33 @@ export function checkImage(uri: string, base64: string, width?: number, height?:
   if (!mediaType) return { note: isHeic(base64) ? 'HEIC 사진은 JPG로 바꿔서 보내 주세요' : '이 형식의 사진은 읽을 수 없어요. JPG·PNG로 바꿔서 보내 주세요.' };
   return { img: { uri, base64, mediaType } };
 }
+
+/**
+ * 너무 큰 사진을 자동으로 줄일 때 차례로 쓰는 긴 변 길이(픽셀)·JPEG 품질. 첫 단계로 거의 다 되고,
+ * 그래도 5MB를 넘는 사진(아주 복잡한 사진)만 다음 단계로 더 줄인다. Claude는 어차피 긴 변 ~1600px 안팎으로
+ * 줄여 보므로 4000px이면 글자 캡처도 충분히 읽힌다.
+ */
+export const SHRINK_STEPS: readonly { side: number; quality: number }[] = [
+  { side: 4000, quality: 0.8 },
+  { side: 3000, quality: 0.7 },
+  { side: 2000, quality: 0.6 },
+];
+
+/**
+ * 가로·세로 비율을 지키며 긴 변이 maxSide 이하가 되는 크기. 이미 작으면 null(줄일 필요 없음).
+ * 줄인 변은 최소 1픽셀(아주 가늘고 긴 캡처도 0이 되지 않게).
+ */
+export function fitLongSide(width: number, height: number, maxSide: number): { width: number; height: number } | null {
+  if (!(width > 0) || !(height > 0) || !(maxSide > 0)) return null;
+  const long = Math.max(width, height);
+  if (long <= maxSide) return null;
+  const k = maxSide / long;
+  return width >= height
+    ? { width: maxSide, height: Math.max(1, Math.round(height * k)) }
+    : { width: Math.max(1, Math.round(width * k)), height: maxSide };
+}
+
+/** 그대로는 못 보내지만 앱이 줄이거나 JPG로 바꾸면 보낼 수 있는 사진인지(너무 큼·해상도 초과·HEIC). */
+export function canShrink(base64: string, width?: number, height?: number): boolean {
+  return base64.length > MAX_IMAGE_B64 || (width ?? 0) > MAX_IMAGE_SIDE || (height ?? 0) > MAX_IMAGE_SIDE || isHeic(base64);
+}
