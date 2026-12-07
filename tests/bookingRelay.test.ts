@@ -60,3 +60,82 @@ test('bookingRelayIfDue: PC가 못 보내면 알리고 다음 차례에 다시 �
   await bookingRelayIfDue(deps, new Date('2026-12-06T17:05:00+08:00'));
   assert.equal(sends.length, 2); // 보낸 건은 다시 안 보냄
 });
+
+function memStore() {
+  const mem = new Map<string, string>();
+  return {
+    mem,
+    store: {
+      getItem: async (k: string) => mem.get(k) ?? null,
+      setItem: async (k: string, v: string) => { mem.set(k, v); },
+      removeItem: async (k: string) => { mem.delete(k); },
+    },
+  };
+}
+const ONE = '[{"customer":"오선영","kind":"냉동","amount":"30kg","note":"","time":"12/5 16:00","room":"KF - 오선영"}]';
+const MSG = { app: '카카오톡', conversation: 'KF - 오선영', sender: '오선영', text: '30키로 예약', time: 0 };
+
+test('bookingRelayIfDue: AI 오류·보내기 실패는 사유를 남기고 알린 뒤 다음 실행 때 다시 한다(3번까지)', async () => {
+  const { bookingRelayIfDue, bookingRelayLast, lastLine } = await import('../src/lib/bookingRelay');
+  const { store } = memStore();
+  const posts: string[] = [];
+  const alerts: string[] = [];
+  const errors: string[] = [];
+  const ids: string[] = [];
+  let askFails = true;
+  let sendOk = false;
+  const deps = {
+    messages: async () => [MSG as never],
+    format: () => 'x',
+    ask: async () => { if (askFails) throw new Error('network'); return ONE; },
+    send: async (_r: string, _t: string, id: string) => { ids.push(id); return sendOk ? { ok: true, via: '휴대폰', message: '' } : { ok: false, via: '', message: '사무실 PC: 쉬는 시간' }; },
+    post: async (t: string) => { posts.push(t); },
+    alert: async (title: string, body: string) => { alerts.push(`${title} ${body}`); },
+    logError: (_w: string, e: unknown) => { errors.push(String(e)); },
+    store: store as never,
+  };
+  await bookingRelayIfDue(deps, new Date('2026-12-06T17:05:00+08:00'));
+  assert.match(posts.at(-1) ?? '', /못 보냈어요 — 오류: network\n다음 실행 때/);
+  assert.equal(alerts.length, 1);
+  assert.equal(errors.length, 1);
+  assert.match(lastLine(await bookingRelayLast(store as never)), /12\/6 17시 차례 · ⚠️ 실패\(1\/3번째\): 오류: network/);
+  askFails = false;
+  await bookingRelayIfDue(deps, new Date('2026-12-06T17:35:00+08:00'));
+  assert.deepEqual(ids, ['br-2026-12-06-17-r1']);
+  assert.match(posts.at(-1) ?? '', /1건을 못 보냈어요 — 사무실 PC: 쉬는 시간[\s\S]*직접 보내 주세요/);
+  await bookingRelayIfDue(deps, new Date('2026-12-06T18:05:00+08:00'));
+  assert.match(posts.at(-1) ?? '', /이번 차례는 접고 다음 차례/);
+  await bookingRelayIfDue(deps, new Date('2026-12-06T18:35:00+08:00'));
+  assert.equal(ids.length, 2); // 3번 실패한 차례는 접음
+  sendOk = true;
+  await bookingRelayIfDue(deps, new Date('2026-12-07T11:05:00+08:00'));
+  assert.deepEqual(ids.at(-1), 'br-2026-12-07-11'); // 놓친 메시지까지 다음 차례에 보냄
+  assert.match(lastLine(await bookingRelayLast(store as never)), /11시 차례 · 1건 보냄/);
+});
+
+test('bookingRelayIfDue: 예약 없음도 마지막 실행에 남고, PC 실패는 같은 차례를 다음 실행 때 다시 넣는다', async () => {
+  const { bookingRelayIfDue, bookingRelayLast } = await import('../src/lib/bookingRelay');
+  const { store } = memStore();
+  const ids: string[] = [];
+  let raw = '[]';
+  let status = 'pending';
+  const deps = {
+    messages: async () => [MSG as never],
+    format: () => 'x',
+    ask: async () => raw,
+    send: async (_r: string, _t: string, id: string) => { ids.push(id); return { ok: true, via: 'PC', message: '', queuedId: 9 }; },
+    status: async () => ({ status, note: '방을 못 찾음' }),
+    post: async () => {},
+    store: store as never,
+  };
+  await bookingRelayIfDue(deps, new Date('2026-12-06T11:05:00+08:00'));
+  assert.equal((await bookingRelayLast(store as never))?.result, '예약 요청 0건(메시지 1개 확인)');
+  raw = ONE;
+  await bookingRelayIfDue(deps, new Date('2026-12-06T17:05:00+08:00'));
+  status = 'failed';
+  await bookingRelayIfDue(deps, new Date('2026-12-06T17:35:00+08:00'));
+  assert.equal(ids.length, 1);
+  assert.match((await bookingRelayLast(store as never))?.result ?? '', /사무실 PC가 못 보냄: 방을 못 찾음/);
+  await bookingRelayIfDue(deps, new Date('2026-12-06T18:05:00+08:00'));
+  assert.deepEqual(ids, ['br-2026-12-06-17', 'br-2026-12-06-17-r1']);
+});

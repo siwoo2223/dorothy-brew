@@ -157,10 +157,14 @@ export function AppStartJobs() {
           );
           await step('bookingRelay', () =>
             bookingRelayIfDue(
-              defaultRelayDeps(
-                (system, user, max) => quickHaiku({ ...getState(), model: 'haiku' }, system, user, max).catch(() => ''),
-                async (text) => actions.appendChat({ role: 'assistant', text }),
-              ),
+              {
+                // AI 오류를 삼키지 않는다: 실패로 적고 다음 실행 때 다시 한다(bookingRelay.ts).
+                ...defaultRelayDeps(
+                  (system, user, max) => quickHaiku({ ...getState(), model: 'haiku' }, system, user, max),
+                  async (text) => actions.appendChat({ role: 'assistant', text }),
+                ),
+                logError,
+              },
             ),
           );
           await step('brainQuestion', async () => {

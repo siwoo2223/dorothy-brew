@@ -193,14 +193,17 @@ async function backgroundBookingRelay(): Promise<void> {
   const assistant: typeof import('./assistant') = require('./assistant');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const relay: typeof import('./bookingRelay') = require('./bookingRelay');
-  await relay.bookingRelayIfDue(
-    relay.defaultRelayDeps(
+  await relay.bookingRelayIfDue({
+    ...relay.defaultRelayDeps(
       (system, user, max) => assistant.quickHaiku({ ...state, model: 'haiku' } as AppState, system, user, max),
       async (text) => {
         await pushIncomingChat({ id: `br-${Date.now().toString(36)}`, role: 'assistant', text, createdAt: new Date().toISOString() });
       },
     ),
-  );
+    // 실패하면 휴대폰 알림으로 바로 알리고 '최근 오류'에도 남긴다.
+    alert: (title: string, body: string) => notifyNow('urgent', title, body, '/chat'),
+    logError,
+  });
 }
 
 async function runProactiveCheck(): Promise<void> {
