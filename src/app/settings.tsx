@@ -188,6 +188,7 @@ export default function Settings() {
           </Body>
           <Button label="📄 내 견적·인보이스 보기" variant="ghost" onPress={() => router.navigate('/documents')} />
           <Button label="🧾 내 지출 기록 보기" variant="ghost" onPress={() => router.navigate('/expenses')} />
+          <Button label="🔍 기록 검색 (회사 서버에 쌓인 앱·PC 기록)" variant="ghost" onPress={() => router.navigate('/logs')} />
           <Button
             label="대화 기록 지우기"
             variant="danger"
