@@ -21,6 +21,7 @@ from .sender import OutgoingMessage, SendResult
 ROOT = Path(__file__).resolve().parent.parent
 DOWNLOAD_DIR = ROOT / "attachments" / "site"
 API_PATH = "/backend/api/kakao_agent.php"
+LOG_API_PATH = "/backend/api/dorothy_log.php"  # 2026-12-07 도우미 기록 보관(도로시가 읽음)
 NOT_FOUND_PREFIX = "검색 결과에"  # 아무 방도 안 연 안전한 실패 (연속 실패로 세지 않음)
 
 
@@ -60,12 +61,12 @@ class SiteAPI:
         self.session = session or requests.Session()
         self.timeout = timeout
 
-    def _call(self, method: str, **kw) -> requests.Response:
+    def _call(self, method: str, path: str = API_PATH, **kw) -> requests.Response:
         # 2026-11-21 - "Connection aborted / 원격 호스트에 의해 강제로 끊겼습니다(10054)"가 가끔 보인다: 서버(호스팅)가 한동안
         # 쓰지 않은 연결을 먼저 닫았는데 도우미가 그 연결을 다시 쓰려다 끊긴 것. → 연결이 끊기면 연결을 새로 열어 바로 한 번 더 시도한다.
         for attempt in (1, 2):
             try:
-                r = self.session.request(method, self.base + API_PATH, headers={"X-KF-Token": self.token},
+                r = self.session.request(method, self.base + path, headers={"X-KF-Token": self.token},
                                          timeout=self.timeout, **kw)
                 break
             except requests.ConnectionError as exc:
@@ -116,6 +117,16 @@ class SiteAPI:
         """2026-12-05 - PC 카톡 채팅 목록에서 읽은 새 메시지 올리기(도로시 브리핑·챙김용)."""
         if items:
             self._post({"action": "inbox", "items": items})
+
+    def log_append(self, entries: list[dict]) -> dict:
+        """2026-12-07 - 도우미 기록(이벤트 정보만)을 사이트 기록 보관소(dorothy_log.php)에 올린다. 한 번에 200개까지."""
+        if not entries:
+            return {}
+        r = self._call("POST", LOG_API_PATH, params={"action": "append"}, json={"entries": entries[:200]})
+        try:
+            return r.json()
+        except ValueError as exc:
+            raise SiteError("기록 보관소 응답을 읽지 못했습니다: " + r.text[:200]) from exc
 
     def send_names(self, tab: str, exact: bool, names: list[str], error: str = "") -> None:
         self._post({"action": "names", "tab": tab, "exact": exact, "names": names, "error": error})
