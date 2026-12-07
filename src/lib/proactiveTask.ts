@@ -19,6 +19,7 @@ import { manilaDayKey } from './manilaTime';
 import type { ChannelKind } from './notifications';
 import { alertLine, alertText, buildTriageRefs, toAlerts, type TriageAlert } from './srcLink';
 import type { AppState } from './store';
+import type { Followup } from './types';
 import * as costMeter from './costMeter';
 
 export const PROACTIVE_TASK = 'dorothy-proactive';
@@ -99,6 +100,7 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('brief', backgroundMorningBrief);
     await step('bankMail', backgroundBankMailCheck);
     await step('proactive', runProactiveCheck);
+    await step('officeInbox', backgroundOfficeInbox);
     await step('update', backgroundUpdateCheck);
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
@@ -116,6 +118,40 @@ export async function runBackgroundJobs(): Promise<void> {
     const secs = Math.round((Date.now() - started) / 100) / 10;
     logEvent('bg.run', failed.length ? 'warn' : 'info', `백그라운드 실행 끝 ${secs}초 · ${failed.length ? `실패 ${failed.length}단계: ${failed.join(', ')}` : '모두 정상'}`, { secs, failed });
     await flushServerLog().catch(() => {});
+  }
+}
+
+/**
+ * 2026-12-07 #197 사무실 PC 카톡·바이버: (1) 사장님이 PC 에서 답장한 회신 대기는 저절로 빠지게(화면을 안 열어도 —
+ * 받은 함에 done:true 로 넣으면 앱이 열릴 때 끝냄 처리), (2) 낮에 바이버 목록 읽기가 2시간 넘게 멈추면 한 번 알린다.
+ * Claude 없이 돈다(회사 서버만 읽음).
+ */
+async function backgroundOfficeInbox(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const officeInbox: typeof import('./officeInbox') = require('./officeInbox');
+  const office = await officeInbox.fetchOfficeInbox(72);
+  if (!office) return;
+
+  const [stored, pending] = await Promise.all([
+    readJson<Followup[]>('dorothy.followups', []),
+    peekIncoming<Followup>('followups').then((b) => b.items).catch(() => [] as Followup[]),
+  ]);
+  const open = [...(Array.isArray(stored) ? stored : []), ...pending].filter((f) => f && typeof f.id === 'string' && !f.done);
+  const ids = new Set(officeInbox.officeHandledIds(open, office.handled));
+  if (ids.size) {
+    const stamp = new Date().toISOString();
+    const byId = new Map(open.filter((f) => ids.has(f.id)).map((f) => [f.id, f] as const));
+    const done = [...byId.values()].map((f) => ({ ...f, done: true, updatedAt: stamp }));
+    await pushIncoming('followups', done);
+    logEvent('office.handled', 'info', `사무실 PC 에서 답장한 회신 대기 ${done.length}건 정리`, { count: done.length });
+  }
+
+  const last = await AsyncStorage.getItem(officeInbox.VIBER_STALL_KEY).catch(() => null);
+  const d = officeInbox.viberStall(office.agent, Date.now(), last);
+  if (d.alert) {
+    await AsyncStorage.setItem(officeInbox.VIBER_STALL_KEY, d.okAt).catch(() => {});
+    logEvent('office.viberStall', 'warn', `바이버 갱신 멈춤: ${d.reason}`, { okAt: d.okAt, online: office.agent.online });
+    await notifyNow('urgent', '바이버 갱신 멈춤', d.reason, '/chat');
   }
 }
 

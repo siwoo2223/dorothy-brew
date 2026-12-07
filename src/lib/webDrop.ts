@@ -1,9 +1,10 @@
 import { readFileObject, bytesToBase64, type Attached } from './fileRead';
-import { checkImage, type CheckedImage } from './imageCheck';
+import { sniffMedia, type CheckedImage } from './imageCheck';
+import { prepareImage } from './imageShrink';
 
 /**
  * 컴퓨터(브라우저)에서 대화창에 끌어다 놓거나(Ctrl+V) 붙여 넣은 사진·파일을 첨부로 바꾼다.
- * 사진은 사진 고르기와 같은 검사(checkImage), 파일은 '+' 파일 고르기와 같은 읽기(readAttachment와 같은 형식)를 쓴다.
+ * 사진은 사진 고르기와 같은 검사·자동 줄이기(prepareImage), 파일은 '+' 파일 고르기와 같은 읽기(readAttachment와 같은 형식)를 쓴다.
  * 바로 보내지 않는다: 첨부 줄에만 올리고, 보내기는 사장님이 Enter/↑로.
  */
 
@@ -48,8 +49,9 @@ export async function collectFiles(list: (Blob & { name?: string })[], have: { i
       if (kind === 'image') {
         if (have.images + out.images.length >= MAX_IMAGES) { overImages++; continue; }
         const base64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
-        const c = checkImage('', base64);
-        if (c.img) out.images.push({ ...c.img, uri: `data:${c.img.mediaType};base64,${base64}` });
+        // 8000픽셀·5MB를 넘는 사진은 줄여서 붙인다(대화창 사진 고르기와 같은 처리).
+        const c = await prepareImage(`data:${sniffMedia(base64) ?? (f.type || 'image/jpeg')};base64,${base64}`, base64);
+        if (c.img) out.images.push(c.img);
         else if (c.note) imageNotes.add(c.note);
       } else {
         if (have.files + out.files.length >= MAX_FILES) { overFiles++; continue; }
