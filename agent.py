@@ -19,12 +19,15 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv  # noqa: E402
 
 from receivables import control, envfile, kakao_inbox, lalamove, viber_inbox, self_update, user_activity  # noqa: E402
+from receivables import log_shipper, viber_files  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-06a"
+VERSION = "2026-12-07b"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
+VIBER_FILES_SECONDS = 300  # 바이버 받은 첨부 확인 간격(5분)
+LOG_SHIP_SECONDS = 300  # 도우미 기록을 사이트 기록 보관소로 보내는 간격(5분)
 POLL_SECONDS = 20
 LOG_FILE = ROOT / "logs" / "agent.log"
 STARTUP_NAME = "KF카톡발송도우미.bat"
@@ -152,7 +155,20 @@ def main(argv: list[str]) -> int:
     log("PC 를 쓰는 중에는 기다렸다가, 마우스·키보드를 잠시(기본 60초) 안 쓰면 보냅니다. 보내는 중에 손을 대면 바로 멈춥니다.")
     inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir())
     viber = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "viber_state.json", viber_inbox.default_brain_dir(),
-                                     reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ")
+                                     reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ", source="viber")
+    # 2026-12-07 - 바이버로 받은 엑셀·PDF 를 읽어 Leo-Brain raw/바이버/첨부 에 넣는다(파일만 읽음)
+    vfiles = viber_files.ViberFilesWatcher(log, ROOT / "logs" / "viber_files_state.json",
+                                           viber_files.default_downloads_dir(), viber_files.default_brain_dir(),
+                                           db_path=viber_files.default_viber_db(),
+                                           events_path=ROOT / "logs" / "viber_files_events.jsonl")
+    # 2026-12-07 - 도우미 기록(사건 정보만)을 사이트 기록 보관소로
+    shipper = log_shipper.LogShipper(api, ROOT / "logs" / "log_ship_state.json", [
+        log_shipper.Source(LOG_FILE, "agent"),
+        log_shipper.Source(ROOT / "logs" / "kakao_trace.log", "kakao_trace", max_chars=500),
+        log_shipper.Source(ROOT / "logs" / "viber_files_events.jsonl", "viber_file", jsonl=True),
+    ], log=log)
+    next_vfiles_check = time.time() + 90
+    next_log_ship = time.time() + 60
     next_inbox_check = time.time() + 30
     errors = 0
     next_update_check = time.time() + 120  # 켠 직후 2분 뒤 한 번, 그 뒤로 1시간마다
@@ -172,6 +188,15 @@ def main(argv: list[str]) -> int:
                 next_inbox_check = time.time() + INBOX_CHECK_SECONDS
                 inbox.check(agent.user_busy())  # 휠·창 꺼내기는 메시지로 보내서 사람 입력으로 잡히지 않는다
                 viber.check(agent.user_busy())  # 바이버 채팅 목록도 같은 방식 - 2026-12-05
+            if time.time() >= next_vfiles_check:
+                next_vfiles_check = time.time() + VIBER_FILES_SECONDS
+                try:
+                    vfiles.check()
+                except Exception as exc:
+                    log(f"바이버 첨부 확인 실패(다음에 다시 시도): {type(exc).__name__}: {exc}")
+            if time.time() >= next_log_ship:
+                next_log_ship = time.time() + LOG_SHIP_SECONDS
+                shipper.ship()  # 실패해도 예외 없음
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
                 next_lalamove_check = time.time() + LALAMOVE_CHECK_SECONDS

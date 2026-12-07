@@ -8,7 +8,9 @@ PC 카톡을 쓰는 동안에는 휴대폰에 카톡 알림이 안 와서 도로
 - 목록 창을 그림으로 찍어 글자 인식(OCR)한다. 다른 창에 가려져 있어도 PrintWindow 로 찍고,
   창이 트레이에 숨겨져 있거나 최소화돼 있으면 PC 를 안 쓸 때만 잠깐 꺼냈다가 원래대로 돌려놓는다.
 - 카톡이 맨 앞 창이고 사람이 쓰는 중이면 건드리지 않는다.
-- 같은 방·같은 미리보기는 한 번만 올린다(마지막 상태를 logs/inbox_state.json 에 기억).
+- 같은 방·같은 미리보기는 한 번만 올린다(마지막 상태를 logs/inbox_state.json 에 기억 - 미리보기 글자 대신 지문만).
+- 안 읽음으로 올린 방에 사장님이 답장하면(안 읽음 0 + 미리보기 바뀜) 방 이름만 handled 로 알린다(#197).
+- 잘 읽을 때마다 10분에 한 번 inbox_ping 을 보낸다(바이버가 멈추면 도로시가 알림).
 - Leo-Brain 원본 폴더(raw/카카오톡/_수신)가 있으면 하루 파일에 한 줄씩 덧붙인다(밤 정리 작업이 읽는다).
 
 순수 함수(parse_chat_list, InboxState.diff, format_line)는 tests/test_kakao_inbox.py.
@@ -16,6 +18,7 @@ PC 카톡을 쓰는 동안에는 휴대폰에 카톡 알림이 안 와서 도로
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -191,48 +194,85 @@ def looks_like_chat_list(rows: list[ChatRow]) -> bool:
 
 
 # ───────────────────────── 새로 온 것 고르기 ─────────────────────────
-def same_text(a: str | None, b: str | None) -> bool:
-    """OCR 이 같은 미리보기를 조금씩 다르게 읽는 것(세요/세으)은 같은 글로 본다(2026-12-06, 같은 방 반복 기록 방지)."""
-    import difflib
+def preview_key(preview: str) -> str:
+    """미리보기 글자 대신 기억하는 짧은 지문(2026-12-07 #197 - 대화 내용은 PC 에도 최소한만 남긴다)."""
+    return "h:" + hashlib.sha256((preview or "").encode("utf-8")).hexdigest()[:16]
 
-    a, b = (a or "").strip(), (b or "").strip()
-    if a == b:
-        return True
-    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.75
+
+def preview_sketch(preview: str, k: int = 16) -> list[str]:
+    """미리보기의 되돌릴 수 없는 짧은 지문: 두 글자 묶음 해시 중 가장 작은 k개(글자 자체는 남기지 않는다)."""
+    t = "".join((preview or "").split())
+    grams = {t[i:i + 2] for i in range(max(len(t) - 1, 1))} if t else set()
+    hs = sorted(hashlib.sha256(g.encode("utf-8")).hexdigest()[:6] for g in grams)
+    return hs[:k]
+
+
+def sketch_similar(a: list[str], b: list[str], threshold: float = 0.4) -> bool:
+    if not a or not b:
+        return a == b
+    sa, sb = set(a), set(b)
+    return len(sa & sb) / len(sa | sb) >= threshold
 
 
 @dataclass
 class InboxState:
-    """방마다 마지막으로 본 (미리보기, 시간, 안 읽은 수). 같은 것은 다시 올리지 않는다."""
+    """방마다 마지막으로 본 [미리보기 지문, 시간, 안 읽은 수, 답장 기다림(0/1)]. 같은 것은 다시 올리지 않는다.
+
+    2026-12-07 #197 - "사장님이 답장하면 회신 대기에서 빠지게":
+    안 읽은 표시로 올린 방이 나중에 안 읽음 0 + 다른 미리보기로 바뀌면 사장님이 답장한 것으로 본다(handled).
+    안 읽음만 0 이 되고 미리보기가 그대로면 읽기만 한 것 → 아무것도 안 보낸다.
+    """
 
     rooms: dict[str, list] = field(default_factory=dict)
     ready: bool = False  # 첫 번째 읽기는 기준만 잡는다(켜자마자 예전 안 읽음이 한꺼번에 쏟아지지 않게)
 
-    def diff(self, rows: list[ChatRow]) -> list[ChatRow]:
+    def diff_all(self, rows: list[ChatRow]) -> tuple[list[ChatRow], list[ChatRow]]:
+        """반환: (새로 온 방, 사장님이 답장한 방)."""
         new: list[ChatRow] = []
+        handled: list[ChatRow] = []
         for r in rows:
             prev = self.rooms.get(r.room)
-            cur = [r.preview, r.time_label, r.unread]
-            self.rooms[r.room] = cur
-            if not self.ready or r.unread <= 0:
-                continue
-            if r.preview.startswith(AD_PREFIXES):
-                continue
-            if prev is None or r.unread > int(prev[2] or 0) or not same_text(prev[0], r.preview):
-                new.append(r)
+            key = preview_key(r.preview)
+            waiting = int(prev[3]) if prev is not None and len(prev) > 3 and prev[3] else 0
+            if self.ready:
+                if r.unread > 0:
+                    # 2026-12-06: OCR 이 같은 미리보기를 조금씩 다르게 읽어도(세요/세으) 다시 올리지 않는다.
+                    # 글자 대신 되돌릴 수 없는 짧은 지문(sketch)만 기억해 비슷한지 본다.
+                    old_sk = prev[4] if prev is not None and len(prev) > 4 else None
+                    same_msg = old_sk is not None and sketch_similar(old_sk, preview_sketch(r.preview))
+                    if not r.preview.startswith(AD_PREFIXES) and (
+                            prev is None or r.unread > int(prev[2] or 0) or (prev[0] != key and not same_msg)):
+                        new.append(r)
+                        waiting = 1
+                elif waiting and prev is not None and prev[0] != key:
+                    handled.append(r)
+                    waiting = 0
+            self.rooms[r.room] = [key, r.time_label, r.unread, waiting, preview_sketch(r.preview)]
         self.ready = True
         if len(self.rooms) > 600:  # 오래된 방 기억은 줄인다
             for k in list(self.rooms)[: len(self.rooms) - 600]:
                 del self.rooms[k]
-        return new
+        return new, handled
+
+    def diff(self, rows: list[ChatRow]) -> list[ChatRow]:
+        return self.diff_all(rows)[0]
 
     @classmethod
     def load(cls, path: Path) -> "InboxState":
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
-            return cls(rooms=dict(d.get("rooms") or {}), ready=bool(d.get("ready")))
         except (OSError, ValueError):
             return cls()
+        rooms: dict[str, list] = {}
+        for room, v in dict(d.get("rooms") or {}).items():
+            if not isinstance(v, list) or not v:
+                continue
+            v = list(v) + [""] * (3 - len(v)) if len(v) < 3 else list(v)
+            first = str(v[0] or "")
+            if not first.startswith("h:"):  # 예전 파일(미리보기 글자 그대로) → 지문으로 바꿔 기억
+                v[0] = preview_key(first)
+            rooms[room] = v
+        return cls(rooms=rooms, ready=bool(d.get("ready")))
 
     def save(self, path: Path) -> None:
         try:
@@ -348,11 +388,12 @@ def _ocr_image(img, left: int, top: int) -> list[OcrLine]:
 
 
 DEBUG_EVERY = 1800  # 못 읽은 화면은 30분에 한 장만 남긴다
+DEBUG_KEEP = 5  # 최근 몇 장만 남길지
 _last_debug: dict[str, float] = {}
 
 
 def save_debug(label: str, img, lines: list[OcrLine], folder: Path | None = None) -> None:
-    """못 읽었을 때 찍은 그림과 OCR 글자를 logs/inbox_debug 에 남긴다(원인 확인용, 최근 20장만)."""
+    """못 읽었을 때 찍은 그림과 OCR 글자를 logs/inbox_debug 에 남긴다(원인 확인용, 최근 5장만 - #197 최소 보관)."""
     now = time.time()
     if img is None or now - _last_debug.get(label, 0) < DEBUG_EVERY:
         return
@@ -364,7 +405,7 @@ def save_debug(label: str, img, lines: list[OcrLine], folder: Path | None = None
         img.save(folder / f"{stem}.png")
         (folder / f"{stem}.txt").write_text(
             "\n".join(f"{ln.x:.0f},{ln.y:.0f},{ln.w:.0f},{ln.h:.0f} | {ln.text}" for ln in lines), encoding="utf-8")
-        for old in sorted(folder.glob("*.png"))[:-20]:
+        for old in sorted(folder.glob("*.png"))[:-DEBUG_KEEP]:
             old.unlink(missing_ok=True)
             old.with_suffix(".txt").unlink(missing_ok=True)
     except Exception:
@@ -447,8 +488,11 @@ class InboxWatcher:
 
     def __init__(self, api, log: Callable[[str], None], state_path: Path, brain_dir: Path | None,
                  reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
-                 now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = ""):
+                 now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = "",
+                 source: str = "kakao"):
         self.api = api
+        self.source = source  # 사이트에 '잘 읽고 있음' 알릴 때 이름(kakao|viber)
+        self.last_ping: dt.datetime | None = None
         self.label = label
         self.room_prefix = room_prefix
         self.log = log
@@ -472,18 +516,42 @@ class InboxWatcher:
             return 0
         self.warned = False
         first = not self.state.ready
-        new = self.state.diff(rows)
+        new, handled = self.state.diff_all(rows)
         self.state.save(self.state_path)
         if first:
             self.log(f"{self.label} 새 메시지 확인을 시작합니다(채팅 목록 {len(rows)}개 방 기준을 잡았습니다).")
+        seen = self.now()
+        stamp = seen.strftime("%Y-%m-%d %H:%M:%S")
+        items = [dict(asdict(r), room=self.room_prefix + r.room, seen_at=stamp) for r in new]
+        # 답장한 방은 방 이름과 시각만(대화 내용은 보내지 않음) - #197
+        items += [{"room": self.room_prefix + r.room, "handled": 1, "seen_at": stamp} for r in handled]
+        if items:
+            self.api.inbox(items)
+        self.ping(seen)
+        if handled:
+            self.log(f"{self.label} 답장한 방 {len(handled)}개를 사이트에 알렸습니다.")
         if not new:
             return 0
-        seen = self.now()
-        self.api.inbox([dict(asdict(r), room=self.room_prefix + r.room, seen_at=seen.strftime("%Y-%m-%d %H:%M:%S"))
-                        for r in new])
         append_brain(self.brain_dir, new, seen, self.label)
         self.log(f"💬 {self.label} 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
         return len(new)
+
+    def ping(self, seen: dt.datetime) -> bool:
+        """잘 읽었다고 사이트에 알린다(10분에 한 번까지). 바이버가 2시간 넘게 멈추면 도로시가 알림 - #197."""
+        if self.last_ping is not None and (seen - self.last_ping).total_seconds() < PING_EVERY:
+            return False
+        fn = getattr(self.api, "inbox_ping", None)
+        if fn is None:
+            return False
+        try:
+            fn(self.source)
+        except Exception:
+            return False  # 다음 읽기 때 다시
+        self.last_ping = seen
+        return True
+
+
+PING_EVERY = 600  # 초
 
 
 if sys.platform != "win32":  # 다른 OS 에서는 읽지 않는다(테스트는 reader 를 바꿔 끼운다)

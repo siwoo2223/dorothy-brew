@@ -139,11 +139,115 @@ def test_friends_list_still_rejected():
     assert not looks_like_chat_list(parse_chat_list(friends, 545, 325))
 
 
+# ───── #197: 답장 감지 · 신호 · 최소 보관 ─────
+from receivables.kakao_inbox import preview_key, save_debug  # noqa: E402
+
+
+def test_diff_reports_handled_only_when_preview_changes():
+    st = InboxState(rooms={}, ready=True)
+    new, handled = st.diff_all([ChatRow("A", "질문 있어요?", "오전 9:00", 1), ChatRow("B", "안녕", "오전 9:00", 0)])
+    assert [r.room for r in new] == ["A"] and handled == []
+    # 읽기만 함(안 읽음 0, 미리보기 그대로) → 답장 아님
+    new, handled = st.diff_all([ChatRow("A", "질문 있어요?", "오전 9:00", 0)])
+    assert new == [] and handled == []
+    # 사장님이 답장(안 읽음 0, 미리보기 바뀜) → handled 한 번만
+    new, handled = st.diff_all([ChatRow("A", "네 가능합니다", "오전 9:05", 0)])
+    assert new == [] and [r.room for r in handled] == ["A"]
+    assert st.diff_all([ChatRow("A", "감사합니다", "오전 9:06", 0)]) == ([], [])
+    # 원래 안 읽음이 없던 방의 미리보기 변화(사장님이 먼저 보냄)는 handled 아님
+    assert st.diff_all([ChatRow("B", "내일 봬요", "오전 9:07", 0)]) == ([], [])
+
+
+def test_state_keeps_hash_not_text_and_migrates_old_file(tmp_path):
+    import json
+
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({"rooms": {"A": ["예전 미리보기", "오전 9:00", 2]}, "ready": True}), encoding="utf-8")
+    st = InboxState.load(p)
+    assert st.rooms["A"][0] == preview_key("예전 미리보기")
+    assert st.diff([ChatRow("A", "예전 미리보기", "오전 9:00", 2)]) == []  # 그대로면 다시 안 올림
+    st.diff([ChatRow("B", "비밀 내용", "오전 9:01", 1)])
+    st.save(p)
+    text = p.read_text(encoding="utf-8")
+    assert "비밀 내용" not in text and "예전 미리보기" not in text
+
+
+def test_watcher_sends_handled_without_preview_and_pings_every_10_min(tmp_path):
+    posted, pings = [], []
+    clock = [dt.datetime(2026, 12, 7, 9, 0)]
+
+    class Api:
+        def inbox(self, items):
+            posted.extend(items)
+
+        def inbox_ping(self, source):
+            pings.append(source)
+
+    rows = [ChatRow("방", "질문?", "오전 9:00", 1)]
+    w = InboxWatcher(Api(), lambda m: None, tmp_path / "s.json", None, reader=lambda b, l: rows,
+                     now=lambda: clock[0], room_prefix="[바이버] ", source="viber")
+    w.check(False)  # 기준 + 신호
+    assert pings == ["viber"]
+    clock[0] += dt.timedelta(minutes=3)
+    rows = [ChatRow("방", "새 질문?", "오전 9:03", 2)]
+    assert w.check(False) == 1
+    assert pings == ["viber"]  # 10분 안에는 다시 안 보냄
+    clock[0] += dt.timedelta(minutes=8)
+    rows = [ChatRow("방", "네 확인했습니다", "오전 9:11", 0)]
+    assert w.check(False) == 0
+    assert posted[-1] == {"room": "[바이버] 방", "handled": 1, "seen_at": "2026-12-07 09:11:00"}
+    assert pings == ["viber", "viber"]
+
+
+def test_ping_failure_retries_next_time(tmp_path):
+    calls = []
+
+    class Api:
+        def inbox(self, items):
+            pass
+
+        def inbox_ping(self, source):
+            calls.append(source)
+            if len(calls) == 1:
+                raise RuntimeError("끊김")
+
+    w = InboxWatcher(Api(), lambda m: None, tmp_path / "s.json", None, reader=lambda b, l: [],
+                     now=lambda: dt.datetime(2026, 12, 7, 9, 0))
+    w.check(False)
+    w.check(False)
+    assert calls == ["kakao", "kakao"]
+    w.check(False)
+    assert calls == ["kakao", "kakao"]
+
+
+def test_reader_none_sends_no_ping(tmp_path):
+    pings = []
+
+    class Api:
+        def inbox_ping(self, source):
+            pings.append(source)
+
+    w = InboxWatcher(Api(), lambda m: None, tmp_path / "s.json", None, reader=lambda b, l: None)
+    w.check(False)
+    assert pings == []
+
+
+def test_debug_keeps_only_5(tmp_path):
+    from PIL import Image
+
+    import receivables.kakao_inbox as ki
+
+    for i in range(8):  # 예전 그림이 많이 쌓여 있어도
+        (tmp_path / f"kakao_20000101_00000{i}.png").write_bytes(b"x")
+        (tmp_path / f"kakao_20000101_00000{i}.txt").write_text("x", encoding="utf-8")
+    ki._last_debug.clear()
+    save_debug("kakao", Image.new("RGB", (4, 4), "white"), [], folder=tmp_path)
+    assert len(list(tmp_path.glob("*.png"))) == 5 and len(list(tmp_path.glob("*.txt"))) == 5
+
+
 def test_same_room_ocr_noise_not_reported_again():
     st = InboxState()
-    a = ChatRow("KF - 최유미 (세부)", "안녕하세요~ 저 20kg예약할게요. 입고는 수요일쯤 될것 같습니다.", "어제", 7)
-    st.diff([a])
-    b = ChatRow("KF - 최유미 (세부)", "안녕하세으~ 저 20kg예약할계으. 입고는 수요일품 필것 같습니다.", "어제", 7)
-    assert st.diff([b]) == []
+    st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세요~ 저 20kg예약할게요.", "어제", 7)])
+    assert st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세으~ 저 20kg예약할계으.", "어제", 7)]) == []
     c = ChatRow("KF - 최유미 (세부)", "내일 오후 2시에 보내드릴게요", "오후 3:10", 8)
     assert st.diff([c]) == [c]
