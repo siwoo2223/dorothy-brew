@@ -13,6 +13,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 
 import { logError } from './errorLog';
+import { flushServerLog, logEvent } from './serverLog';
 import { peekIncoming, peekIncomingStyle, pushIncoming, pushIncomingChat, pushIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
 import type { ChannelKind } from './notifications';
@@ -71,10 +72,14 @@ async function notifyNow(kind: ChannelKind, title: string, body: string, url: st
   }
 }
 
+/** 이번 백그라운드 실행에서 실패한 단계 이름(실행 끝에 회사 서버 기록장에 요약 한 줄). */
+let failedSteps: string[] = [];
+
 async function step(name: string, fn: () => Promise<void>): Promise<void> {
   try {
     await fn();
   } catch (e) {
+    failedSteps.push(name);
     logError(`bg.${name}`, e);
   }
 }
@@ -88,6 +93,8 @@ export async function runBackgroundJobs(): Promise<void> {
   await AsyncStorage.setItem(BG_LAST_RUN_KEY, new Date().toISOString()).catch(() => {});
   // 사용료 계기판: 월 한도를 알고 시작하고(고급 두뇌 막기), 끝나면 이번에 쓴 몫을 바로 저장한다(앱이 곧 꺼질 수 있다).
   await costMeter.loadMeter().catch(() => {});
+  const started = Date.now();
+  failedSteps = [];
   try {
     await step('brief', backgroundMorningBrief);
     await step('bankMail', backgroundBankMailCheck);
@@ -104,6 +111,11 @@ export async function runBackgroundJobs(): Promise<void> {
     });
   } finally {
     await costMeter.flushMeterNow().catch(() => {});
+    // 회사 서버 기록장: 실행마다 요약 한 줄(실패한 단계는 logError가 따로 한 줄씩) → 쌓인 기록 보내기.
+    const failed = [...new Set(failedSteps)];
+    const secs = Math.round((Date.now() - started) / 100) / 10;
+    logEvent('bg.run', failed.length ? 'warn' : 'info', `백그라운드 실행 끝 ${secs}초 · ${failed.length ? `실패 ${failed.length}단계: ${failed.join(', ')}` : '모두 정상'}`, { secs, failed });
+    await flushServerLog().catch(() => {});
   }
 }
 

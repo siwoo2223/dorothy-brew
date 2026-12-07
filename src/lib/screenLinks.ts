@@ -18,6 +18,7 @@ export const SCREENS = {
   today: '/today',
   watches: '/watches',
   activity: '/activity',
+  logs: '/logs',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -76,6 +77,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   documents: '견적·인보이스 보관함', expenses: '지출', meeting: '회의 녹음', today: '오늘 한눈에',
   watches: '예약·감시',
   activity: '도로시가 한 일·회사 변경 기록',
+  logs: '기록 검색',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */

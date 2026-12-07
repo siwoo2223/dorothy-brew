@@ -7,6 +7,7 @@
  * 순수 함수(moneyText·changeLines·warningRows·writeErrorText·undoLeft·logRowText 등)는 tests/companyWrite.test.ts 에서 시험한다.
  */
 import { companyCall } from './company';
+import { logEvent } from './serverLog';
 
 const FILE = 'dorothy_write.php';
 
@@ -548,6 +549,14 @@ export function normalizePreview(v: unknown): WritePreview | null {
 
 const asFail = (r: Obj): WriteFail => ({ ...r, ok: false, error: s(r.error) || 'server_error' });
 
+/** 회사 서버 기록장: 적용·되돌리기 결과 한 줄(변경 번호·요약·오류 코드). */
+function logWrite(what: 'apply' | 'undo', changeId: string, r: Obj): void {
+  const ok = r.ok === true;
+  const label = what === 'apply' ? '적용' : '되돌리기';
+  const why = ok ? s(r.summary_ko) : s(r.message_ko) || s(r.message) || s(r.error);
+  logEvent('companyWrite', ok ? 'info' : 'warn', `${label} ${ok ? '성공' : '실패'}: ${why}`.slice(0, 500), { action: what, change_id: changeId, ok, error: ok ? null : s(r.error) || null });
+}
+
 /** 미리보기(아무것도 안 바뀜, 서버에 10분짜리 대기만 생김). */
 export async function writePreview(op: WriteOp, args: Obj): Promise<WritePreview | WriteFail> {
   const r = await companyCall<Obj>(FILE, { params: { action: 'preview' }, body: { op, args: cleanArgs(args) } });
@@ -557,6 +566,7 @@ export async function writePreview(op: WriteOp, args: Obj): Promise<WritePreview
 /** 적용. 사장님이 카드의 [적용]을 누른 그때만 부른다. */
 export async function writeApply(changeId: string): Promise<WriteApplied | WriteFail> {
   const r = await companyCall<Obj>(FILE, { params: { action: 'apply' }, body: { change_id: changeId } });
+  logWrite('apply', changeId, r);
   if (r.ok !== true) return asFail(r);
   return { ...(r as unknown as WriteApplied), summary_ko: s(r.summary_ko), undo_until: s(r.undo_until) };
 }
@@ -564,6 +574,7 @@ export async function writeApply(changeId: string): Promise<WriteApplied | Write
 /** 되돌리기. 사장님이 [되돌리기]를 누른 그때만 부른다. */
 export async function writeUndo(changeId: string): Promise<WriteUndone | WriteFail> {
   const r = await companyCall<Obj>(FILE, { params: { action: 'undo' }, body: { change_id: changeId } });
+  logWrite('undo', changeId, r);
   if (r.ok !== true) return asFail(r);
   return { ...(r as unknown as WriteUndone), summary_ko: s(r.summary_ko), warnings: Array.isArray(r.warnings) ? r.warnings.map(s) : [] };
 }

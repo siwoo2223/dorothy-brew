@@ -9,6 +9,7 @@
  * 순수 함수(agentLabel·pickRoom)는 tests/officePc.test.ts.
  */
 import { companyCall } from './company';
+import { logEvent } from './serverLog';
 
 export type OfficeAgent = {
   online: boolean;
@@ -103,9 +104,13 @@ export async function officeSend(room: string, text: string, clientId: string, o
   const r = await companyCall<{ id?: number; expires_at?: string; agent?: OfficeAgent; suggest?: string[] }>(FILE, {
     body: { action: 'send', room, text, client_id: clientId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40), ...(opts.auto ? { auto: true } : {}) },
   });
+  // 회사 서버 기록장: 방 이름·결과·글 길이만(보낸 글 내용은 넣지 않음).
+  const meta = { room, client_id: clientId.slice(0, 40), chars: text.length, auto: !!opts.auto };
   if (!r.ok) {
+    logEvent('officeSend', 'warn', `"${room}" 방 PC 카톡 줄에 못 넣음: ${r.message || r.error || '이유 없음'}`, meta);
     const near = r.suggest?.length ? `\n비슷한 방: ${r.suggest.join(', ')}` : '';
     return { ok: false, message: (r.message || '사무실 PC 카톡 줄에 넣지 못했어요.') + near + '\n(보내지 않았어요)' };
   }
+  logEvent('officeSend', 'info', `"${room}" 방 PC 카톡 줄에 넣음(#${r.id ?? '?'})`, { ...meta, id: r.id ?? null });
   return { ok: true, message: '', id: r.id, expiresAt: r.expires_at, agent: r.agent };
 }
