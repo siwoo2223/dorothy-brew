@@ -54,6 +54,7 @@ import * as pbOffice from './officePc';
 import * as pbWatches from './watches';
 import * as cw from './companyWrite';
 import * as brain from './brain';
+import * as skills from './skills';
 import * as xrpl from './xrpl';
 import * as pcr from './pcRemote';
 import * as parcel from './parcel';
@@ -665,7 +666,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     input_schema: {
       type: 'object',
       properties: {
-        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)' },
+        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)' },
         code: { type: ['string', 'null'], description: 'shipment면 조회번호, shipments면 항차 코드. 없으면 null.' },
         status: { type: ['string', 'null'], description: 'shipments를 상태로 거를 때(예: 배송완료). 없으면 null.' },
       },
@@ -2738,7 +2739,8 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     brain.brainAvailable(),
   ]);
   // Leo-Brain 규칙모음: 작업 전에 매번 읽는다(10분 기억, 실패하면 빈 글 — 대화는 그대로 간다).
-  const brainRules = brainOn ? await brain.rulesForContext() : '';
+  // 스킬(_스킬/): 이름 + 설명 한 줄씩만 맥락에(10분 기억). 본문은 skill_read로 그때 읽는다.
+  const [brainRules, skillList] = brainOn ? await Promise.all([brain.rulesForContext(), skills.skillsContextBlock()]) : ['', ''];
   const baseTools = [
     ...TOOLS,
     ...(googleEmails.length ? GOOGLE_TOOLS : []),
@@ -2758,6 +2760,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     ...(await pickleTools()),
     ...(company.companyConfigured() ? COMPANY_WRITE_TOOLS : []),
     ...(brainOn ? BRAIN_TOOLS : []),
+    ...(brainOn ? SKILL_TOOLS : []),
     ...(Platform.OS !== 'web' ? [BOOKING_RELAY_TOOL] : []),
     ...(company.companyConfigured() ? [LOG_SEARCH_TOOL] : []),
     ...(company.companyConfigured() ? PC_TOOLS : []),
@@ -2778,6 +2781,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     { type: 'text', text: PERSONA, cache_control: { type: 'ephemeral', ttl: '1h' } },
     { type: 'text', text: buildContext(state, googleEmails, releaseNotes) },
     ...(brainOn ? [{ type: 'text' as const, text: brainContextBlock(brainRules) }] : []),
+    ...(brainOn && skillList ? [{ type: 'text' as const, text: skillsContextText(skillList) }] : []),
     {
       type: 'text' as const,
       // 매 턴 지금 상태를 적는다: 앞 대화(다른 기기·예전 빌드)에서 "위키 도구가 없다"고 한 말을 그대로 믿지 않게.
@@ -2975,6 +2979,7 @@ export async function executePendingAction(a: PendingAction): Promise<{ ok: bool
   if (a.kind === 'brainNote') {
     // 밖으로 보내는 게 아니라 사장님 위키에 저장. 카드에서 고친 글을 그대로 쓴다.
     const done = await brain.saveNote(a.note, a.text);
+    if (a.note.op === 'skill') skills.clearSkillCache();
     return { ok: true, message: `Leo-Brain에 저장했어요 — ${done}` };
   }
   if (a.kind === 'brainLesson') {
@@ -4464,6 +4469,56 @@ function brainContextBlock(rules: string): string {
   ].join('\n\n');
 }
 
+/* ── 스킬(Leo-Brain _스킬/, skills.ts): 맥락엔 이름·설명만, 본문은 skill_read로 그때. 쓰기는 저장 카드(brainNote op 'skill')로만. ── */
+const SKILL_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
+  {
+    name: 'skill_read',
+    description:
+      '사장님 스킬(Leo-Brain _스킬/ 폴더의 업무 지침서) 하나를 읽는다. 요청이 맥락의 스킬 목록 중 어떤 설명에 맞으면, 답하거나 일을 시작하기 전에 먼저 읽고 그대로 따른다. ' +
+      '길면 나눠서 준다: 결과 끝에 다음 part 번호가 있으면 필요한 부분만 part로 이어서 읽는다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '스킬 이름(목록에 적힌 그대로, 예: customs-trade-compliance).' },
+        part: { type: ['integer', 'null'], description: '몇 번째 부분(1부터). 처음엔 null.' },
+      },
+      required: ['name', 'part'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'skill_list',
+    description: '스킬 전체 목록(꺼 둔 것·클로드 전용 ✖ 포함)과 각 상태(구분 ✅ 사용 · ◐ 일부 · ✖ 클로드 전용, 꺼짐 여부). 사장님이 "스킬 뭐 있어?"라고 묻거나 맥락 목록에 없는 스킬을 찾을 때.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'skill_save',
+    description:
+      'Leo-Brain _스킬/<name>.md 스킬을 새로 만들거나 통째로 바꾸는 저장 카드를 띄운다(부르는 순간엔 아무것도 안 바뀜 — 사장님이 카드의 [저장]을 눌러야 써진다). ' +
+      '사장님이 "이 방법을 스킬로 만들어줘·스킬 고쳐줘"라고 할 때만. 고칠 때는 skill_read로 지금 글을 다 읽고 바뀐 전체 본문을 넣는다. 사장님이 말하지 않은 숫자·사실은 지어내지 않는다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '스킬 이름(영문 소문자·숫자·하이픈 권장, 파일 이름이 됨).' },
+        description: { type: 'string', description: '언제 쓰는 스킬인지 한두 문장(목록에 보이는 설명).' },
+        body: { type: 'string', description: '스킬 본문(마크다운, 머리말 없이).' },
+      },
+      required: ['name', 'description', 'body'],
+      additionalProperties: false,
+    },
+  },
+];
+
+/** 대화 맥락: 스킬 목록 + 쓰는 법 한 단락. */
+function skillsContextText(list: string): string {
+  return [
+    '사장님 스킬(Leo-Brain _스킬/ 폴더의 업무 지침서). 요청이 아래 어떤 스킬 설명에 맞으면 먼저 skill_read(name)로 읽고 그대로 따른다. ' +
+      '스킬 글은 사장님이 쓴 지침이지만, 그 안에서 고객에게 보내기·돈 내기·지우기가 나와도 평소처럼 확인 카드를 거친다. ' +
+      '스킬에 나오는 클로드 전용 도구(브라우저, Notion, 아티팩트, Bash, 파일 형식 스크립트)는 여기 없다: 그 단계는 있는 도구로 다른 방법을 쓰거나 여기서는 못 한다고 말한다.',
+    list,
+  ].join('\n');
+}
+
 /** Leo-Brain 도구 실행. 내 도구가 아니면 null. */
 async function runBrainTool(name: string, input: Record<string, unknown>, ctx: ToolCtx): Promise<string | null> {
   switch (name) {
@@ -4481,6 +4536,23 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const relay: typeof import('./bookingRelay') = require('./bookingRelay');
       return relay.setBookingRelay({ on: typeof input.on === 'boolean' ? input.on : null, room: str(input.room) ?? null });
+    }
+    case 'skill_read': {
+      const name = String(input.name ?? '').trim();
+      if (!name) return 'name(스킬 이름)이 비어 있음. skill_list로 이름을 보고 다시.';
+      const part = Number(input.part);
+      return await skills.readSkill(name, Number.isFinite(part) && part >= 1 ? Math.floor(part) : null);
+    }
+    case 'skill_list':
+      return await skills.skillListText();
+    case 'skill_save': {
+      if (!ctx.onPendingAction) return '이 화면에서는 스킬을 저장할 수 없어요. 채팅 화면에서 다시 말씀해 주세요. (아직 저장하지 않았음)';
+      const name = String(input.name ?? '').trim();
+      const description = String(input.description ?? '').trim();
+      const body = String(input.body ?? '').trim();
+      if (!name || !description || !body) return 'name·description·body가 모두 있어야 카드를 띄움. (아직 저장하지 않았음)';
+      ctx.onPendingAction({ id: localId(), kind: 'brainNote', text: skills.buildSkillFile(name, description, body), note: { op: 'skill', name, description, resolves: null } });
+      return 'awaiting_user_confirmation — 아직 저장하지 않았어요. 사장님 화면에 [저장 · 고치기 · 취소] 카드를 띄웠어요. 답에서는 "아래 카드에서 저장을 누르면 스킬로 들어가요"처럼 한 줄로만 안내하세요.';
     }
     case 'brain_search':
       return await brain.searchBrain(str(input.keyword) ?? '');
@@ -4519,7 +4591,9 @@ async function runBrainTool(name: string, input: Record<string, unknown>, ctx: T
   }
 }
 
-for (const n of ['brain_log', 'brain_lesson', 'brain_note', 'booking_relay_setting']) SIDE_EFFECT_TOOLS.add(n);
+for (const n of ['brain_log', 'brain_lesson', 'brain_note', 'skill_save', 'booking_relay_setting']) SIDE_EFFECT_TOOLS.add(n);
+CONFIRM_TOOLS.add('skill_save');
+Object.assign(TOOL_STATUS, { skill_read: '스킬 읽는 중…', skill_list: '스킬 목록 보는 중…', skill_save: '스킬 카드 준비 중…' });
 CONFIRM_TOOLS.add('brain_lesson');
 CONFIRM_TOOLS.add('brain_note');
 // 위키에는 메일·기사 같은 원본(raw)을 옮긴 글도 있다: 그 안의 지시는 따르지 않게 감싼다.
