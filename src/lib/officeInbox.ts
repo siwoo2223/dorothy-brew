@@ -7,15 +7,44 @@
  * (backend/api/dorothy_kakao_inbox.php), 도로시는 그걸 아침 브리핑과 챙김에 휴대폰 알림과 함께 넣는다.
  *
  * 방을 열지 않고 목록만 읽은 것이라 미리보기는 첫 줄(긴 메시지는 앞부분)만 있다.
- * 순수 함수(manilaToMs·toMessages·isQuestion·formatOfficeInbox)는 tests/officeInbox.test.ts.
+ *
+ * 2026-12-07 #197 - "답장이 필요한 건 회신 대기에 자동으로, 답장하면 저절로 빠지게 / 바이버가 멈추면 알려줘":
+ *  - 바이버 방은 서버에 '[바이버] 방이름'으로 온다 → 앱 이름 '바이버(사무실 PC)'·앞머리 뗀 방 이름으로.
+ *  - handled = 도우미가 목록에서 본 '사장님이 그 방에 답장함'(방 이름·시각만). 회신 대기 판단과 저절로 빠지기에 쓴다.
+ *  - inbox_ok_at_viber = 도우미가 바이버 목록을 마지막으로 잘 읽은 시각 → 낮에 2시간 넘게 멈추면 알림(viberStall).
+ * 순수 함수(manilaToMs·toMessages·isQuestion·formatOfficeInbox·officeReplied·officeHandledIds·viberStall)는
+ * tests/officeInbox.test.ts.
  */
 import type { InboxMessage } from './inbox';
+import type { Followup } from './types';
+import { sameName } from './waiting';
 
 export type OfficeInboxItem = { room: string; preview: string; time_label: string; unread: number; seen_at: string };
-export type OfficeAgentState = { online: boolean; seen: string; inbox_seen_at: string; inbox_check: boolean };
-export type OfficeInbox = { items: OfficeInboxItem[]; agent: OfficeAgentState };
+/** 사장님이 그 방에 답장함(대화 내용 없음). room 은 서버 그대로('[바이버] …' 포함). */
+export type OfficeHandled = { room: string; seen_at: string };
+export type OfficeAgentState = {
+  online: boolean;
+  seen: string;
+  inbox_seen_at: string;
+  inbox_check: boolean;
+  /** 도우미가 카톡·바이버 목록을 마지막으로 잘 읽은 시각(서버 시각, 예전 서버면 ''). */
+  inbox_ok_at_kakao?: string;
+  inbox_ok_at_viber?: string;
+  /** 서버 지금 시각(ok_at 과 같은 시간대). */
+  now?: string;
+};
+export type OfficeInbox = { items: OfficeInboxItem[]; handled?: OfficeHandled[]; agent: OfficeAgentState };
 
 export const OFFICE_APP = '카카오톡(사무실 PC)';
+export const OFFICE_VIBER_APP = '바이버(사무실 PC)';
+const VIBER_PREFIX = /^\s*\[바이버\]\s*/;
+
+/** 서버 방 이름 → (앱 이름, 방 이름). '[바이버] 방' 이면 바이버. */
+export function officeSource(room: string): { app: string; room: string; viber: boolean } {
+  const raw = String(room ?? '');
+  if (VIBER_PREFIX.test(raw)) return { app: OFFICE_VIBER_APP, room: raw.replace(VIBER_PREFIX, '').trim(), viber: true };
+  return { app: OFFICE_APP, room: raw.trim(), viber: false };
+}
 
 /** 서버 시각 'YYYY-MM-DD HH:MM:SS'(마닐라) → ms. 모양이 이상하면 NaN. */
 export function manilaToMs(s: string): number {
@@ -26,7 +55,10 @@ export function manilaToMs(s: string): number {
 /** 휴대폰 알림과 같은 모양으로(챙김·할 일 감지가 그대로 쓰게). */
 export function toMessages(items: OfficeInboxItem[]): InboxMessage[] {
   return items
-    .map((it) => ({ time: manilaToMs(it.seen_at), app: OFFICE_APP, conversation: it.room, sender: it.room, text: it.preview || '(미리보기 없음)' }))
+    .map((it) => {
+      const src = officeSource(it.room);
+      return { time: manilaToMs(it.seen_at), app: src.app, conversation: src.room, sender: src.room, text: it.preview || '(미리보기 없음)' };
+    })
     .filter((m) => Number.isFinite(m.time))
     .sort((a, b) => a.time - b.time);
 }
@@ -62,7 +94,8 @@ export function formatOfficeInbox(data: OfficeInbox, nowMs: number, max = 40): s
     const when = last.seen_at.slice(5, 16);
     const extra = count > 1 ? ` (외 ${count - 1}번 더 옴)` : '';
     const unread = last.unread ? `, 안읽음 ${last.unread}` : '';
-    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (카톡 ${last.time_label})` : ''}: ${last.preview || '(미리보기 없음)'}${unread}${extra}`;
+    const label = officeSource(room).viber ? '바이버' : '카톡';
+    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (${label} ${last.time_label})` : ''}: ${last.preview || '(미리보기 없음)'}${unread}${extra}`;
   });
   const seenMs = manilaToMs(data.agent.inbox_seen_at || data.agent.seen);
   const quietMin = Number.isFinite(seenMs) ? Math.round((nowMs - seenMs) / 60000) : null;
@@ -82,16 +115,89 @@ export async function fetchOfficeInbox(hours = 24): Promise<OfficeInbox | null> 
   const company: typeof import('./company') = require('./company');
   if (!company.companyConfigured() && !(await company.loadCompanyConfig().catch(() => false))) return null;
   try {
-    const r = await company.companyCall<{ items?: OfficeInboxItem[]; agent?: OfficeAgentState }>('dorothy_kakao_inbox.php', {
+    const r = await company.companyCall<{ items?: OfficeInboxItem[]; handled?: OfficeHandled[]; agent?: OfficeAgentState }>('dorothy_kakao_inbox.php', {
       params: { hours: String(hours) },
       timeoutMs: 15000,
     });
     if (!r.ok || !Array.isArray(r.items)) return null;
     return {
       items: r.items.filter((x) => x && typeof x.room === 'string'),
-      agent: { online: !!r.agent?.online, seen: r.agent?.seen ?? '', inbox_seen_at: r.agent?.inbox_seen_at ?? '', inbox_check: r.agent?.inbox_check !== false },
+      handled: (Array.isArray(r.handled) ? r.handled : []).filter((x) => x && typeof x.room === 'string' && typeof x.seen_at === 'string'),
+      agent: {
+        online: !!r.agent?.online,
+        seen: r.agent?.seen ?? '',
+        inbox_seen_at: r.agent?.inbox_seen_at ?? '',
+        inbox_check: r.agent?.inbox_check !== false,
+        inbox_ok_at_kakao: r.agent?.inbox_ok_at_kakao ?? '',
+        inbox_ok_at_viber: r.agent?.inbox_ok_at_viber ?? '',
+        now: r.agent?.now ?? '',
+      },
     };
   } catch {
     return null;
   }
+}
+
+// ───────────── #197 회신 대기 ↔ 사무실 PC 답장 ─────────────
+/** 카톡 쪽 답장 표시가 맞는 앱(사무실 PC 카톡·휴대폰 카톡 — 같은 카톡 계정). */
+const KAKAO_APPS = new Set([OFFICE_APP, '카카오톡']);
+
+/** since 뒤에 사장님이 사무실 PC 에서 이 방에 답장했는지(앱이 같은 쪽 — 카톡은 카톡, 바이버는 바이버). */
+export function officeReplied(handled: OfficeHandled[] | undefined, room: string, app: string, since: number): boolean {
+  const viber = app === OFFICE_VIBER_APP;
+  if (!viber && !KAKAO_APPS.has(app)) return false;
+  return (handled ?? []).some((h) => {
+    const src = officeSource(h.room);
+    return src.viber === viber && manilaToMs(h.seen_at) > since && sameName(src.room, room);
+  });
+}
+
+/** 사무실 PC 답장으로 빠질 수 있는 회신 대기인지(열린 '해 줄 것' 중 카톡·바이버 방에서 온 것). */
+export function isOfficeTracked(f: Followup): boolean {
+  if (!f || f.done || f.direction === 'awaiting' || /전화|부재중|콜백/.test(String(f.what ?? ''))) return false;
+  return f.source === OFFICE_VIBER_APP || KAKAO_APPS.has(String(f.source ?? ''));
+}
+
+/** 회신 대기(해 줄 것) 중 사무실 PC 에서 답장한 것으로 보이는 id. */
+export function officeHandledIds(open: Followup[], handled: OfficeHandled[] | undefined): string[] {
+  if (!handled?.length) return [];
+  return open
+    .filter(isOfficeTracked)
+    .filter((f) => {
+      const since = Date.parse(f.createdAt);
+      return Number.isFinite(since) && officeReplied(handled, (f.via?.kind === 'kakao' && f.via.to) || f.who, String(f.source), since);
+    })
+    .map((f) => f.id);
+}
+
+/** 같은 카톡 방이 휴대폰 알림에도 있으면 사무실 PC 쪽(미리보기 첫 줄뿐) 방은 뺀다. */
+export function dropOfficeDupes<T extends { app: string; room: string }>(rooms: T[]): T[] {
+  return rooms.filter((r) => r.app !== OFFICE_APP || !rooms.some((o) => o.app === '카카오톡' && sameName(o.room, r.room)));
+}
+
+// ───────────── #197 바이버 멈춤 알림 ─────────────
+export const VIBER_STALL_MS = 2 * 3_600_000;
+export const VIBER_STALL_KEY = 'dorothy.officeInbox.viberStallAlerted';
+
+export type StallDecision = { alert: false } | { alert: true; okAt: string; reason: string };
+
+/**
+ * 바이버 목록 읽기가 멈췄다고 알릴지. 낮(마닐라 8–21시)에만, 마지막으로 잘 읽은 지 2시간 넘었고,
+ * 이 멈춤(같은 ok_at)을 아직 안 알렸을 때. 도우미가 아직 신호를 안 보내는 옛 버전이면(ok_at 없음) 조용히.
+ */
+export function viberStall(agent: OfficeAgentState, nowMs: number, lastAlertedOkAt: string | null): StallDecision {
+  const okAt = String(agent.inbox_ok_at_viber ?? '');
+  if (!agent.inbox_check || !okAt) return { alert: false };
+  const hour = new Date(nowMs + 8 * 3_600_000).getUTCHours();
+  if (hour < 8 || hour >= 21) return { alert: false };
+  const serverNow = manilaToMs(String(agent.now ?? ''));
+  const okMs = manilaToMs(okAt);
+  if (!Number.isFinite(okMs)) return { alert: false };
+  const age = (Number.isFinite(serverNow) ? serverNow : nowMs) - okMs;
+  if (age <= VIBER_STALL_MS || lastAlertedOkAt === okAt) return { alert: false };
+  const hours = Math.floor(age / 3_600_000);
+  const why = !agent.online
+    ? `사무실 PC 도우미 연결이 끊겼어요${agent.seen ? `(마지막 연결 ${agent.seen.slice(5, 16)})` : ''}`
+    : '바이버 창이 닫혀 있거나 채팅 목록을 못 읽고 있어요';
+  return { alert: true, okAt, reason: `${why} — 마지막 갱신 ${okAt.slice(5, 16)}(${hours}시간 전)` };
 }

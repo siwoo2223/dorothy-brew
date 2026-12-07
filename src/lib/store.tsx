@@ -699,7 +699,10 @@ function useStoreValue() {
         const ids = new Set(cur.map((f) => f.id));
         const norm = (v: unknown) => String(v ?? '').replace(/\s/g, '').toLowerCase();
         const add: Followup[] = [];
+        // 2026-12-07 #197 - 백그라운드가 '사무실 PC 에서 답장함'을 보면 같은 id 를 done:true 로 넣는다 → 여기서 끝냄 처리.
+        const doneIds = new Set(inc.items.filter((f) => f && f.done === true && typeof f.id === 'string').map((f) => f.id));
         for (const f of inc.items) {
+          if (doneIds.has(f.id)) continue;
           if (!String(f.who ?? '').trim() || !String(f.what ?? '').trim() || ids.has(f.id)) continue;
           const dir = f.direction === 'awaiting' ? 'awaiting' : 'owe';
           const dup = [...cur, ...add].some(
@@ -709,9 +712,13 @@ function useStoreValue() {
           ids.add(f.id);
           add.push({ ...f, direction: dir, done: false, createdAt: f.createdAt || new Date().toISOString(), notificationId: undefined });
         }
+        const finish = cur.filter((f) => doneIds.has(f.id) && !f.done);
+        for (const f of finish) if (f.notificationId) cancelReminder(f.notificationId).catch(() => {});
         let ok = true;
-        if (add.length) {
-          update('followups', [...cur, ...add]);
+        if (add.length || finish.length) {
+          const stamp = new Date().toISOString();
+          const next = finish.length ? cur.map((f) => (doneIds.has(f.id) && !f.done ? { ...f, done: true, notificationId: undefined, updatedAt: stamp } : f)) : cur;
+          update('followups', [...next, ...add]);
           ok = await saved('followups');
         }
         if (ok) await clearIncoming(inc.keys);

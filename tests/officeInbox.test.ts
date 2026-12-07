@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { formatOfficeInbox, isQuestion, manilaToMs, OFFICE_APP, toMessages, type OfficeInbox } from '../src/lib/officeInbox';
+import {
+  dropOfficeDupes,
+  formatOfficeInbox,
+  isQuestion,
+  manilaToMs,
+  OFFICE_APP,
+  OFFICE_VIBER_APP,
+  officeHandledIds,
+  officeReplied,
+  officeSource,
+  toMessages,
+  viberStall,
+  type OfficeInbox,
+} from '../src/lib/officeInbox';
+import type { Followup } from '../src/lib/types';
+import { findWaitingRooms } from '../src/lib/waiting';
 
 const agent = { online: true, seen: '2026-12-05 10:40:00', inbox_seen_at: '2026-12-05 10:40:00', inbox_check: true };
 
@@ -51,4 +66,125 @@ test('formatOfficeInbox: 비었을 때·도우미 꺼졌을 때 알린다', () =
   assert.match(off, /도우미가 꺼져 있거나 연결이 끊김 — 마지막 연결 12-04 18:00/);
   const quiet = formatOfficeInbox({ agent: { ...agent, inbox_seen_at: '2026-12-05 09:00:00' }, items: [] }, manilaToMs('2026-12-05 10:00:00'));
   assert.match(quiet, /마지막으로 읽은 지 60분/);
+});
+
+// ───── #197 ─────
+test('toMessages: 바이버 방은 바이버(사무실 PC)로, 앞머리 뗀 이름', () => {
+  const m = toMessages([
+    { room: '[바이버] Port Agent', preview: 'ETA?', time_label: '9:10 AM', unread: 1, seen_at: '2026-12-07 09:11:00' },
+    { room: 'KF - 손님', preview: '안녕하세요', time_label: '오전 9:12', unread: 1, seen_at: '2026-12-07 09:12:00' },
+  ]);
+  assert.deepEqual(
+    m.map((x) => [x.app, x.conversation, x.sender]),
+    [
+      [OFFICE_VIBER_APP, 'Port Agent', 'Port Agent'],
+      [OFFICE_APP, 'KF - 손님', 'KF - 손님'],
+    ],
+  );
+  assert.deepEqual(officeSource('[바이버]방'), { app: OFFICE_VIBER_APP, room: '방', viber: true });
+});
+
+test('formatOfficeInbox: 바이버 시간은 (바이버 …)', () => {
+  const out = formatOfficeInbox(
+    { agent, items: [{ room: '[바이버] Port Agent', preview: 'ok', time_label: '9:10 AM', unread: 1, seen_at: '2026-12-05 09:11:00' }] },
+    manilaToMs('2026-12-05 10:00:00'),
+  );
+  assert.match(out, /\[\[바이버\] Port Agent\] 12-05 09:11 \(바이버 9:10 AM\): ok/);
+  assert.doesNotMatch(out, /카톡 9:10/);
+});
+
+const T = (s: string) => manilaToMs(s);
+
+test('officeReplied: 같은 앱 쪽 답장만, 그 말 뒤에', () => {
+  const handled = [
+    { room: '[바이버] Port Agent', seen_at: '2026-12-07 10:00:00' },
+    { room: 'KF - 손님', seen_at: '2026-12-07 11:00:00' },
+  ];
+  assert.ok(officeReplied(handled, 'Port Agent', OFFICE_VIBER_APP, T('2026-12-07 09:00:00')));
+  assert.ok(!officeReplied(handled, 'Port Agent', OFFICE_APP, T('2026-12-07 09:00:00')), '바이버 답장은 카톡 방을 지우지 않음');
+  assert.ok(!officeReplied(handled, 'Port Agent', OFFICE_VIBER_APP, T('2026-12-07 10:30:00')), '답장 뒤에 새로 온 말');
+  assert.ok(officeReplied(handled, 'KF - 손님', '카카오톡', T('2026-12-07 10:00:00')), '휴대폰 카톡 방도 PC 답장으로');
+  assert.ok(!officeReplied(handled, 'KF - 손님', '텔레그램', T('2026-12-07 10:00:00')));
+  assert.ok(!officeReplied(undefined, 'KF - 손님', OFFICE_APP, 0));
+});
+
+test('회신 대기: 사무실 PC 메시지가 들어가고, PC 에서 답장한 방은 빠진다', () => {
+  const office: OfficeInbox = {
+    agent,
+    items: [
+      { room: 'KF - 손님', preview: '20피트 가능한가요?', time_label: '오전 9:00', unread: 1, seen_at: '2026-12-07 09:00:00' },
+      { room: '[바이버] Port Agent', preview: 'Please confirm ETA', time_label: '9:05 AM', unread: 1, seen_at: '2026-12-07 09:05:00' },
+    ],
+    handled: [{ room: '[바이버] Port Agent', seen_at: '2026-12-07 09:30:00' }],
+  };
+  const now = T('2026-12-07 15:00:00');
+  const rooms = findWaitingRooms(toMessages(office.items), {
+    now,
+    repliedAfter: (room, app, t) => officeReplied(office.handled, room, app, t),
+  });
+  assert.deepEqual(
+    rooms.map((r) => [r.app, r.room]),
+    [[OFFICE_APP, 'KF - 손님']],
+  );
+});
+
+test('dropOfficeDupes: 휴대폰 카톡에도 있는 방이면 PC 쪽은 뺀다', () => {
+  const rooms = [
+    { app: OFFICE_APP, room: 'KF - 손님' },
+    { app: '카카오톡', room: 'KF - 손님' },
+    { app: OFFICE_APP, room: '다른방' },
+    { app: OFFICE_VIBER_APP, room: 'KF - 손님' },
+  ];
+  assert.deepEqual(
+    dropOfficeDupes(rooms).map((r) => `${r.app}|${r.room}`),
+    ['카카오톡|KF - 손님', `${OFFICE_APP}|다른방`, `${OFFICE_VIBER_APP}|KF - 손님`],
+  );
+});
+
+test('officeHandledIds: 사무실 PC 에서 답장한 회신 대기만 빠진다', () => {
+  const f = (id: string, extra: Partial<Followup>): Followup => ({
+    id,
+    who: 'KF - 손님',
+    what: '답장: 견적 문의',
+    done: false,
+    createdAt: new Date(T('2026-12-07 09:00:00')).toISOString(),
+    direction: 'owe',
+    ...extra,
+  });
+  const open = [
+    f('a', { source: OFFICE_APP, via: { kind: 'kakao', to: 'KF - 손님' } }),
+    f('b', { source: OFFICE_VIBER_APP, who: 'Port Agent' }),
+    f('c', { source: OFFICE_APP, createdAt: new Date(T('2026-12-07 12:00:00')).toISOString() }), // 답장 뒤에 생김
+    f('d', { source: OFFICE_APP, direction: 'awaiting' }), // 받을 것은 상대가 답해야 빠짐
+    f('e', { source: 'Gmail' }),
+    f('g', { source: OFFICE_APP, done: true }),
+    f('h', { source: '카카오톡', what: '부재중 전화 → 전화 회신' }),
+  ];
+  const handled = [
+    { room: 'KF - 손님', seen_at: '2026-12-07 10:00:00' },
+    { room: '[바이버] Port Agent', seen_at: '2026-12-07 10:00:00' },
+  ];
+  assert.deepEqual(officeHandledIds(open, handled), ['a', 'b']);
+  assert.deepEqual(officeHandledIds(open, []), []);
+});
+
+test('viberStall: 낮에 2시간 넘게 멈추면 한 번만', () => {
+  const a = { ...agent, inbox_ok_at_viber: '2026-12-07 09:00:00', now: '2026-12-07 11:30:00' };
+  const noon = T('2026-12-07 11:30:00');
+  const d = viberStall(a, noon, null);
+  assert.ok(d.alert);
+  if (d.alert) {
+    assert.equal(d.okAt, '2026-12-07 09:00:00');
+    assert.match(d.reason, /바이버 창이 닫혀 있거나.*12-07 09:00\(2시간 전\)/);
+  }
+  assert.equal(viberStall(a, noon, '2026-12-07 09:00:00').alert, false, '같은 멈춤은 다시 안 알림');
+  assert.equal(viberStall({ ...a, now: '2026-12-07 10:30:00' }, T('2026-12-07 10:30:00'), null).alert, false, '2시간 안');
+  assert.equal(viberStall(a, T('2026-12-07 22:00:00'), null).alert, false, '밤');
+  assert.equal(viberStall(a, T('2026-12-07 07:30:00'), null).alert, false, '이른 아침');
+  assert.equal(viberStall({ ...a, inbox_check: false }, noon, null).alert, false, '읽기 꺼짐');
+  assert.equal(viberStall({ ...a, inbox_ok_at_viber: '' }, noon, null).alert, false, '옛 도우미(신호 없음)');
+  const off = viberStall({ ...a, online: false, seen: '2026-12-07 09:01:00' }, noon, null);
+  assert.ok(off.alert && /도우미 연결이 끊겼어요\(마지막 연결 12-07 09:01\)/.test(off.reason));
+  // 서버 시각이 없으면 휴대폰 시각으로
+  assert.ok(viberStall({ ...a, now: '' }, noon, null).alert);
 });
