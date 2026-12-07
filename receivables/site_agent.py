@@ -132,6 +132,19 @@ class SiteAPI:
         except ValueError as exc:
             raise SiteError("기록 보관소 응답을 읽지 못했습니다: " + r.text[:200]) from exc
 
+    def pc_pull(self) -> dict:
+        """2026-12-07 PC 원격 조작 - 대기 중인 명령(최대 5개) 가져오기. {ok, enabled, stop, cmds:[{id, kind, args}]}"""
+        return self._post({"action": "pc_pull"})
+
+    def pc_report(self, id: int, status: str, note: str = "", window_title: str = "", screen_b64: str | None = None,
+                  w: int = 0, h: int = 0) -> dict:
+        """PC 원격 명령 결과(done|failed|blocked) + 실행 뒤 화면 사진(JPEG base64, 없으면 생략)."""
+        payload = {"action": "pc_report", "id": int(id), "status": status, "note": note[:500],
+                   "window_title": window_title[:300], "w": int(w or 0), "h": int(h or 0)}
+        if screen_b64:
+            payload["screen_b64"] = screen_b64
+        return self._post(payload)
+
     def send_names(self, tab: str, exact: bool, names: list[str], error: str = "") -> None:
         self._post({"action": "names", "tab": tab, "exact": exact, "names": names, "error": error})
 
@@ -237,6 +250,7 @@ class Agent:
         self.lalamove_check = True
         self.inbox_check = True
         self.waiting_logged = False
+        self.pc_active = False  # 2026-12-07 pull 응답의 pc_active(PC 원격 조작 중) - 빠른 확인 스레드가 본다
 
     def user_busy(self) -> bool:
         if self.need_idle <= 0:
@@ -267,6 +281,7 @@ class Agent:
         self.lalamove_check = str(settings.get("lalamove_check", "1")) != "0"
         self.inbox_check = str(settings.get("inbox_check", "1")) != "0"
         self.update_requested = self.update_requested or bool(data.get("update_request"))
+        self.pc_active = bool(data.get("pc_active"))
         if str(settings.get("idle_seconds", "")).strip().isdigit():
             self.need_idle = float(settings["idle_seconds"])
             busy = self.user_busy()

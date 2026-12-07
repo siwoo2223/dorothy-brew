@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv  # noqa: E402
 
 from receivables import control, envfile, kakao_inbox, lalamove, viber_inbox, self_update, user_activity  # noqa: E402
-from receivables import log_shipper, viber_files  # noqa: E402
+from receivables import log_shipper, pc_remote, viber_files  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
 VERSION = "2026-12-07"
@@ -166,7 +166,16 @@ def main(argv: list[str]) -> int:
         log_shipper.Source(LOG_FILE, "agent"),
         log_shipper.Source(ROOT / "logs" / "kakao_trace.log", "kakao_trace", max_chars=500),
         log_shipper.Source(ROOT / "logs" / "viber_files_events.jsonl", "viber_file", jsonl=True),
+        log_shipper.Source(ROOT / "logs" / "pc_events.jsonl", "pc", jsonl=True),
     ], log=log)
+    # 2026-12-07 - PC 원격 조작(도로시 앱): 원격 조작 중이면 2초마다 명령 확인. 은행·비밀번호 화면은 막는다.
+    # 연결(세션)은 발송과 따로 쓴다. 어떤 오류도 도우미를 멈추지 않는다.
+    try:
+        pc = pc_remote.PcRemote(SiteAPI(url, token), log=log, events_path=ROOT / "logs" / "pc_events.jsonl",
+                                local_stop=control.escape_held)
+        pc_remote.start_thread(pc, lambda: agent.pc_active, log=log)
+    except Exception as exc:
+        log(f"PC 원격 조작을 시작하지 못함(발송은 계속): {type(exc).__name__}: {exc}")
     next_vfiles_check = time.time() + 90
     next_log_ship = time.time() + 60
     next_inbox_check = time.time() + 30
