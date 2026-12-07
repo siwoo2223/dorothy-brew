@@ -142,7 +142,7 @@ export function SendConfirmCard({
       : isRates
         ? '💲 견적 단가를 이렇게 바꿀까요?'
         : isBrain
-          ? action.kind === 'brainNote' ? '🧠 Leo-Brain 위키에 넣을까요?' : '🧠 Leo-Brain에 교훈으로 남길까요?'
+          ? action.kind === 'brainNote' ? (action.note.op === 'skill' ? '🧩 Leo-Brain 스킬로 저장할까요?' : '🧠 Leo-Brain 위키에 넣을까요?') : '🧠 Leo-Brain에 교훈으로 남길까요?'
         : action.kind === 'call'
           ? `📞 전화 전에 — ${action.who || action.label}`
           : isAiCall

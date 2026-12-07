@@ -22,6 +22,7 @@ import {
   removeCheckItem,
   replaceOnce,
   safeNoteName,
+  safeSkillName,
   touchUpdated,
   lessonFileName,
   lessonMarkdown,
@@ -231,6 +232,42 @@ export async function readBrain(path: string): Promise<string> {
   return `[${f.path}]${f.modifiedTime ? ` (수정 ${f.modifiedTime.slice(0, 10)})` : ''}\n${cut}`;
 }
 
+/** 위키 루트 아래 한 폴더(예: '_스킬')에 바로 든 파일들(하위 폴더 안 것은 빼고). force = 목록을 새로 읽기. */
+export async function brainFolderFiles(dir: string, force = false): Promise<{ id: string; path: string; name: string; modifiedTime?: string }[]> {
+  const index = await loadIndex(force);
+  // 맥에서 올린 한글 이름은 자모가 나뉜(NFD) 채일 수 있어 맞춰서 비교한다.
+  const prefix = `${dir.replace(/\/+$/, '')}/`.normalize('NFC');
+  return [...index.files.values()]
+    .map((f) => ({ f, p: f.path.normalize('NFC') }))
+    .filter(({ p }) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
+    .map(({ f, p }) => ({ id: f.id, path: f.path, name: p.slice(prefix.length), modifiedTime: f.modifiedTime }));
+}
+
+/** 경로 그대로 파일 전체 글(자르지 않음). 없으면 null. */
+export async function readBrainFileFull(path: string): Promise<string | null> {
+  const index = await loadIndex();
+  const f = index.files.get(path);
+  if (!f) return null;
+  return google.driveReadText(index.root.email, f.id);
+}
+
+export const SKILL_DIR = '_스킬';
+
+/** 스킬 파일 _스킬/<name>.md 를 만들거나 통째로 바꾼다(카드에서 [저장]을 누른 뒤에만, saveNote 를 거쳐). */
+async function saveSkillFile(index: Index, name: string, text: string): Promise<string> {
+  const file = `${safeSkillName(name)}.md`;
+  const path = `${SKILL_DIR}/${file}`;
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const old = index.files.get(path);
+  if (old) {
+    await google.driveWriteText(index.root.email, old.id, body);
+    return `${path} 바꿈`;
+  }
+  const dir = index.folders.get(SKILL_DIR) ?? (await google.driveCreateFolder(index.root.email, index.root.id, SKILL_DIR));
+  await google.driveCreateText(index.root.email, dir, file, body);
+  return `${path} 만듦`;
+}
+
 async function writeByPath(index: Index, path: string, change: (old: string) => string): Promise<void> {
   const f = index.files.get(path);
   if (!f) throw new Error(`Leo-Brain에 ${path} 파일이 없어요.`);
@@ -292,7 +329,9 @@ export async function saveNote(n: NoteSave, text: string): Promise<string> {
   const date = manilaDate();
   const done: string[] = [];
   let page = '';
-  if (n.op === 'create') {
+  if (n.op === 'skill') {
+    done.push(await saveSkillFile(index, n.name, text));
+  } else if (n.op === 'create') {
     const folderPath = `wiki/${normalizeBrainPath(n.folder).replace(/\.md$/, '').replace(/^wiki\//, '')}`;
     const folderId = index.folders.get(folderPath);
     if (!folderId) {

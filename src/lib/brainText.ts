@@ -152,7 +152,22 @@ export type NoteOp =
   /** 있는 페이지의 '## heading' 아래(없으면 끝)에 덧붙이기. */
   | { op: 'append'; path: string; heading: string | null }
   /** 있는 페이지에서 find 글을 한 군데만 바꾸기(정확히 한 번 나와야 함). */
-  | { op: 'replace'; path: string; find: string };
+  | { op: 'replace'; path: string; find: string }
+  /** 스킬 파일 _스킬/<name>.md 만들기·통째로 바꾸기(skill_save). 카드 글 = 파일 전체(머리말 포함). */
+  | { op: 'skill'; name: string; description: string };
+
+/** 스킬 파일 이름(확장자 없이): 소문자·숫자·한글·하이픈만. 비면 'skill'. */
+export function safeSkillName(name: string): string {
+  const s = String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.md$/, '')
+    .replace(/[^a-z0-9가-힣_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|-+$/g, '')
+    .slice(0, 64);
+  return s || 'skill';
+}
 
 /** 저장과 함께 목차의 '⚠️ 확인 필요'에서 지울 줄(이 낱말이 든 줄 하나). 없으면 null. */
 export type NoteSave = NoteOp & { resolves: string | null };
@@ -226,6 +241,7 @@ export function plainWiki(s: string): string {
 
 /** 카드 '저장할 곳' 줄. */
 export function noteTarget(n: NoteSave): string {
+  if (n.op === 'skill') return `_스킬/${safeSkillName(n.name)}.md 스킬 저장(같은 이름이 있으면 새 글로 바꿈)`;
   const where =
     n.op === 'create'
       ? `wiki/${n.folder}/${safeNoteName(n.title)}.md 새 페이지${n.indexSection ? ` + 목차(${n.indexSection})` : ''}`
