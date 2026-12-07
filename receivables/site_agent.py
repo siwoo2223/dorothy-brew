@@ -118,6 +118,10 @@ class SiteAPI:
         if items:
             self._post({"action": "inbox", "items": items})
 
+    def inbox_ping(self, source: str) -> None:
+        """2026-12-07 #197 - 채팅 목록을 잘 읽고 있다는 신호(kakao|viber). 멈추면 도로시가 알린다."""
+        self._post({"action": "inbox_ping", "source": source})
+
     def log_append(self, entries: list[dict]) -> dict:
         """2026-12-07 - 도우미 기록(이벤트 정보만)을 사이트 기록 보관소(dorothy_log.php)에 올린다. 한 번에 200개까지."""
         if not entries:
