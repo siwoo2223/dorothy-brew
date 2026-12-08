@@ -194,3 +194,24 @@ def test_missing_folders_warn_once(tmp_path):
     w = vf.ViberFilesWatcher(logs.append, tmp_path / "s.json", tmp_path / "nope", tmp_path / "raw" / "첨부", days=1)
     assert w.check() == 0 and w.check() == 0
     assert len(logs) == 1
+
+
+def test_docs_dir_only_takes_files_known_to_viber(tmp_path):
+    # 2026-12-08 - 바이버 문서는 Downloads 에 저장된다(설정). 다른 다운로드는 넣지 않는다.
+    ts = int(dt.datetime(2026, 12, 7, 9, 30).timestamp() * 1000)
+    docs = tmp_path / "Downloads"
+    docs.mkdir()
+    db = tmp_path / "viber.db"
+    synthetic_viber_db(db, str(docs / "report.xlsx"), ts)
+    down, brain = tmp_path / "ViberDownloads", tmp_path / "raw" / "바이버" / "첨부"
+    down.mkdir()
+    brain.parent.mkdir(parents=True)
+    w = vf.ViberFilesWatcher(lambda m: None, tmp_path / "s.json", down, brain, db_path=db, days=30, docs_dir=docs)
+    for name in ("report.xlsx", "bank_statement.xlsx"):
+        make_xlsx(docs / name, SALES)
+        old_mtime(docs / name)
+    assert w.check() == 1
+    day = "2026-12-07"
+    assert (brain / day / "MARKETING UPDATE__Staff One__report.xlsx").is_file()
+    assert not list(brain.rglob("bank_statement*"))
+    assert w.check() == 0  # 바이버 파일이 아닌 것은 다시 보지도 않는다

@@ -69,6 +69,18 @@ def default_downloads_dir() -> Path | None:
     return _env_path("KF_VIBER_DOWNLOADS", guess)
 
 
+def default_docs_dir() -> Path | None:
+    """바이버가 '문서'(엑셀·PDF)를 저장하는 폴더. 바이버 설정 > Media 에서 사진·영상(ViberDownloads)과 따로 정한다.
+
+    2026-12-08 - 사무실 PC 바이버 설정: 사진·영상은 Documents\\ViberDownloads, 문서는 C:\\Users\\LEO pc\\Downloads.
+    이 폴더에는 바이버 말고 다른 다운로드도 섞여 있으므로, viber.db 에 바이버 파일로 남은 것만 넣는다.
+    """
+    def guess() -> Path | None:
+        p = Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"
+        return p if p.is_dir() else None
+    return _env_path("KF_VIBER_DOCS_DIR", guess)
+
+
 def default_brain_dir() -> Path | None:
     def guess() -> Path | None:
         raw = Path(r"G:\내 드라이브\LEO\Leo-Brain\raw")
@@ -641,8 +653,11 @@ class ViberFilesWatcher:
 
     def __init__(self, log: Callable[[str], None], state_path: Path, downloads: Path | None, brain_dir: Path | None,
                  db_path: Path | None = None, events_path: Path | None = None, days: int | None = None,
-                 chats: list[str] | None = None, now: Callable[[], dt.datetime] = dt.datetime.now):
+                 chats: list[str] | None = None, now: Callable[[], dt.datetime] = dt.datetime.now,
+                 docs_dir: Path | None = None):
         self.log = log
+        # 바이버 문서 폴더(다른 다운로드와 섞임) - viber.db 에서 바이버 파일로 확인된 것만 넣는다. 2026-12-08
+        self.docs_dir = docs_dir if docs_dir and (not downloads or Path(docs_dir) != Path(downloads)) else None
         self.state = FilesState(state_path)
         self.downloads = downloads
         self.brain_dir = brain_dir
@@ -669,7 +684,10 @@ class ViberFilesWatcher:
         cutoff = (self.now() - dt.timedelta(days=self.days)).timestamp()
         settle = self.now().timestamp() - SETTLE_SECONDS
         out = []
-        for p in self.downloads.rglob("*"):
+        paths = list(self.downloads.rglob("*"))
+        if self.docs_dir and self.docs_dir.is_dir():
+            paths += [p for p in self.docs_dir.glob("*")]  # 하위 폴더는 안 본다(다른 프로그램 다운로드)
+        for p in paths:
             if p.suffix.lower() not in SUFFIXES or p.name.startswith("~$"):
                 continue
             try:
@@ -728,6 +746,10 @@ class ViberFilesWatcher:
     def _one(self, path: Path, st: os.stat_result, meta: dict[str, FileMeta]) -> dict | None:
         key = file_key(path, st)
         m = lookup(meta, path)
+        if self.docs_dir and path.parent == self.docs_dir and m == FileMeta():
+            # 다운로드 폴더의 파일인데 바이버 기록에 없음 → 바이버 파일이 아니다(넣지 않고 다시 보지도 않음)
+            self.state.done[key] = {"skipped": "not_viber", "file": path.name}
+            return None
         chat = m.chat or UNKNOWN_CHAT
         if self.chats and m.chat and m.chat.lower() not in self.chats:  # 방을 모르면(기록 못 읽음) 넣어 둔다
             self.state.done[key] = {"skipped": "chat", "file": path.name}

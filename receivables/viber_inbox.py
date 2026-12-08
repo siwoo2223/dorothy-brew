@@ -20,17 +20,32 @@ from typing import Callable
 from .kakao_inbox import ChatRow, is_time_label, looks_like_chat_list, parse_chat_list, split_merged
 from .kakao_names import OcrLine
 
-LEFT_SHARE = 0.5  # 창 왼쪽 이만큼에서 목록 칸을 찾는다
+LEFT_SHARE = 0.8  # 창 왼쪽 이만큼에서 목록 칸을 찾는다
+# 2026-12-06 요청 - "바이버는 더 넓게 봐줘": 예전에는 창 왼쪽 절반(0.5)만 읽어서, 창이 좁거나 목록 칸이 넓으면
+# 목록 오른쪽 끝의 시간 글자가 잘려 '채팅 목록이 안 보입니다'만 3분마다 떴다. 이제 창의 80% 까지 읽고,
+# 목록 칸의 끝은 오른쪽 끝이 나란한 시간 글자 무리(목록 시간은 모두 오른쪽 정렬)에서 찾는다.
+ALIGN_PX = 14  # 오른쪽 끝이 이 안에서 맞으면 같은 줄(칸)의 시간으로 본다
 
 
 def list_panel(lines: list[OcrLine], left: float, width: float) -> tuple[list[OcrLine], float]:
-    """창 왼쪽 OCR 줄 → (목록 칸 줄들, 목록 칸 너비). 시간 글자의 오른쪽 끝을 칸 끝으로 본다."""
+    """창 OCR 줄 → (목록 칸 줄들, 목록 칸 너비).
+
+    목록 칸의 시간 글자는 모두 오른쪽 끝이 나란하다. 오른쪽 대화창의 메시지 시간은 흩어져 있고 목록보다 오른쪽이다.
+    그래서 오른쪽 끝이 나란한 시간 글자 무리(2개 이상) 가운데 가장 왼쪽 무리를 목록 칸의 끝으로 본다.
+    """
     cut = left + width * LEFT_SHARE
     near = [ln for ln in lines if ln.x < cut]
-    times = [ln for ln in near if is_time_label(ln.text)]
-    if len(times) < 2:
-        return near, width * LEFT_SHARE
-    right = max(t.x + t.w for t in times) + 4
+    times = sorted((ln for ln in near if is_time_label(ln.text)), key=lambda t: t.x + t.w)
+    groups: list[list[OcrLine]] = []
+    for t in times:
+        if groups and (t.x + t.w) - (groups[-1][0].x + groups[-1][0].w) <= ALIGN_PX:
+            groups[-1].append(t)
+        else:
+            groups.append([t])
+    best = next((g for g in groups if len(g) >= 2), None)
+    if best is None:
+        return near, cut - left
+    right = max(t.x + t.w for t in best) + 4
     return [ln for ln in near if ln.x < right], right - left
 
 
