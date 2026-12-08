@@ -20,10 +20,10 @@ from dotenv import load_dotenv  # noqa: E402
 
 from receivables import (  # noqa: E402
     control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
-from receivables import log_shipper, pc_remote, viber_files  # noqa: E402
+from receivables import kf_knowledge, log_shipper, pc_remote, viber_files  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-08a"
+VERSION = "2026-12-08b"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -166,6 +166,9 @@ def main(argv: list[str]) -> int:
                                            db_path=viber_files.default_viber_db(),
                                            events_path=ROOT / "logs" / "viber_files_events.jsonl",
                                            docs_dir=viber_files.default_docs_dir())  # 바이버 문서(엑셀·PDF) 폴더 - 2026-12-08
+    # 2026-12-08 - kf-project 업무 지식(.md)을 하루 한 번 Leo-Brain _원본/kf-project 로 복사(#213)
+    kfknow = kf_knowledge.KfKnowledgeExporter(log, ROOT / "logs" / "kf_knowledge_state.json",
+                                              kf_knowledge.default_project_dir(), kf_knowledge.default_dest_dir())
     # 2026-12-07 - 도우미 기록(사건 정보만)을 사이트 기록 보관소로
     shipper = log_shipper.LogShipper(api, ROOT / "logs" / "log_ship_state.json", [
         log_shipper.Source(LOG_FILE, "agent"),
@@ -182,6 +185,7 @@ def main(argv: list[str]) -> int:
     except Exception as exc:
         log(f"PC 원격 조작을 시작하지 못함(발송은 계속): {type(exc).__name__}: {exc}")
     next_vfiles_check = time.time() + 90
+    next_kfknow_check = time.time() + 150
     next_log_ship = time.time() + 60
     # 2026-12-06 받은 파일·사진 복사(카톡) - 바이버 첨부는 위 viber_files 가 맡는다(같은 폴더를 두 번 보지 않게)
     files = file_watch.FileWatcher(log, ROOT / "logs" / "files_state.json")
@@ -215,6 +219,12 @@ def main(argv: list[str]) -> int:
                     vfiles.check()
                 except Exception as exc:
                     log(f"바이버 첨부 확인 실패(다음에 다시 시도): {type(exc).__name__}: {exc}")
+            if time.time() >= next_kfknow_check:
+                next_kfknow_check = time.time() + 3600  # 하루 한 번인지는 kf_knowledge 가 따진다
+                try:
+                    kfknow.check()
+                except Exception as exc:
+                    log(f"kf-project 업무 지식 복사 실패(다음에 다시 시도): {type(exc).__name__}: {exc}")
             if time.time() >= next_log_ship:
                 next_log_ship = time.time() + LOG_SHIP_SECONDS
                 shipper.ship()  # 실패해도 예외 없음
