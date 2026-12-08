@@ -43,6 +43,11 @@ TIME_PATTERNS = [
     r"^(Yesterday|yesterday|Today)$",
     r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*$",
     r"^\d{1,2}\s*[/.]\s*\d{1,2}\s*[/.]\s*\d{2,4}$",
+    # 2026-12-06 요청 - "바이버는 더 넓게 봐줘": 바이버가 쓰는 다른 날짜 표기
+    r"^\d{1,2}\s*\.\s*\d{1,2}\s*\.?$",  # 12. 4.
+    r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}$",  # Dec 4
+    r"^\d{1,2}\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?$",  # 4 Dec
+    r"^(오늘|어제|그저께|[월화수목금토일])$",
 ]
 BADGE_RE = re.compile(r"^(\d{1,3})\s*\+?$")
 AD_PREFIXES = ("(광고)", "[광고]")
@@ -116,6 +121,9 @@ class ChatRow:
     preview: str = ""
     time_label: str = ""
     unread: int = 0
+    top: float = 0.0  # 화면에서 방 이름 줄의 위치(밤 전체 읽기 때 방을 누르는 데 쓴다, 사이트에는 안 보냄)
+    left: float = 0.0
+    height: float = 0.0
 
 
 def _clean_room(text: str) -> str:
@@ -175,7 +183,7 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
         if not room or is_time_label(room):
             continue
         preview = " ".join(ln.text.strip() for ln in g[1:]).strip()
-        row = ChatRow(room=room, preview=preview)
+        row = ChatRow(room=room, preview=preview, top=g[0].y, left=g[0].x, height=g[0].h)
         for s in sorted((s for s in side if top <= s.y + s.h / 2 <= bottom), key=lambda s: s.y):
             if not row.time_label and is_time_label(s.text):
                 row.time_label = re.sub(r"\s+", " ", s.text.strip())
@@ -522,7 +530,8 @@ class InboxWatcher:
             self.log(f"{self.label} 새 메시지 확인을 시작합니다(채팅 목록 {len(rows)}개 방 기준을 잡았습니다).")
         seen = self.now()
         stamp = seen.strftime("%Y-%m-%d %H:%M:%S")
-        items = [dict(asdict(r), room=self.room_prefix + r.room, seen_at=stamp) for r in new]
+        items = [{**{k: v for k, v in asdict(r).items() if k not in ("top", "left", "height")},
+                  "room": self.room_prefix + r.room, "seen_at": stamp} for r in new]  # 화면 위치는 사이트에 안 보냄
         # 답장한 방은 방 이름과 시각만(대화 내용은 보내지 않음) - #197
         items += [{"room": self.room_prefix + r.room, "handled": 1, "seen_at": stamp} for r in handled]
         if items:

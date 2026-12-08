@@ -81,3 +81,14 @@ def test_choose_window_skips_hidden_overlay():
     for c in cands:
         c["visible"] = False
     assert choose_window(cands)["hwnd"] == 2
+
+
+def test_wide_list_when_window_narrow():
+    # 2026-12-06 - 창이 좁아 목록 칸이 창의 60% 를 차지하는 경우(예전엔 50% 만 읽어 시간이 잘렸다)
+    raw = [OcrLine("KF CEBU", 70, 100, 150, 14), OcrLine("Dave: ok", 70, 118, 150, 12), OcrLine("5:36 PM", 520, 100, 55, 12),
+           OcrLine("Royal Foods", 70, 160, 150, 14), OcrLine("released", 70, 178, 150, 12), OcrLine("Yesterday", 500, 160, 75, 12),
+           OcrLine("Hello sir", 700, 300, 100, 14), OcrLine("11:02 AM", 880, 300, 60, 12)]
+    lines, w = list_panel(raw, 0, 1000)
+    rows = parse_chat_list(lines, 0, w)
+    assert [r.room for r in rows] == ["KF CEBU", "Royal Foods"]
+    assert rows[0].time_label == "5:36 PM" and 570 < w < 590
