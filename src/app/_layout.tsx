@@ -19,6 +19,7 @@ import { BNavigator } from '../layouts/b/BNavigator';
 import { StoreProvider } from '../lib/store';
 import { LAYOUT } from '../lib/layout';
 import { CNavigator } from '../layouts/c/CNavigator';
+import { useTheme } from '../lib/theme';
 
 /**
  * App-wide safety net: Expo Router uses a route's exported `ErrorBoundary` to catch render errors in
@@ -63,6 +64,8 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 }
 
 export default function RootLayout() {
+  // 상태 표시줄 글씨색은 시스템이 아니라 고른 스킨의 밝기를 따른다(RPG 남색 화면 위 검은 글씨 방지).
+  const theme = useTheme();
   useEffect(() => {
     ensureProactiveRegistered();
     loadEleven(); // ElevenLabs 고급 목소리 키를 캐시에 올려 둔다(설정돼 있으면 speak이 바로 씀)
@@ -72,7 +75,7 @@ export default function RootLayout() {
       {/* 키보드는 안드로이드 기본 신호로 따라간다(components/ChatKeyboardFrame). 예전 KeyboardProvider(Reanimated)는
           대화 화면이 눌러야만 새로 그려지는 문제 때문에 뺐다. */}
         <StoreProvider>
-          <StatusBar style="auto" />
+          <StatusBar style={theme.dark ? 'light' : 'dark'} />
           <VoiceLauncher />
           <NotificationRouter />
           <FollowupSync />

@@ -57,6 +57,25 @@
       "expo-secure-store",
       "expo-web-browser",
       [
+        "expo-font",
+        {
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Galmuri",
+                "fontDefinitions": [
+                  { "path": "./assets/fonts/Galmuri11.ttf", "weight": 400 },
+                  { "path": "./assets/fonts/Galmuri11-Bold.ttf", "weight": 700 }
+                ]
+              }
+            ]
+          },
+          "ios": {
+            "fonts": ["./assets/fonts/Galmuri11.ttf", "./assets/fonts/Galmuri11-Bold.ttf"]
+          }
+        }
+      ],
+      [
         "expo-notifications",
         {
           "color": "#6C5CE7"

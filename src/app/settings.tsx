@@ -40,6 +40,7 @@ import { VoiceMatchCard } from '../components/VoiceMatchCard';
 import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
 import { CostCard } from '../components/CostCard';
+import { SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { checkApiKey } from '../lib/assistant';
@@ -98,6 +99,10 @@ export default function Settings() {
           // Re-mount when the stored profile changes (e.g. after an import) so the form never saves stale text over it.
           <ProfileCard key={`${state.profile.name}|${state.profile.about}`} />
         )}
+      </Section>
+
+      <Section icon="🎨" title="화면 꾸미기">
+        <SkinCard />
       </Section>
 
       {/* 컴퓨터에서 처음 열면(회사 연결 없음) 펼쳐 둔다: 폰에서 설정을 가져오는 게 첫 할 일. */}
