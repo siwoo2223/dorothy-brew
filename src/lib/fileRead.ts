@@ -5,6 +5,7 @@ import { docxXmlToText } from './docxText';
 /**
  * Reads a file the owner attached in chat so Dorothy can use it:
  * - PDF → kept as base64 and sent to Claude as a document block (Claude reads it natively).
+ *   Big ones (scans) are uploaded to Claude's Files API and sent by file_id (see claudeFiles.ts).
  * - Excel(.xlsx/.xls) → turned into CSV-like text with SheetJS.
  * - Word(.docx) → text pulled from the document XML (jszip); tables become Markdown table rows.
  * - txt/csv/json/md/… → read as plain text.
@@ -16,7 +17,7 @@ export type Attached =
   | { kind: 'text'; name: string; text: string };
 
 const MAX_TEXT = 200000; // 너무 긴 파일은 잘라 토큰·비용을 아낀다
-const MAX_PDF_B64 = 14 * 1024 * 1024; // 약 10MB PDF
+const MAX_PDF_B64 = 44 * 1024 * 1024; // 약 32MB PDF — 큰 것은 Claude 파일 보관함으로 올려 읽는다(claudeFiles.ts)
 
 /** Where a file's bytes come from: the phone's file system (readAttachment) or a browser File (readFileObject). */
 type Source = { base64: () => Promise<string>; text: () => Promise<string> };
@@ -52,7 +53,7 @@ async function parseAttachment(name: string, mime: string | undefined, src: Sour
 
   if (isPdf) {
     const base64 = await src.base64();
-    if (base64.length > MAX_PDF_B64) throw new Error('PDF가 너무 커요(약 10MB까지). 필요한 페이지만 잘라서 올려 주세요.');
+    if (base64.length > MAX_PDF_B64) throw new Error('PDF가 너무 커요(약 32MB까지). 휴대폰이 한 번에 다루기 어려운 크기라 두 파일로 나눠 올려 주세요.');
     return { kind: 'pdf', name, base64 };
   }
 
