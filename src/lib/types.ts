@@ -1,3 +1,5 @@
+import type { NoteSave } from './brainText';
+
 export type Task = {
   id: string;
   title: string;
@@ -6,6 +8,8 @@ export type Task = {
   notes?: string;
   done: boolean;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** Identifier returned by expo-notifications, used to cancel the reminder. */
   notificationId?: string;
 };
@@ -19,6 +23,8 @@ export type Followup = {
   what: string;
   done: boolean;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** Where it came from, e.g. "카카오톡", "부재중 전화", "문자". */
   source?: string;
   /** 'owe' = 사장님이 해 줄 것(답장·처리 — 기본, 예전 항목엔 없음), 'awaiting' = 상대가 사장님께 줄 것(받을 것: 패킹리스트·인보이스·CBM·입금 등). */
@@ -61,6 +67,8 @@ export type Memory = {
   category: string;
   content: string;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** 어디서 왔는지(없으면 예전 기억). */
   source?: MemorySource;
 };
@@ -114,8 +122,8 @@ export type TodoCandidate = {
   /** The room it came from ('통화: 홍길동' for one found in a call summary). */
   room: string;
   createdAt: string;
-  /** 'call' = 통화 요약, 'meeting' = 회의 녹음에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
-  source?: 'call' | 'meeting';
+  /** 'call' = 통화 요약, 'meeting' = 회의 녹음, 'mail' = 안 읽은 메일에서 찾은 것(없으면 카톡 방 감지). 방 목록을 바꿔도 지워지지 않는다. */
+  source?: 'call' | 'meeting' | 'mail';
   /** 관련 화물·항차·B/L 번호(들렸을 때). */
   shipment?: string;
   /** 통화 요약에서 왔으면 그 요약의 id. */
@@ -166,6 +174,8 @@ export type ChatTurn = {
   role: 'user' | 'assistant';
   text: string;
   createdAt: string;
+  /** 마지막으로 고친 시각(ISO). 폰·컴퓨터 동기화에서 같은 항목이면 더 최근 것을 고른다. 예전 항목엔 없음. */
+  updatedAt?: string;
   /** 카톡식 답글: 이 메시지가 어떤 말에 대한 답장인지(인용 표시용). */
   replyTo?: { role: 'user' | 'assistant'; text: string };
   /** 도로시 답에만: 어느 두뇌가 답했는지(짧은 후속 질문이 같은 두뇌로 이어지게). 예전 대화엔 없음. */
@@ -187,6 +197,8 @@ export type ChatTurn = {
 export type ChatDraft = (
   | { id: string; kind: 'kakao'; room: string; text: string; app?: string }
   | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
+  /** Leo-Brain 위키 정리 제안(하루 한 번). 밖으로 보내지 않고 [저장]을 누르면 위키에 쓴다. */
+  | { id: string; kind: 'brainNote'; text: string; note: NoteSave }
 ) & { who?: string; followupId?: string; status?: 'sent' | 'cancelled' };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
@@ -237,4 +249,8 @@ export type PricingProfile = {
   vatKoreaPct: number;  // 한국 부가세율(%) 기본 10
   vatPhPct: number;     // 필리핀 부가세율(%) 기본 12
   note: string;         // 메모(유의사항 등)
+  fclKrw: number;       // FCL 컨테이너 1대 운임(원). 0 = 미설정
+  fclVatIncluded: boolean; // FCL 운임에 부가세가 이미 들어 있는지
+  /** 거래처별 단가(이름으로 찾음). 0인 칸은 표준 단가를 쓴다. */
+  customerRates: { customer: string; cbm: number; kg: number; fcl: number }[];
 };

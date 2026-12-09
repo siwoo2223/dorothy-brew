@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { AppState, Pressable, Text } from 'react-native';
+import { AppState, Platform, Pressable, Text } from 'react-native';
 
 import { autoBackupIfDue as backupIfDue } from '../lib/backup';
 import { syncCalls } from '../lib/calls';
@@ -15,8 +15,15 @@ import { autoBackupIfDue as recordingsIfDue } from '../lib/recordings';
 import { syncCarrierSchedule } from '../lib/sailingSync';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
-import { checkForUpdate, CURRENT_BUILD } from '../lib/update';
+import { pullDorothyEvents } from '../lib/watches';
+import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
+import { noteFromInput, quickHaiku } from '../lib/assistant';
+import { dailyQuestionOnce } from '../lib/brain';
+import { kfSyncIfDue } from '../lib/kfSync';
+import { wikiDigestIfDue } from '../lib/wikiDigest';
+import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
+import { flushServerLog } from '../lib/serverLog';
 
 /**
  * 앱을 열 때 할 일들: 통화 녹음 올리기 → 드라이브 백업(하루 한 번) → 통화 기록 저장 → 업데이트 확인.
@@ -34,7 +41,7 @@ const CARRIER_DAY_KEY = 'dorothy.appJobs.carrierDay';
 let updateBuild: number | null = null;
 const listeners = new Set<() => void>();
 function setUpdateBuild(build: number | null) {
-  const next = build != null && build > CURRENT_BUILD ? build : null;
+  const next = build != null && isNewerBuild(build) ? build : null;
   if (next === updateBuild) return;
   updateBuild = next;
   for (const l of [...listeners]) l();
@@ -111,6 +118,10 @@ export function AppStartJobs() {
             text: `⚠️ 구글 계정 ${email} 연결이 끊겼어요(구글이 다시 로그인을 요구해요). 설정 → 구글 연결에서 다시 연결해 주세요. 그동안 이 계정의 일정·메일·드라이브는 못 봐요.`,
           });
         }
+        // 회사 서버의 예약·감시 소식·사무실 PC 카톡 결과(wave4 PB)를 대화로(가벼워서 매번, 45초에 한 번까지).
+        if (companyConfigured()) await step('watchEvents', () => pullDorothyEvents());
+        // 폰에 쌓인 기록(오류·자동 작업 결과)을 회사 서버 기록장으로(가벼워서 매번; 인터넷이 없으면 다음에).
+        if (companyConfigured()) flushServerLog().catch(() => {});
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
         if (Date.now() - last < EVERY_MS) return;
         await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});
@@ -137,6 +148,39 @@ export function AppStartJobs() {
           await syncCarrierSchedule(actions);
           await AsyncStorage.setItem(CARRIER_DAY_KEY, day).catch(() => {});
         });
+        // Leo-Brain 키우기(폰에서만, 하루 한 번씩): 어제 대화 → 위키 정리 카드, 오늘의 한 질문, kf-project 자동 위키.
+        if (Platform.OS !== 'web') {
+          await step('wikiDigest', () =>
+            wikiDigestIfDue({
+              chat: getState().chat,
+              memories: getState().memories,
+              ask: (system, user, max) => quickHaiku(getState(), system, user, max).catch(() => ''),
+              build: noteFromInput,
+              post: (turn) => actions.appendChat(turn),
+            }),
+          );
+          await step('bookingRelay', () =>
+            bookingRelayIfDue(
+              {
+                // AI 오류를 삼키지 않는다: 실패로 적고 다음 실행 때 다시 한다(bookingRelay.ts).
+                ...defaultRelayDeps(
+                  (system, user, max) => quickHaiku({ ...getState(), model: 'haiku' }, system, user, max),
+                  async (text) => actions.appendChat({ role: 'assistant', text }),
+                ),
+                logError,
+              },
+            ),
+          );
+          await step('brainQuestion', async () => {
+            const q = await dailyQuestionOnce();
+            if (q) actions.appendChat({ role: 'assistant', text: q });
+          });
+          // kf-project 원본(_원본/kf-project) → 위키 자동 페이지(하루 한 번, 민감한 항목 빼고). 바뀐 게 있을 때만 한 줄.
+          await step('kfSync', async () => {
+            const line = await kfSyncIfDue();
+            if (line) actions.appendChat({ role: 'assistant', text: line });
+          });
+        }
         await updateJob;
       } finally {
         running.current = false;

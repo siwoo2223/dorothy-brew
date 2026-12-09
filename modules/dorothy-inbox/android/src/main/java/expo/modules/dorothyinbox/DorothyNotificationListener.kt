@@ -23,13 +23,22 @@ class DorothyNotificationListener : NotificationListenerService() {
     } catch (e: Throwable) {
       Log.w("DorothyInbox", "Could not register reply action", e)
     }
+    // Remember the room's own "open" action so a digest line in Dorothy can jump to that chat.
+    try {
+      ConversationOpener.register(applicationContext, sbn)
+    } catch (e: Throwable) {
+      Log.w("DorothyInbox", "Could not register open action", e)
+    }
   }
 
   // On (re)connect, pick up reply actions from notifications already on screen, so replying works
   // right after the app/phone starts without waiting for a new message.
   override fun onListenerConnected() {
     try {
-      activeNotifications?.forEach { NotificationReplier.register(applicationContext, it) }
+      activeNotifications?.forEach {
+        NotificationReplier.register(applicationContext, it)
+        ConversationOpener.register(applicationContext, it)
+      }
     } catch (e: Throwable) {
       Log.w("DorothyInbox", "scan active notifications", e)
     }

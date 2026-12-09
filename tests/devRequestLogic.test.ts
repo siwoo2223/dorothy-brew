@@ -104,3 +104,38 @@ test('redactForPublic', () => {
   assert.ok(!red.includes('github_pat_ABC') && !red.includes('sk-ant-api03'), red);
   assert.equal(L.redactForPublic('01012345678'), '(전화번호 가림)');
 });
+
+test('redactForPublic: tokens, keys, amounts and passed names', () => {
+  const tg = '7712345678:AAHk3jFqWx_9zLmNoPqRsTuVwXyZ012345abc';
+  const aiza = 'AIzaSyD3x' + 'A'.repeat(30);
+  const hex32 = '9f3a1c7e5b2d4f60a8e1c3b5d7f90a2b';
+  const red = L.redactForPublic(
+    `봇 ${tg} 키 ${aiza} 토큰 ${hex32} 구글 ya29.a0AfH6SMBxyz123456 작업공간 wrkspc_01AbCdEf 주소 https://x.test/api?key=abc123&mode=1&token=zzz 금액 ₱12,500 그리고 30만원, PHP 4,000, 12,000원에 가나푸드에 보내기`,
+    ['가나푸드'],
+  );
+  for (const bad of ['AAHk3jF', '7712345678', 'AIzaSy', hex32, 'ya29.a0', 'wrkspc_01', 'abc123', 'zzz', '12,500', '30만원', '4,000', '12,000', '가나푸드']) {
+    assert.ok(!red.includes(bad), `${bad} survived: ${red}`);
+  }
+  assert.ok(red.includes('(거래처)') && red.includes('(금액)'), red);
+  assert.ok(red.includes('mode=1'), red);
+  // Ordinary text stays as it is.
+  const plain = '출항 스케줄 화면에서 새로고침을 눌러도 반응이 없어요. 빌드 812, 오류 504, src/lib/devRequestLogic.ts 2026-11-29 13:05';
+  assert.equal(L.redactForPublic(plain), plain);
+  assert.equal(L.redactForPublic(plain, ['가나푸드']), plain);
+});
+
+test('publicNames + requestBody re-mask edited text', () => {
+  const names = L.publicNames({
+    followups: [{ who: '다온마트' }, { who: 'a' }],
+    todoCandidates: [{ who: '박팀장', room: '세나글로벌' }, { who: '통화: 정부장', room: '통화: 정부장' }],
+    memories: [{ category: '관계', content: '세나는 콜로더(포워더)다' }, { category: '일', content: '매주 금요일에 부킹' }],
+  });
+  assert.ok(names.includes('다온마트') && names.includes('박팀장') && names.includes('세나글로벌') && names.includes('세나') && names.includes('정부장'), names.join(','));
+  assert.ok(!names.includes('a') && !names.includes('매주'), names.join(','));
+  // Longer names first, so '세나글로벌' is masked whole.
+  assert.ok(names.indexOf('세나글로벌') < names.indexOf('세나'));
+  const body = L.requestBody('세나글로벌 견적 화면에서 ₱5,000 이 이상해요 (고친 글)', '---\n앱 정보', names);
+  assert.ok(!body.includes('세나') && !body.includes('5,000'), body);
+  assert.ok(body.includes('(거래처) 견적 화면'), body);
+  assert.equal(L.requestTitle('다온마트 버튼 고장', '', names), '(거래처) 버튼 고장');
+});

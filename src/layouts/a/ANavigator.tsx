@@ -119,7 +119,10 @@ export function ANavigator() {
   const scene = { backgroundColor: theme.bg, paddingBottom: insets.bottom };
   return (
     <>
+      {/* detachInactiveScreens=false: 다른 화면에 갔다 오면 대화 화면을 안드로이드 화면 트리에서 떼었다 다시 붙였는데,
+          그 뒤로 새 말·스크롤이 화면을 눌러야만 그려졌다(사장님 영상, 추정 원인). 떼지 않고 숨기기만 한다. */}
       <Tabs
+        detachInactiveScreens={false}
         backBehavior="firstRoute"
         tabBar={() => null}
         screenListeners={({ route }) => ({
@@ -163,6 +166,7 @@ export function ANavigator() {
         {/* 회의 녹음은 전체 화면(머리줄 없음), 회의 기록은 목록·상세. */}
         <Tabs.Screen name="meeting" options={{ headerShown: false, sceneStyle: { backgroundColor: theme.bg } }} />
         <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
+        <Tabs.Screen name="watches" options={{ title: '예약·감시' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
         <Tabs.Screen name="c-cargo" options={{ title: '화물' }} />

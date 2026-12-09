@@ -6,7 +6,11 @@ import { useCallback, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 
+import { NeverShareSection } from './NeverShareSection';
 import { Body, Card, Title } from './ui';
+import { AUTONOMY_CEILING, autonomyRows, type AutonomyRow } from '../lib/autonomy';
+import { driveReady } from '../lib/google';
+import { getConfig as getRecordingConfig } from '../lib/recordings';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
 import { callLogGranted, inboxSupported, notificationAccessGranted, openNotificationAccess } from '../lib/inbox';
 import { isProactiveEnabled } from '../lib/proactive';
@@ -42,6 +46,7 @@ export function SetupCard() {
   const { state } = useStore();
   const [items, setItems] = useState<Item[]>([]);
   const [bgLast, setBgLast] = useState('');
+  const [auto, setAuto] = useState<AutonomyRow[]>([]);
 
   const refresh = useCallback(async () => {
     await loadCompanyConfig().catch(() => {});
@@ -68,7 +73,27 @@ export function SetupCard() {
     next.push({ label: '음성으로 말하기', ok: voiceInputAvailable(), hint: '마이크·음성 인식이 되면 "도로시야"로 부를 수 있어요.' });
     setItems(next);
     setBgLast((await AsyncStorage.getItem(BG_LAST_RUN_KEY).catch(() => null)) ?? '');
-  }, [state.apiKey]);
+    // '도로시가 혼자 하는 일': 백그라운드 실행(proactiveTask.runBackgroundJobs)이 보는 스위치들을 그대로 읽는다.
+    const [drive, rec, selfRaw, styleRaw] = await Promise.all([
+      driveReady().catch(() => false),
+      getRecordingConfig().catch(() => null),
+      AsyncStorage.getItem('dorothy.selfProfile').catch(() => null),
+      AsyncStorage.getItem('dorothy.styleLearn').catch(() => null),
+    ]);
+    setAuto(
+      autonomyRows({
+        proactive,
+        todoRooms: state.todoRooms?.length ?? 0,
+        selfProfile: selfRaw !== 'false',
+        styleLearn: styleRaw !== 'false',
+        briefingHour: state.briefingHour ?? null,
+        drive,
+        recordings: !!rec?.enabled,
+        recordingSummaries: !!rec?.enabled && !!rec?.summarize,
+        apiKey: !!state.apiKey,
+      }),
+    );
+  }, [state.apiKey, state.todoRooms, state.briefingHour]);
 
   useFocusEffect(
     useCallback(() => {
@@ -106,6 +131,24 @@ export function SetupCard() {
           </View>
         </Pressable>
       )}
+      <View style={{ marginTop: 12, gap: 2 }}>
+        <Text style={{ color: t.text, fontSize: 15, fontWeight: '700' }}>🛡️ 도로시가 혼자 하는 일</Text>
+        <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18 }}>{AUTONOMY_CEILING}</Text>
+        {auto.map((r) => (
+          <View key={r.label} style={styles.row}>
+            <Text style={{ fontSize: 14, width: 22 }}>{r.on ? '🟢' : '⚪'}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: t.text, fontSize: 14, fontWeight: '600' }}>{r.label}{r.on ? '' : ' · 꺼짐'}</Text>
+              <Text style={{ color: t.subtext, fontSize: 12 }}>{r.detail}</Text>
+              <Text style={{ color: t.subtext, fontSize: 11 }}>{r.where}</Text>
+            </View>
+          </View>
+        ))}
+        <Text style={{ color: t.subtext, fontSize: 12 }}>
+          {bgLast ? `마지막 백그라운드 실행: ${ago(bgLast)}` : '백그라운드 실행 기록이 아직 없어요.'} 한 일은 메뉴 → &apos;한 일 기록&apos;에서 볼 수 있어요. 텔레그램 도로시를 연결했다면 그 답은 회사 서버가 하고, 끊기는 회사·구글 → 텔레그램 카드의 [연결 끊기]로 해요.
+        </Text>
+      </View>
+      <NeverShareSection />
     </Card>
   );
 }

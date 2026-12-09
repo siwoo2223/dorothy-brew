@@ -14,6 +14,8 @@ import { LAYOUT } from './layout';
 // 비공개 레포일 때, 설치 주소는 다운로드 직전에 회사 서버에서 새로 받는다(서명 URL은 금방 만료되므로).
 // url 자리에 이 표식을 넣어 두고, 설치 시 실제 주소로 바꾼다.
 const COMPANY_SENTINEL = 'company://latest-apk';
+/** The same for the 도로시 v2 app: its installer address comes from the relay's channel=v2. */
+const COMPANY_SENTINEL_V2 = 'company://latest-apk-v2';
 
 const REPO = 'siwoo2223/dorothy-brew';
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -30,6 +32,15 @@ export const RELEASES_PAGE = IS_V2 ? `https://github.com/${REPO}/releases` : `ht
 
 /** The build this running app was produced from (0 in dev / unsigned local runs). */
 export const CURRENT_BUILD = Number(process.env.EXPO_PUBLIC_BUILD_NUMBER) || 0;
+/**
+ * 컴퓨터판(웹)은 main이 바뀔 때마다 web.yml이 새로 만든다. 그 빌드 번호는 웹 작업 번호라 폰 빌드 번호와
+ * 비교하면 안 된다(웹 50 < 폰 378 → 다 '아직 설치 안 함'이 됨). 웹은 늘 최신이라 '더 새 빌드'는 없다.
+ */
+export const ALWAYS_LATEST = Platform.OS === 'web';
+/** 이 빌드가 지금 깔린 것보다 새것인가. 웹은 항상 false. */
+export function isNewerBuild(build: number): boolean {
+  return !ALWAYS_LATEST && build > CURRENT_BUILD;
+}
 
 export type UpdateInfo = {
   build: number;
@@ -105,8 +116,27 @@ export function mainApk(assets: ReleaseAsset[]): ReleaseAsset | null {
   );
 }
 
-/** v2 앱: 최근 릴리스 20개 중 'v2-build-'로 시작하는 가장 새 빌드와 그 .apk. */
+/**
+ * v2 앱: 회사 서버가 연결돼 있으면 중계기에 channel=v2로 먼저 묻는다. 중계기가 v2를 모르면 본앱 최신을
+ * 돌려줄 수 있으니, 태그가 'v2-build-'로 시작할 때만 믿는다. 아니면(없음·실패 포함) GitHub로 간다:
+ * 최근 릴리스 20개 중 'v2-build-'로 시작하는 가장 새 빌드와 그 .apk.
+ */
 async function checkV2Update(): Promise<UpdateCheck> {
+  if (companyConfigured()) {
+    try {
+      const info = await checkUpdateViaCompany('v2');
+      if (info && info.tag.startsWith(V2_TAG_PREFIX)) {
+        const build = Number(info.tag.slice(V2_TAG_PREFIX.length)) || 0;
+        if (build > 0) {
+          const latest: UpdateInfo = { build, tag: info.tag, name: info.name || info.tag, url: COMPANY_SENTINEL_V2, notes: info.notes };
+          rememberNotes(latest.build, latest.notes).catch(() => {});
+          return { available: isNewerBuild(build), current: CURRENT_BUILD, latest };
+        }
+      }
+    } catch {
+      // relay missing or failed: the public GitHub list below
+    }
+  }
   const res = await fetchLatestRelease(3, RELEASES_LIST_API);
   if (!res.ok) throw new Error(`업데이트 확인 실패 (${res.status})`);
   const list = (await res.json()) as unknown;
@@ -124,12 +154,12 @@ async function checkV2Update(): Promise<UpdateCheck> {
   const tag = newest.r.tag_name ?? '';
   const latest: UpdateInfo = { build: newest.build, tag, name: newest.r.name ?? tag, url, notes: typeof newest.r.body === 'string' ? newest.r.body : '' };
   rememberNotes(latest.build, latest.notes).catch(() => {});
-  return { available: newest.build > CURRENT_BUILD && !!url, current: CURRENT_BUILD, latest };
+  return { available: isNewerBuild(newest.build) && !!url, current: CURRENT_BUILD, latest };
 }
 
 /** Ask GitHub for the newest release and whether it is newer than this app. */
 export async function checkForUpdate(): Promise<UpdateCheck> {
-  // v2 시험판은 회사 서버 경유(본앱 최신만 알려 줌)를 건너뛰고 v2 릴리스만 본다.
+  // v2 시험판은 v2 릴리스만 본다(회사 서버 경유도 channel=v2로만).
   if (IS_V2) return checkV2Update();
   // 회사 서버가 연결돼 있으면 그쪽으로 확인한다(비공개 레포 지원 — GitHub 토큰은 서버에만, 폰엔 없음).
   if (companyConfigured()) {
@@ -138,7 +168,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
       if (info && info.build > 0) {
         const latest: UpdateInfo = { build: info.build, tag: info.tag, name: info.name || info.tag, url: COMPANY_SENTINEL, notes: info.notes };
         rememberNotes(latest.build, latest.notes).catch(() => {});
-        return { available: info.build > CURRENT_BUILD, current: CURRENT_BUILD, latest };
+        return { available: isNewerBuild(info.build), current: CURRENT_BUILD, latest };
       }
     } catch {
       // 회사 경로 실패 시 공개 레포 경로로 폴백(공개였을 때·개발용). 비공개면 아래가 실패해 오류 안내로 이어진다.
@@ -159,7 +189,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
     notes: typeof data.body === 'string' ? data.body : '',
   };
   rememberNotes(latest.build, latest.notes).catch(() => {});
-  return { available: build > CURRENT_BUILD && !!url, current: CURRENT_BUILD, latest };
+  return { available: isNewerBuild(build) && !!url, current: CURRENT_BUILD, latest };
 }
 
 // ---------- Release notes ('새로 생긴 기능') ----------
@@ -234,7 +264,7 @@ let whatsNewAsked = false;
  */
 export async function whatsNewOnce(): Promise<string | null> {
   // Once per app run is enough (the chat screen can mount more than once); the stored build covers restarts.
-  if (!CURRENT_BUILD || whatsNewAsked) return null;
+  if (!CURRENT_BUILD || ALWAYS_LATEST || whatsNewAsked) return null;
   whatsNewAsked = true;
   const seen = Number(await AsyncStorage.getItem(SEEN_BUILD_KEY).catch(() => null)) || 0;
   if (seen >= CURRENT_BUILD) return null;
@@ -250,7 +280,7 @@ export async function whatsNewOnce(): Promise<string | null> {
 export async function recentReleaseNotes(max = 3): Promise<string> {
   const list = (await readNotes()).slice(0, max);
   return list
-    .map((n) => `[빌드 ${n.build}${n.build > CURRENT_BUILD ? ' · 아직 설치 안 함' : ' · 설치됨'}]\n${n.text.slice(0, 500)}`)
+    .map((n) => `[빌드 ${n.build}${isNewerBuild(n.build) ? ' · 아직 설치 안 함' : ALWAYS_LATEST ? ' · 컴퓨터판에 들어 있음' : ' · 설치됨'}]\n${n.text.slice(0, 500)}`)
     .join('\n');
 }
 
@@ -262,7 +292,8 @@ export async function recentReleaseNotes(max = 3): Promise<string> {
 export async function downloadAndInstall(url: string, onProgress?: (fraction: number) => void): Promise<void> {
   if (Platform.OS !== 'android') throw new Error('안드로이드에서만 앱 설치가 가능해요.');
   // 비공개 레포면 다운로드 직전에 회사 서버에서 새 서명 URL을 받아 온다(폰엔 토큰이 없다).
-  const realUrl = url === COMPANY_SENTINEL ? await resolveUpdateUrlViaCompany() : url;
+  const realUrl =
+    url === COMPANY_SENTINEL ? await resolveUpdateUrlViaCompany() : url === COMPANY_SENTINEL_V2 ? await resolveUpdateUrlViaCompany('v2') : url;
   if (!realUrl) throw new Error('설치 파일 주소를 찾지 못했어요.');
 
   const target = `${FileSystem.cacheDirectory}dorothy-update.apk`;

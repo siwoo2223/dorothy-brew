@@ -1,10 +1,11 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { canOpenPhoneApps, openDialer, openSmsDraft, resolvePhone, type PhoneMatch } from '../lib/contacts';
-import { awaitingDueLabel, followupDraftPrompt, isAwaiting } from '../lib/feedData';
+import { awaitingDueLabel, isAwaiting } from '../lib/feedData';
+import { useFollowupDraft } from '../lib/followupDraft';
 import { useStore } from '../lib/store';
 import type { Followup, Routine, Task, TodoCandidate } from '../lib/types';
 import { useTheme } from '../lib/theme';
@@ -27,8 +28,8 @@ const PRESETS: Preset[] = [
 
 export default function Tasks() {
   const t = useTheme();
-  const router = useRouter();
   const { state, actions } = useStore();
+  const draft = useFollowupDraft();
   const [title, setTitle] = useState('');
   const [preset, setPreset] = useState(0);
 
@@ -77,7 +78,6 @@ export default function Tasks() {
           ))}
         </View>
         <Button label="추가" onPress={add} disabled={!title.trim()} />
-        <Button label="🌙 내일 할 일 미리 정리받기" variant="ghost" onPress={() => router.navigate({ pathname: '/chat', params: { plan: '1' } })} />
         <Body muted>자세한 시간은 도로시에게 말로 부탁해도 돼요. “금요일 오후 3시 치과 예약 알려줘”</Body>
       </Card>
 
@@ -94,7 +94,7 @@ export default function Tasks() {
       {openFollowups.length > 0 && (
         <>
           <Title>✉️ 회신·부탁 ({openFollowups.length})</Title>
-          <Body muted>답장할 사람과 받을 것(상대가 보내 주기로 한 것)이에요. “답장 문구”·“재촉 문구”를 누르면 도로시가 바로 쓸 문장을 만들어 줘요.</Body>
+          <Body muted>답장할 사람과 받을 것(상대가 보내 주기로 한 것)이에요. “답장 문구”·“재촉 문구”를 누르면 도로시가 초안을 써서 대화에 올려요(보내기는 사장님이 눌러야 해요).</Body>
           {openFollowups.map((f) => (
             <FollowupRow
               key={f.id}
@@ -102,7 +102,8 @@ export default function Tasks() {
               onToggle={() => actions.completeFollowup(f.id)}
               onDelete={() => actions.deleteFollowup(f.id)}
               late={isAwaiting(f) && awaitingDueLabel(f).late}
-              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
+              onDraft={() => draft.make(f)}
+              drafting={draft.busyId === f.id}
             />
           ))}
         </>
@@ -116,6 +117,11 @@ export default function Tasks() {
           ))}
         </>
       )}
+
+      {/* (wave4 PB) 회사 서버의 예약 실행·변화 감시는 따로 화면에. 여기 반복 알림은 이 폰에서 울리기만 한다. */}
+      <Pressable onPress={() => router.navigate('/watches')} hitSlop={6} accessibilityRole="link">
+        <Text style={{ color: t.accent, fontSize: 14, fontWeight: '700' }}>👀 예약·감시 보기 (바뀌면 알려줘 · 정해진 때 정리)</Text>
+      </Pressable>
 
       {open.length === 0 && <Body muted>할 일이 없어요. 여유로운 하루 보내세요 🌿</Body>}
 
@@ -202,11 +208,14 @@ export function CandidateRow({ c, onApprove, onDismiss }: { c: TodoCandidate; on
   const when = c.dueAt
     ? new Date(c.dueAt).toLocaleString('ko-KR', { month: 'short', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })
     : '시각 없음 → 회신 대기';
+  // 메일에서 찾은 후보: 어디서 왔는지와, 날짜는 도로시가 메일 글에서 읽은 것임을 밝힌다.
+  const from = c.source === 'mail' ? `✉️ ${c.room || c.who}` : c.room || c.who;
+  const whenLabel = c.source === 'mail' && c.dueAt ? `${when} (메일 글에서 읽음)` : when;
   return (
     <View style={[styles.row, { backgroundColor: t.card, borderColor: t.accent }]}>
       <View style={{ flex: 1 }}>
         <Text style={{ color: t.text, fontSize: 15, fontWeight: '600' }}>{c.title}</Text>
-        <Text style={{ color: t.subtext, fontSize: 12 }}>{[c.room || c.who, c.shipment, when].filter(Boolean).join(' · ')}</Text>
+        <Text style={{ color: t.subtext, fontSize: 12 }}>{[from, c.shipment, whenLabel].filter(Boolean).join(' · ')}</Text>
       </View>
       <Pressable onPress={onApprove} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent, backgroundColor: t.accent }]}>
         <Text style={{ color: t.accentText, fontSize: 12, fontWeight: '700' }}>등록</Text>
@@ -240,6 +249,7 @@ export function FollowupRow({
   onDelete,
   onDraft,
   late = false,
+  drafting = false,
 }: {
   followup: Followup;
   onToggle: () => void;
@@ -247,6 +257,8 @@ export function FollowupRow({
   onDraft: () => void;
   /** 받을 것의 기한이 지났으면 기한 줄을 빨갛게. */
   late?: boolean;
+  /** 도로시가 이 줄의 초안을 쓰는 중. */
+  drafting?: boolean;
 }) {
   const t = useTheme();
   const awaiting = isAwaiting(followup);
@@ -292,8 +304,8 @@ export function FollowupRow({
           </Pressable>
         </>
       )}
-      <Pressable onPress={onDraft} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent }]}>
-        <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>{awaiting ? '재촉 문구' : '답장 문구'}</Text>
+      <Pressable onPress={onDraft} disabled={drafting} hitSlop={6} style={[styles.draftBtn, { borderColor: t.accent, opacity: drafting ? 0.6 : 1 }]}>
+        <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>{drafting ? '쓰는 중…' : awaiting ? '재촉 문구' : '답장 문구'}</Text>
       </Pressable>
       <Pressable onPress={onDelete} hitSlop={8}>
         <Text style={{ color: t.subtext, fontSize: 18 }}>×</Text>

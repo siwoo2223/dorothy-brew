@@ -2,6 +2,7 @@ import { router, useRootNavigationState } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 
+import { wasExternalLaunch } from '../lib/appReturn';
 import { showStandbyShortcut } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { voiceInputAvailable } from '../lib/voice';
@@ -33,7 +34,8 @@ export function VoiceLauncher() {
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'background') backgroundAt.current = Date.now();
       // A permission popup or the recognizer briefly backgrounds the app; only react to a real reopen.
-      if (next === 'active' && backgroundAt.current && Date.now() - backgroundAt.current > 3000) go();
+      // 도로시가 연 사진·파일 고르기, 공유 창, 전화·문자 앱에서 돌아온 것도 다시 연 게 아니다(appReturn.ts).
+      if (next === 'active' && backgroundAt.current && !wasExternalLaunch(backgroundAt.current) && Date.now() - backgroundAt.current > 3000) go();
       if (next === 'active') backgroundAt.current = 0;
     });
     return () => sub.remove();

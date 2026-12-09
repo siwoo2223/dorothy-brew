@@ -97,7 +97,7 @@ export function smsAnswers(who: string, since: number, sms: SmsEntry[], nameOf: 
   });
 }
 
-export type Cleared = { id: string; who: string; reason: 'kakao' | 'call' | 'sms' };
+export type Cleared = { id: string; who: string; reason: 'kakao' | 'call' | 'sms' | 'office' };
 
 /**
  * Finds the open follow-ups that signals say are already handled. Pure: it does not change anything —
@@ -106,6 +106,25 @@ export type Cleared = { id: string; who: string; reason: 'kakao' | 'call' | 'sms
 export async function findHandledFollowups(all: Followup[], windowMs = 14 * 24 * 60 * 60 * 1000): Promise<Cleared[]> {
   // '받을 것'(상대가 줄 것)은 사장님이 보낸 걸로 정리되지 않는다 — 상대가 답해야 빠진다(waitingTask.findAnsweredAwaiting).
   const open = all.filter((f) => f.direction !== 'awaiting');
+  if (open.length === 0) return [];
+  // 2026-12-07 #197 - 사무실 PC 카톡·바이버에서 답장한 방(도우미가 목록에서 봄)은 휴대폰 신호 없이도 빠진다.
+  const office = await findOfficeHandled(open);
+  const rest = open.filter((f) => !office.some((c) => c.id === f.id));
+  const phone = await findPhoneHandled(rest, windowMs);
+  return [...office, ...phone];
+}
+
+/** 사무실 PC 에서 답장한 회신 대기(카톡·바이버 방에서 온 것). 회사 연결이 없으면 빈 목록. */
+export async function findOfficeHandled(open: Followup[]): Promise<Cleared[]> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const officeInbox: typeof import('./officeInbox') = require('./officeInbox');
+  if (!open.some((f) => officeInbox.isOfficeTracked(f))) return [];
+  const data = await officeInbox.fetchOfficeInbox(72).catch(() => null);
+  const ids = new Set(officeInbox.officeHandledIds(open, data?.handled));
+  return open.filter((f) => ids.has(f.id)).map((f) => ({ id: f.id, who: f.who, reason: 'office' as const }));
+}
+
+async function findPhoneHandled(open: Followup[], windowMs: number): Promise<Cleared[]> {
   if (open.length === 0) return [];
   const startOf = (f: Followup, floor: number) => (f.createdAt ? Date.parse(f.createdAt) || floor : floor);
   // Read signals only from the oldest open follow-up on (and never more than windowMs back).

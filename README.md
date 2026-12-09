@@ -80,6 +80,8 @@ Google 로그인은 Expo Go에서는 동작하지 않고 **개발 빌드**가 �
 5. `npx expo run:android` 또는 `npx expo run:ios`로 다시 빌드합니다 (또는 `npx eas-cli@latest build --profile development`).
 6. 앱의 **설정 → Google 계정 연결**을 누릅니다.
 
+**컴퓨터용(웹)**: 유형 **"웹 애플리케이션"** OAuth 클라이언트를 따로 만들고, **승인된 JavaScript 원본**에 도로시 주소(예: `https://dorothy.<IP>.sslip.io`)를 넣습니다(리디렉션 URI는 필요 없음). 만든 Client ID는 저장소 변수 `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`에 넣거나, 웹 **설정 → 구글 연결** 카드에 바로 붙여 넣으면 됩니다. 웹은 비밀키 없이 Google Identity Services 팝업으로 약 1시간짜리 토큰을 받아 쓰고, 시간이 지나면 카드의 **구글 다시 연결**을 누르면 됩니다. OAuth 동의 화면에 앱과 같은 범위(캘린더·Gmail·드라이브·시트)가 있어야 합니다.
+
 ### 데이터 가져오기
 
 설정 → **데이터 가져오기**에 아래 형식의 JSON을 붙여 넣으면 프로필·기억·할 일이 한 번에 들어갑니다. 이미 있는 기억과 할 일은 건너뜁니다.

@@ -3,6 +3,8 @@
 // React 없이도 돌아가야 한다(백그라운드 작업에서도 부름) — AsyncStorage만 쓴다. 절대 throw하지 않는다.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { logEvent } from './serverLog';
+
 const KEY = 'dorothy.errorLog';
 const MAX = 50;
 
@@ -45,6 +47,12 @@ export function logError(where: string, err: unknown): void {
     return;
   }
   if (__DEV__) console.warn(`[도로시 오류] ${entry.where}: ${entry.message}`);
+  // 회사 서버 기록장에도(영구 보관·검색). 회사 미연결이면 폰 대기 줄에만 쌓였다가 연결 뒤 올라간다.
+  try {
+    logEvent(entry.where, 'error', entry.message);
+  } catch {
+    // 기록장이 안 돼도 여기 기록은 계속
+  }
   chain = chain.then(async () => {
     try {
       const raw = await AsyncStorage.getItem(KEY);

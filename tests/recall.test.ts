@@ -29,11 +29,11 @@ test('normalize strips spaces, punctuation, case, full-width', () => {
   assert.equal(normalize('ＦＲＯＺＥＮ１７'), 'frozen17');
   assert.equal(normalize('B/L: MNL-12345'), 'blmnl12345');
   assert.equal(normalize('DRY 34차!'), 'dry34차');
-  assert.equal(normalize('킹스 푸드 😀'), '킹스푸드');
+  assert.equal(normalize('가나 푸드 😀'), '가나푸드');
 });
 
 test('particles', () => {
-  assert.deepEqual(termVariants('킹스푸드에서'), ['킹스푸드에서', '킹스푸드']);
+  assert.deepEqual(termVariants('가나푸드에서'), ['가나푸드에서', '가나푸드']);
   assert.deepEqual(termVariants('회의'), ['회의']);
   assert.deepEqual(termVariants('FROZEN17은'), ['frozen17은', 'frozen17']);
 });
@@ -47,9 +47,9 @@ test('query matching', () => {
   assert.equal(matchQuery(normalize('dry 33차'), q2), null);
   const q3 = parseQuery('bl mnl12345')!;
   assert.ok(matchQuery(normalize('B/L No. MNL-12345 확인'), q3));
-  const q4 = parseQuery('킹스푸드 단가')!;
-  assert.ok(matchQuery(normalize('킹스푸드는 CBM 단가 27만'), q4));
-  assert.equal(matchQuery(normalize('킹스푸드 출항'), q4), null);
+  const q4 = parseQuery('가나푸드 단가')!;
+  assert.ok(matchQuery(normalize('가나푸드는 CBM 단가 27만'), q4));
+  assert.equal(matchQuery(normalize('가나푸드 출항'), q4), null);
 });
 
 test('manila dates', () => {
@@ -62,14 +62,14 @@ test('manila dates', () => {
 
 test('chat search with citations and pairs', () => {
   const turns = [
-    turn('a1', 'user', '킹스푸드 냉동 단가 얼마로 했지?', '2026-11-20T07:12:00Z'),
+    turn('a1', 'user', '가나푸드 냉동 단가 얼마로 했지?', '2026-11-20T07:12:00Z'),
     turn('a2', 'assistant', 'CBM당 270,000원으로 하셨어요.', '2026-11-20T07:12:30Z'),
     turn('a3', 'user', 'FROZEN 17 출항 금요일 맞지?', '2026-11-25T01:00:00Z'),
     turn('a4', 'assistant', '네, FROZEN17은 금요일 출항이에요.', '2026-11-25T01:00:10Z'),
   ];
   const r = searchTurns(turns, { keyword: 'frozen17' });
   assert.equal(r.matched, 2);
-  const out = formatChatSearch(turns, { keyword: '킹스푸드 단가' }, NOW);
+  const out = formatChatSearch(turns, { keyword: '가나푸드 단가' }, NOW);
   assert.match(out, /\[turn:a1\] 11월 20일\(금\) 오후 3:12 · 사장/);
   assert.match(out, /↳ 도로시: "CBM당 270,000원/);
   assert.match(out, /turn:ID/);
@@ -89,11 +89,11 @@ test('cite url', () => {
 
 test('memory search and sources', () => {
   const mems = [
-    { id: 'm1', category: '관계', content: '기나글로벌은 콜로더다', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'm1', category: '관계', content: '세나글로벌은 콜로더다', createdAt: '2026-01-01T00:00:00Z' },
     { id: 'm2', category: '일', content: 'FROZEN 항차는 금요일 출항', createdAt: '2026-11-20T00:00:00Z', source: { kind: 'said' as const, ref: 'a3', at: '2026-11-20T07:00:00Z' } },
     { id: 'm3', category: '일', content: '직접 쓴 것', createdAt: '2026-11-20T00:00:00Z', source: { kind: 'said' as const, ref: 'manual', at: '2026-11-20T07:00:00Z' } },
   ];
-  assert.deepEqual(searchMemories(mems, '기나').map((m) => m.id), ['m1']);
+  assert.deepEqual(searchMemories(mems, '세나').map((m) => m.id), ['m1']);
   assert.equal(memorySourceLabel(mems[0], NOW), '예전 기억');
   assert.equal(memorySourceLabel(mems[1], NOW), '11월 20일 대화에서');
   assert.equal(memorySourceLabel(mems[2], NOW), '11월 20일 · 직접 적음');

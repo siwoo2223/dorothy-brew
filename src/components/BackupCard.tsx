@@ -3,7 +3,20 @@ import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { Body, Button, Card, Title } from './ui';
-import { backupReady, backupStatus, backupToDrive, latestBackup, restoreCallData, restoreDeviceSettings, restoreFromDrive, restoreMeetings, type BackupStatus } from '../lib/backup';
+import {
+  backupLabel,
+  backupReady,
+  backupStatus,
+  backupToDrive,
+  findRestoreCandidate,
+  latestBackup,
+  rearmAfterRestore,
+  restoreCallData,
+  restoreChatArchive,
+  restoreDeviceSettings,
+  restoreMeetings,
+  type BackupStatus,
+} from '../lib/backup';
 import { chosenDriveAccount, connectedEmails, driveAccountEmail, setDriveAccount } from '../lib/google';
 import { formatManila } from '../lib/manilaTime';
 import { useStore } from '../lib/store';
@@ -84,50 +97,85 @@ export function BackupCard() {
     Alert.alert('백업 계정', `이제 ${next} 드라이브에 백업하고 통화 녹음도 올려요. 이 계정에 드라이브 권한이 없으면 자동으로 다른 계정을 써요.`);
   };
 
+  /** 되살리기: 실제로 되살릴 백업(가장 최근의 비어 있지 않은 것)을 먼저 찾아 날짜·개수를 보여 주고, 눌러야 복구한다. */
   const doRestore = async () => {
-    Alert.alert('복구', '가장 최근 백업을 불러와 되살려요. 지금 것과 합쳐지고(같은 항목은 유지), 알림은 이 폰에 다시 예약해요. 비밀번호/API 키는 복구되지 않아요. 진행할까요?', [
-      { text: '취소' },
-      {
-        text: '복구',
-        onPress: async () => {
-          setBusy(true);
-          try {
-            const b = await restoreFromDrive();
-            if (!b) { Alert.alert('백업 없음', '드라이브에 복구할 백업이 없어요. 먼저 백업을 만들어 주세요.'); return; }
-            const res = await actions.applyBackup(b);
-            const calls = await restoreCallData(b).catch(() => 0);
-            const meetingCount = await restoreMeetings(b).catch(() => 0);
-            await restoreDeviceSettings(b).catch(() => {}); // 업무 패턴 '내 이름'·받아쓰기 단어장
-            const parts = [
-              `기억 ${res.memories}개`,
-              `할 일 ${res.tasks}개`,
-              `회신 ${res.followups}개`,
-              res.documents ? `견적·문서 ${res.documents}개` : '',
-              res.journal ? `일지 ${res.journal}개` : '',
-              res.chat ? `대화 ${res.chat}개` : '',
-              calls ? `통화 요약 ${calls}개` : '',
-              meetingCount ? `회의 기록 ${meetingCount}개` : '',
-            ].filter(Boolean);
-            Alert.alert('복구 완료', `${parts.join(', ')}를 되살렸어요(이미 있던 건 유지).`);
-          } catch (e) {
-            Alert.alert('복구 실패', e instanceof Error ? e.message : '다시 시도해 주세요.');
-          } finally {
-            setBusy(false);
-          }
+    setBusy(true);
+    let cand: Awaited<ReturnType<typeof findRestoreCandidate>> = null;
+    try {
+      cand = await findRestoreCandidate();
+    } catch (e) {
+      setBusy(false);
+      Alert.alert('백업을 찾지 못했어요', e instanceof Error ? e.message : '다시 시도해 주세요.');
+      return;
+    }
+    setBusy(false);
+    if (!cand) {
+      Alert.alert('백업 없음', '드라이브에 복구할 백업이 없어요. 먼저 백업을 만들어 주세요.');
+      return;
+    }
+    const c = cand.counts;
+    if (c.memories + c.tasks + c.followups + c.chat + c.documents === 0) {
+      Alert.alert('비어 있는 백업', `가장 최근 백업(${backupLabel(cand.file.name)})에 기억·할 일·대화가 없어요. 되살릴 것이 없어요.`);
+      return;
+    }
+    const picked = cand;
+    const summary = [`기억 ${c.memories}개`, `할 일 ${c.tasks}개`, `회신 ${c.followups}개`, `최근 대화 ${c.chat}개`, c.documents ? `견적·문서 ${c.documents}개` : ''].filter(Boolean).join(', ');
+    const skippedNote = picked.skipped ? `\n(더 최근 백업 ${picked.skipped}개는 비어 있거나 읽지 못해서 건너뛰었어요.)` : '';
+    Alert.alert(
+      '복구',
+      `${backupLabel(picked.file.name)} 백업 (${picked.file.email})\n${summary}${skippedNote}\n\n지금 것과 합쳐요(같은 항목은 유지). 비밀번호/API 키는 복구되지 않아요. 진행할까요?`,
+      [
+        { text: '취소' },
+        {
+          text: '복구',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              const b = picked.backup;
+              const res = await actions.applyBackup(b);
+              const calls = await restoreCallData(b).catch(() => 0);
+              const meetingCount = await restoreMeetings(b).catch(() => 0);
+              await restoreDeviceSettings(b).catch(() => {}); // 업무 패턴 '내 이름'·받아쓰기 단어장·평가·통화 기록 등
+              const archived = await restoreChatArchive(picked.file.email, getState().chat).catch(() => 0);
+              const alarms = await rearmAfterRestore(getState()).catch(() => ({ armed: [] as string[], failed: [] as string[] }));
+              const parts = [
+                `기억 ${res.memories}개`,
+                `할 일 ${res.tasks}개`,
+                `회신 ${res.followups}개`,
+                res.memoryQueue ? `확인할 기억 ${res.memoryQueue}개` : '',
+                res.documents ? `견적·문서 ${res.documents}개` : '',
+                res.journal ? `일지 ${res.journal}개` : '',
+                res.chat ? `대화 ${res.chat}개` : '',
+                archived ? `옛 대화 ${archived}개` : '',
+                calls ? `통화 요약 ${calls}개` : '',
+                meetingCount ? `회의 기록 ${meetingCount}개` : '',
+              ].filter(Boolean);
+              const alarmLine = [
+                alarms.armed.length ? `다시 예약한 알림: ${alarms.armed.join(', ')}` : '',
+                alarms.failed.length ? `예약하지 못한 알림(알림 권한을 확인해 주세요): ${alarms.failed.join(', ')}` : '',
+              ].filter(Boolean).join('\n');
+              Alert.alert('복구 완료', `${parts.join(', ')}를 새로 더했어요(이미 있던 건 유지).${alarmLine ? `\n${alarmLine}` : ''}`);
+            } catch (e) {
+              Alert.alert('복구 실패', e instanceof Error ? e.message : '다시 시도해 주세요.');
+            } finally {
+              setBusy(false);
+              refresh();
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   return (
     <Card>
       <Title>☁️ 백업 (구글 드라이브)</Title>
       <Body muted>
-        기억·할 일·회신·설정·견적 보관함·단가·일지·최근 대화·통화 요약·회의 기록을 드라이브 &apos;도로시 백업&apos;에 하루 한 번 저장해요. 카톡·문자 알림 기록도 같은 폴더에 따로 올려요. (API 키·회사 토큰은 보안상 넣지 않아요.)
+        기억·할 일·회신·설정·견적 보관함·단가·일지·최근 대화·통화 요약·회의 기록을 드라이브 &apos;도로시 백업&apos;에 하루 한 번 저장해요(기억·할 일·대화가 하나도 없는 날은 자동으로 올리지 않아요). 옛 대화 보관함과 카톡·문자 알림 기록도 같은 폴더에 따로 올려요. (API 키·회사 토큰은 보안상 넣지 않아요.)
       </Body>
       {!!account && <Body muted>백업 계정: {account}</Body>}
       {!!problem && <Body muted>⚠️ {problem}</Body>}
-      {last && <Body muted>최근 백업: {last}</Body>}
+      {last && <Body muted>최근 백업: {backupLabel(last)}</Body>}
       {!!status.error && (
         <Body muted>
           ⚠️ 자동 백업 실패 ({formatManila(status.error.at)}): {status.error.message}

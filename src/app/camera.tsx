@@ -1,13 +1,13 @@
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Markdown } from '../components/Markdown';
 import { chat, describeError } from '../lib/assistant';
-import { checkImage } from '../lib/imageCheck';
+import { prepareImage } from '../lib/imageShrink';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { isSpeaking, speak, stopSpeaking, useSpeaking, useVoiceInput, voiceInputAvailable } from '../lib/voice';
@@ -76,7 +76,7 @@ export default function CameraScreen() {
         return;
       }
       // 대화창 사진과 같은 확인: 너무 크거나 못 읽는 형식이면 보내지 않고 이유만 보여 준다(보내면 그 턴이 통째로 실패).
-      const frame = checkImage(shot.uri, shot.base64, shot.width, shot.height);
+      const frame = await prepareImage(shot.uri, shot.base64, shot.width, shot.height);
       if (!frame.img) {
         setAnswer(`⚠️ ${frame.note ?? '사진을 읽지 못했어요. 다시 시도해 주세요.'}`);
         return;
@@ -128,6 +128,18 @@ export default function CameraScreen() {
     askRef.current = ask;
     voiceRef.current = voice;
   });
+
+  // 대화에서 말로 "카메라 켜줘"라고 해서 열렸으면(?voice=1) 연속 대화로 바로 듣는다(한 번만).
+  const { voice: byVoice } = useLocalSearchParams<{ voice?: string }>();
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (byVoice !== '1' || autoStarted.current || !canListen || !perm?.granted) return;
+    autoStarted.current = true;
+    setContinuous(true);
+    continuousRef.current = true;
+    voice.start({ quiet: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [byVoice, canListen, perm?.granted]);
 
   const toggleContinuous = () => {
     tap();

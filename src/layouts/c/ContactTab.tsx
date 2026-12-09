@@ -5,7 +5,8 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleS
 import { CandidateRow, FollowupRow } from '../../app/tasks';
 import { type CallRecord } from '../../lib/calls';
 import { openDialer, openSmsDraft } from '../../lib/contacts';
-import { awaitingDueLabel, followupDraftPrompt, isAwaiting } from '../../lib/feedData';
+import { awaitingDueLabel, isAwaiting } from '../../lib/feedData';
+import { useFollowupDraft } from '../../lib/followupDraft';
 import { useStore } from '../../lib/store';
 import { CCard, CHeader, cStyles, Muted, SectionHead, TodayLine, useCTheme } from './ui';
 import { publishScope, refreshC, unhandledMissed, useCData } from './data';
@@ -25,6 +26,7 @@ export default function ContactTab() {
   const t = useCTheme();
   const router = useRouter();
   const { state, actions, loaded } = useStore();
+  const draft = useFollowupDraft();
   const { calls } = useCData();
 
   useFocusEffect(
@@ -91,7 +93,8 @@ export default function ContactTab() {
             followup={f}
             onToggle={() => actions.completeFollowup(f.id)}
             onDelete={() => actions.deleteFollowup(f.id)}
-            onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
+            onDraft={() => draft.make(f)}
+            drafting={draft.busyId === f.id}
           />
         ))}
 
@@ -106,7 +109,8 @@ export default function ContactTab() {
               late={due.late}
               onToggle={() => actions.completeFollowup(f.id)}
               onDelete={() => actions.deleteFollowup(f.id)}
-              onDraft={() => router.navigate({ pathname: '/chat', params: { fill: followupDraftPrompt(f) } })}
+              onDraft={() => draft.make(f)}
+              drafting={draft.busyId === f.id}
             />
           );
         })}

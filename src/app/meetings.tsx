@@ -350,7 +350,7 @@ function MeetingDetail({ id, list }: { id: string; list: Meeting[] | null }) {
             <TextInput
               value={name}
               onChangeText={setName}
-              placeholder="예: 손팀장 부킹 회의"
+              placeholder="예: 담당자 부킹 회의"
               placeholderTextColor={t.subtext}
               maxLength={80}
               autoFocus

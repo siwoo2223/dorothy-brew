@@ -20,6 +20,11 @@ export function setCompanyConfig(url: string, secret: string) {
   token = (secret || '').trim();
 }
 
+/** 저장된 회사 연결 주소(…/backend/api/dorothy_report.php). 관리자 화면 주소를 만들 때 쓴다(토큰은 주지 않음). */
+export function companyEndpointUrl(): string {
+  return endpointUrl;
+}
+
 export function companyConfigured(): boolean {
   return !!endpointUrl && !!token;
 }
@@ -59,7 +64,8 @@ async function get(params: Record<string, string>): Promise<string> {
     throw new Error('회사 서버에 연결할 수 없어요. 주소가 맞는지, 인터넷이 되는지 확인해 주세요.');
   }
   const text = await res.text();
-  if (res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  // Every dorothy_*.php answers a wrong token with 401; older relays used 403.
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
 }
@@ -74,26 +80,75 @@ function updateEndpoint(): string {
     : endpointUrl.replace(/[^/]*$/, 'dorothy_update.php');
 }
 
-/** 회사 서버를 통해 최신 빌드 정보를 받는다(비공개 레포 지원). 미연결이면 null. */
-export async function checkUpdateViaCompany(): Promise<{ build: number; tag: string; name: string; notes: string } | null> {
+// The relay (dorothy_update.php) is not on every company server. When it answers 404 (not deployed) or
+// 503, every update check would hit it again and again before falling back to GitHub — so the failure is
+// remembered for 24 hours (in memory and in AsyncStorage, so the background check sees it too) and the
+// relay is skipped until then. Any 200 from it clears the mark.
+const RELAY_SKIP_KEY = 'dorothy.updateRelaySkipAt';
+const RELAY_SKIP_MS = 24 * 60 * 60_000;
+let relaySkipAt: number | null = null; // null = not read from storage yet
+
+async function relaySkipped(): Promise<boolean> {
+  if (relaySkipAt === null) {
+    try {
+      relaySkipAt = Number(await AsyncStorage.getItem(RELAY_SKIP_KEY)) || 0;
+    } catch {
+      relaySkipAt = 0;
+    }
+  }
+  return relaySkipAt > 0 && Date.now() - relaySkipAt < RELAY_SKIP_MS;
+}
+
+async function markRelay(status: number): Promise<void> {
+  try {
+    if (status === 404 || status === 503) {
+      relaySkipAt = Date.now();
+      await AsyncStorage.setItem(RELAY_SKIP_KEY, String(relaySkipAt));
+    } else if (status === 200 && relaySkipAt !== 0) {
+      relaySkipAt = 0;
+      await AsyncStorage.removeItem(RELAY_SKIP_KEY);
+    }
+  } catch {
+    // the in-memory mark still holds for this run
+  }
+}
+
+/** Tests only: forget the remembered relay state. */
+export function _resetRelaySkipForTests(): void {
+  relaySkipAt = null;
+}
+
+/** The relay URL for one action; channel 'v2' asks for the separate 도로시 v2 app's prerelease. */
+function relayUrl(action: string, channel?: 'v2'): string {
+  const base = updateEndpoint();
+  return `${base}${base.includes('?') ? '&' : '?'}action=${action}${channel ? `&channel=${channel}` : ''}`;
+}
+
+/**
+ * 회사 서버를 통해 최신 빌드 정보를 받는다(비공개 레포 지원). 미연결이거나 중계기가 없다고 기억된
+ * 24시간 동안은 null(그러면 호출하는 쪽이 GitHub로 바로 간다).
+ */
+export async function checkUpdateViaCompany(channel?: 'v2'): Promise<{ build: number; tag: string; name: string; notes: string } | null> {
   if (!endpointUrl || !token) return null;
-  const sep = updateEndpoint().includes('?') ? '&' : '?';
-  const res = await fetch(`${updateEndpoint()}${sep}action=check`, {
+  if (await relaySkipped()) return null;
+  const res = await fetch(relayUrl('check', channel), {
     headers: { 'X-Dorothy-Token': token, Accept: 'application/json' },
   });
-  if (res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치).');
+  await markRelay(res.status);
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치).');
   if (!res.ok) throw new Error(`업데이트 확인 실패 (${res.status})`);
   const j = JSON.parse(await res.text());
   return { build: Number(j.build) || 0, tag: String(j.tag ?? ''), name: String(j.name ?? ''), notes: String(j.notes ?? '') };
 }
 
 /** 회사 서버에서 '지금만 쓸 수 있는' 설치파일(APK) 다운로드 주소를 받아 온다(짧게 유효한 서명 URL). */
-export async function resolveUpdateUrlViaCompany(): Promise<string> {
+export async function resolveUpdateUrlViaCompany(channel?: 'v2'): Promise<string> {
   if (!endpointUrl || !token) throw new Error('회사 서버가 연결되어 있지 않아요.');
-  const sep = updateEndpoint().includes('?') ? '&' : '?';
-  const res = await fetch(`${updateEndpoint()}${sep}action=download`, {
+  if (await relaySkipped()) throw new Error('회사 서버에 업데이트 중계기(dorothy_update.php)가 없어요. 잠시 뒤 다시 확인해 주세요.');
+  const res = await fetch(relayUrl('download', channel), {
     headers: { 'X-Dorothy-Token': token, Accept: 'application/json' },
   });
+  await markRelay(res.status);
   if (!res.ok) throw new Error(`설치 파일 주소를 받지 못했어요 (${res.status}).`);
   const j = JSON.parse(await res.text());
   const url = String(j.url ?? '');
@@ -106,7 +161,7 @@ export async function resolveUpdateUrlViaCompany(): Promise<string> {
  * 비슷하게 들리는 말(예: '출항'을 '차량'으로)을 맞는 단어로 인식하게 한다.
  */
 export const VOICE_VOCAB =
-  '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 기나글로벌, 기나, 손팀장, 양대리, 마진석부장, 한국지사, 윤사장님, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
+  '출항, 입항, 입고, 통관, 통관사, 냉동, 냉장, 드라이, 항공, 항차, 선적, 부킹, 반입마감, 서류마감, CBM, 중량, 박스, 미수금, 견적, 정산, 송장, 송장번호, 조회번호, 노스포트, 마닐라, 세부, 클락, 앙헬레스, 보라카이, 다바오, 보홀, 컨테이너, 콘사이니, 리퍼, 페소, 환율, 테더, 한국지사, 면장, 수출신고필증, 기적신고, FROZEN, DRY, KF 로지스틱스';
 
 /** 회사 서버 Gemini로 음성(오디오 파일)을 정확히 받아쓴다. 실패하면 '' 반환(호출측이 폰 인식으로 대체). vocab은 자주 쓰는 용어 힌트. */
 /**
@@ -378,8 +433,13 @@ export async function fetchCompanyFinance(accountId?: number, ym?: string): Prom
  * the balance-sheet receivable. customerId → that customer's unpaid shipments too. An old server ignores
  * mode=receivables and answers with the plain finance payload, which has no "receivables" key.
  */
-export async function fetchCompanyReceivables(customerId?: number): Promise<string> {
-  return getFinance({ mode: 'receivables', ...(customerId ? { customer: String(customerId) } : {}) });
+export async function fetchCompanyReceivables(customerId?: number, opts: { fresh?: boolean } = {}): Promise<string> {
+  // fresh=1 makes the server skip its 5-minute cache. Only the all-customers call sends it (that is the
+  // pull-to-refresh case); a one-customer call is cheap and never cached that way.
+  return getFinance({
+    mode: 'receivables',
+    ...(customerId ? { customer: String(customerId) } : opts.fresh ? { fresh: '1' } : {}),
+  });
 }
 
 async function getFinance(params: Record<string, string>): Promise<string> {
@@ -562,22 +622,27 @@ export async function fetchCarrierScheduleRows(): Promise<Record<string, unknown
 }
 
 /**
- * eKMTC 실시간 수집을 서버에 트리거한다(dorothy_fetch_ekmtc.php). 서버가 eKMTC 공개 스케줄을 긁어
- * kf_carrier_schedule 에 저장하고, 이어서 syncCarrierSchedule 로 읽어 오면 최신 선편이 들어온다.
- * 성공 시 { ok, saved, collected }. 서버에 엔드포인트가 없거나 실패하면 ok:false(앱은 조용히 넘어감).
+ * 선사 실시간 수집을 서버에 트리거한다: eKMTC(dorothy_fetch_ekmtc.php), ONE(dorothy_fetch_one.php).
+ * 서버가 선사 공개 스케줄을 긁어 kf_carrier_schedule 에 저장하고, 이어서 syncCarrierSchedule 로 읽어 오면 최신 선편이 들어온다.
+ * 하나라도 성공하면 ok(저장·수집 건수는 합계). 엔드포인트가 없거나(옛 서버) 실패한 선사는 조용히 넘어간다.
+ * HMM 은 선사 사이트가 서버 접속을 막아 아직 없음(사무실 PC 경로 필요).
  */
 export async function triggerCarrierFetch(): Promise<{ ok: boolean; saved?: number; collected?: number }> {
   if (!endpointUrl || !token) return { ok: false };
-  const base = endpointUrl.includes('dorothy_report.php')
-    ? endpointUrl.replace('dorothy_report.php', 'dorothy_fetch_ekmtc.php')
-    : endpointUrl.replace(/[^/]*(\?.*)?$/, 'dorothy_fetch_ekmtc.php');
-  try {
-    const res = await fetch(base, { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
-    const j = (await res.json()) as { ok?: boolean; saved?: number; collected?: number };
-    return { ok: !!j.ok, saved: j.saved, collected: j.collected };
-  } catch {
-    return { ok: false };
-  }
+  const urlFor = (file: string) =>
+    endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
+  const one = async (file: string) => {
+    try {
+      const res = await fetch(urlFor(file), { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'application/json' } });
+      return (await res.json()) as { ok?: boolean; saved?: number; collected?: number };
+    } catch {
+      return { ok: false };
+    }
+  };
+  const results = await Promise.all(['dorothy_fetch_ekmtc.php', 'dorothy_fetch_one.php'].map(one));
+  const good = results.filter((j) => j.ok);
+  if (!good.length) return { ok: false };
+  return { ok: true, saved: good.reduce((n, j) => n + (j.saved ?? 0), 0), collected: good.reduce((n, j) => n + (j.collected ?? 0), 0) };
 }
 
 /** Lists one table's columns (name/type). */
@@ -648,4 +713,141 @@ export async function fetchCompanyPhotos(trackingNo: string): Promise<string> {
   if (res.status === 404) throw new Error('사진 조회 API(dorothy_photos.php)가 서버에 아직 없어요. 회사 서버 배포를 확인해 주세요.');
   if (!res.ok) throw new Error(`회사 서버 오류 (${res.status}): ${text.slice(0, 300)}`);
   return text;
+}
+
+/** KF 서버 견적 미리보기(dorothy_report.php?mode=quote_preview) 결과. 통화별 합계는 절대 서로 더하지 않는다. */
+export type CompanyQuotePreview = {
+  ok: boolean;
+  as_of?: string;
+  kind?: string;
+  customer?: string | null;
+  /** '고객 계약단가' | '기본 요금표' | '기본 요금표(중량별 자동단가)' */
+  rate_source?: string;
+  rates?: { per_kg: number | null; per_cbm: number | null; currency: string };
+  basis?: string | null;
+  min_charge_note?: string | null;
+  extra_lines?: { label: string; amount: number; currency: string }[];
+  totals?: { currency: string; amount: number }[];
+  warnings?: string[];
+  /** 계산에 더 필요한 값('kg' | 'cbm'). */
+  needs?: string;
+  ambiguous?: boolean;
+  candidates?: string[];
+  message?: string;
+  error?: string;
+};
+
+/**
+ * 새 견적을 회사 요금 계산기로 미리 본다(읽기 전용). 이 모드가 아직 배포되지 않은 서버는 기본 보고서를
+ * 돌려주므로, 견적 응답 모양(rate_source·needs·ambiguous)이 아니면 실패로 던진다 → 호출부가 폰 단가로.
+ */
+export async function fetchCompanyQuotePreview(q: {
+  kind: 'dry' | 'frozen' | 'air' | 'air_food';
+  cbm?: number | null;
+  kg?: number | null;
+  items?: string[];
+  customer?: string | null;
+  region?: string | null;
+}, timeoutMs = 8000): Promise<CompanyQuotePreview> {
+  const p: Record<string, string> = { mode: 'quote_preview', kind: q.kind };
+  if (q.cbm != null && Number.isFinite(q.cbm) && q.cbm > 0) p.cbm = String(q.cbm);
+  if (q.kg != null && Number.isFinite(q.kg) && q.kg > 0) p.kg = String(q.kg);
+  if (q.items?.length) p.items = JSON.stringify(q.items);
+  if (q.customer?.trim()) p.customer = q.customer.trim();
+  if (q.region?.trim()) p.region = q.region.trim();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const text = await Promise.race([
+    get(p),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('회사 서버 응답이 늦어요.')), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  let d: CompanyQuotePreview;
+  try {
+    d = JSON.parse(text) as CompanyQuotePreview;
+  } catch {
+    throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  }
+  if (!d || typeof d !== 'object') throw new Error('회사 서버 견적 응답을 읽지 못했어요.');
+  if (d.ok === false) throw new Error(d.error || '회사 서버가 견적을 계산하지 못했어요.');
+  if (typeof d.rate_source !== 'string' && !d.needs && !d.ambiguous) throw new Error('회사 서버에 견적 미리보기가 아직 없어요(배포 전).');
+  return d;
+}
+
+/** dorothy_report.php 옆의 다른 도로시 주소(file) + 물음표 뒤 값들. 토큰은 넣지 않는다(토큰은 늘 머리줄로만). */
+export function companyFileUrl(file: string, params: Record<string, string> = {}): string {
+  const base = endpointUrl.includes('dorothy_report.php') ? endpointUrl.replace('dorothy_report.php', file) : endpointUrl.replace(/[^/]*(\?.*)?$/, file);
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  return qs ? `${base}${base.includes('?') ? '&' : '?'}${qs}` : base;
+}
+
+/**
+ * 토큰이 있어야 받을 수 있는 그림 한 장(예: PC 원격 조작 스크린샷)을 같은 토큰 머리줄로 받아 base64 로 돌려준다.
+ * 주소에 토큰을 넣지 않으려고 이렇게 받는다(받은 걸 폰 임시 파일로 저장해 보여 주는 건 부르는 쪽).
+ */
+export async function companyFetchBase64(file: string, params: Record<string, string>, timeoutMs = 30000): Promise<{ base64: string; mime: string }> {
+  if (!endpointUrl || !token) {
+    throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  let buf: ArrayBuffer;
+  try {
+    res = await fetch(companyFileUrl(file, params), { method: 'GET', headers: { 'X-Dorothy-Token': token, Accept: 'image/*' }, signal: ctrl.signal });
+    buf = await res.arrayBuffer();
+  } catch {
+    throw new Error('회사 서버에 연결할 수 없어요(인터넷 또는 응답 늦음).');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  if (res.status === 404) throw new Error('그림이 서버에 없어요(지워졌거나 아직 안 올라옴).');
+  if (!res.ok) throw new Error(`회사 서버 오류 (${res.status})`);
+  const mime = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+  if (!mime.startsWith('image/')) throw new Error('서버가 그림이 아닌 것을 보냈어요.');
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { base64: btoa(bin), mime };
+}
+
+/**
+ * (wave4 PB) dorothy_report.php 옆의 다른 도로시 주소(dorothy_watch.php·dorothy_kakao_send.php·dorothy_mail.php·
+ * dorothy_call.php)를 같은 토큰 헤더로 부른다. body 가 있으면 POST JSON. 서버의 {ok:false,message} 는 그대로 돌려준다
+ * (호출부가 이유를 보여 주게). 연결 실패·토큰 거절·배포 전(404)은 한국어 오류로 던진다.
+ */
+export async function companyCall<T = Record<string, unknown>>(
+  file: string,
+  opts: { params?: Record<string, string>; body?: Record<string, unknown>; timeoutMs?: number } = {},
+): Promise<T & { ok?: boolean; error?: string; message?: string }> {
+  if (!endpointUrl || !token) {
+    throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
+  }
+  const url = companyFileUrl(file, opts.params);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: opts.body ? 'POST' : 'GET',
+      headers: { 'X-Dorothy-Token': token, Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
+      signal: ctrl.signal,
+    });
+  } catch {
+    throw new Error('회사 서버에 연결할 수 없어요(인터넷 또는 응답 늦음).');
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = await res.text();
+  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  if (res.status === 404 && !text.trim().startsWith('{')) throw new Error(`이 기능의 서버 파일(${file})이 아직 배포되지 않았어요.`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`회사 서버 응답을 읽지 못했어요 (${res.status}).`);
+  }
 }

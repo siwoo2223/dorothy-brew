@@ -2,6 +2,25 @@
   <uses-permission android:name="android.permission.READ_CALL_LOG" />
   <uses-permission android:name="android.permission.READ_SMS" />
 
+  <!-- Android 11+ package visibility: lets Dorothy open these messengers when a digest line is tapped (ConversationOpener; same list as InboxStore.APPS). -->
+  <queries>
+    <package android:name="com.kakao.talk" />
+    <package android:name="com.facebook.orca" />
+    <package android:name="com.facebook.mlite" />
+    <package android:name="com.viber.voip" />
+    <package android:name="com.whatsapp" />
+    <package android:name="com.whatsapp.w4b" />
+    <package android:name="org.telegram.messenger" />
+    <package android:name="jp.naver.line.android" />
+    <package android:name="com.tencent.mm" />
+    <package android:name="com.instagram.android" />
+    <package android:name="com.discord" />
+    <package android:name="com.Slack" />
+    <package android:name="com.microsoft.teams" />
+    <package android:name="com.samsung.android.messaging" />
+    <package android:name="com.google.android.apps.messaging" />
+  </queries>
+
   <application>
     <!-- Saves incoming messenger notifications so Dorothy can sum up what needs doing. Off until the user grants notification access. -->
     <service

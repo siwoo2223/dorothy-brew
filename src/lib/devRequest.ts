@@ -18,6 +18,7 @@ import {
   linkPulls,
   mainBuilds,
   requestAppendix,
+  requestBody,
   requestText,
   requestTitle,
   shippedBuild,
@@ -108,7 +109,7 @@ async function gh(path: string, init: GhInit = {}): Promise<Response> {
 function explain(res: Response, what: string): string {
   if (res.status === 401) return `${what} 실패 — 토큰이 맞지 않거나 만료됐어요. 설정 → 🛠️ 개발 요청 연결에서 새 토큰을 넣어 주세요.`;
   if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') return `${what} 실패 — GitHub 요청이 잠깐 너무 많았어요. 몇 분 뒤 다시 해 주세요.`;
-  if (res.status === 403) return `${what} 실패 — 토큰 권한이 모자라요(Issues 읽기/쓰기 · Pull requests 읽기 필요).`;
+  if (res.status === 403) return `${what} 실패 — 토큰 권한이 모자라요(Issues 읽기/쓰기 · Pull requests 읽기 필요). 설정 → 🛠️ 개발 요청 연결에서 토큰의 Issues를 "Read and write"로 바꿔 주세요.`;
   if (res.status === 404) return `${what} 실패 — 저장소를 찾지 못했어요. 토큰에 dorothy-brew 저장소가 선택됐는지 확인해 주세요.`;
   if (res.status === 410) return `${what} 실패 — 저장소의 Issues 기능이 꺼져 있어요.`;
   return `${what} 실패 (GitHub ${res.status})`;
@@ -211,8 +212,11 @@ export async function draftDevRequest(input: {
   photoNotes?: string | null;
   photos?: number;
   model?: string;
+  /** 가릴 거래처·사람 이름(publicNames(state)). 소스에는 이름을 적지 않는다. */
+  names?: readonly string[];
 }): Promise<DevDraft | null> {
-  const text = requestText({ what: input.what, where: input.where, example: input.example, photoNotes: input.photoNotes });
+  const names = input.names ?? [];
+  const text = requestText({ what: input.what, where: input.where, example: input.example, photoNotes: input.photoNotes }, names);
   if (!text.trim()) return null;
   const errors = await readErrorLog().catch(() => []);
   const errLines = errors.slice(-10).map((e) => `${String(e.at ?? '').slice(0, 16).replace('T', ' ')} ${e.where}: ${e.message}`);
@@ -226,7 +230,7 @@ export async function draftDevRequest(input: {
     },
     errLines,
   );
-  return { title: requestTitle(input.title, input.what), text, appendix: markdown, appendixNote: note };
+  return { title: requestTitle(input.title, input.what, names), text, appendix: markdown, appendixNote: note };
 }
 
 type SentRecord = { number: number; title: string; url: string; createdAt: string };
@@ -239,7 +243,8 @@ export async function sendDevRequest(title: string, body: string): Promise<{ num
   if (!(await readToken())) {
     throw new Error('개발 요청 연결이 아직 안 돼 있어요. 설정 → 🛠️ 개발 요청 연결에서 GitHub 토큰을 넣어 주세요. (아직 보내지 않았어요)');
   }
-  await ensureLabel();
+  // 라벨 확인·만들기가 막혀도(토큰에 라벨 권한 없음) 요청 자체는 올린다 — 라벨은 아래에서 한 번 더 붙여 본다.
+  await ensureLabel().catch((e) => logError('devRequest.ensureLabel', e instanceof Error ? e.message : String(e)));
   const res = await gh(`/repos/${DEV_REPO}/issues`, { method: 'POST', body: { title, body, labels: [DEV_LABEL] } });
   if (!res.ok) throw new Error(explain(res, '요청 보내기'));
   const j = await jsonOf<GhIssue>(res);
@@ -253,6 +258,17 @@ export async function sendDevRequest(title: string, body: string): Promise<{ num
   const rec: SentRecord = { number: j.number, title, url: j.html_url, createdAt: j.created_at ?? new Date().toISOString() };
   await rememberSent(rec).catch(() => {});
   return { number: j.number, url: j.html_url };
+}
+
+/**
+ * 확인 카드의 글(사장님이 [고치기]로 고쳤을 수 있음)을 보내기 직전에 한 번 더 가리고 보낸다 — 채팅·건의 화면 공통.
+ * 공개 저장소라 키·토큰·금액·거래처 이름(names)은 여기서 꼭 가려진다.
+ */
+export async function sendDevDraft(
+  a: { title: string; text: string; appendix: string },
+  names: readonly string[] = [],
+): Promise<{ number: number; url: string }> {
+  return sendDevRequest(requestTitle(a.title, a.text, names), requestBody(a.text, a.appendix, names));
 }
 
 /** '다시 시도': 요청에 '@claude' 댓글을 달아 AI 작업을 다시 시작한다(사장님이 버튼을 눌렀을 때만). */

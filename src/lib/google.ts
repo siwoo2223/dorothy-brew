@@ -5,6 +5,18 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
+import {
+  emailForToken,
+  parseAccounts,
+  pickWebClientId,
+  requestGisToken,
+  revokeWebToken,
+  tokenFresh,
+  tokenFromGis,
+  userJustActed,
+  WEB_CLIENT_ID_KEY,
+} from './googleWeb';
+
 WebBrowser.maybeCompleteAuthSession();
 
 /**
@@ -14,6 +26,8 @@ WebBrowser.maybeCompleteAuthSession();
 const CLIENT_IDS = {
   ios: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '',
   android: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ?? '',
+  // 컴퓨터용(웹): '웹 애플리케이션' OAuth 클라이언트. 설정 카드에서 붙여 넣은 값이 있으면 그게 우선(googleWeb.ts).
+  web: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '',
 };
 
 export const SCOPES = [
@@ -29,6 +43,9 @@ export const SCOPES = [
   // Read-only access to Google Sheets the user points Dorothy at (by pasting the link in Settings),
   // so she can read tables like the owner's '2026 리스트' / '지출' sheets.
   'https://www.googleapis.com/auth/spreadsheets.readonly',
+  // Leo-Brain(사장님이 PC에서 만든 옵시디언 위키 폴더)을 읽고 교훈·작업 기록을 쓰려고. drive.file은 이 앱이 만든
+  // 파일만 보여서 PC에서 만든 위키가 안 보인다. 도로시는 'Leo-Brain' 폴더 안만 읽고 쓴다(brain.ts).
+  'https://www.googleapis.com/auth/drive',
 ];
 
 export const discovery: AuthSession.DiscoveryDocument = {
@@ -42,8 +59,33 @@ export function googleClientId(): string {
   // The AppAuth browser flow redirects to the reversed-client-ID custom scheme, which Google only
   // accepts for iOS-type OAuth clients — even on Android (an Android client returns 400
   // invalid_request here). So prefer the iOS client; the Android client is a fallback.
-  if (Platform.OS === 'web') return '';
+  if (Platform.OS === 'web') return pickWebClientId(webClientOverride, CLIENT_IDS.web);
   return CLIENT_IDS.ios || CLIENT_IDS.android;
+}
+
+// ---------- 웹(컴퓨터용) 클라이언트 ID ----------
+let webClientOverride = '';
+
+/** 빌드할 때 넣은 웹 클라이언트 ID(없으면 ''). */
+export function builtWebClientId(): string {
+  return pickWebClientId('', CLIENT_IDS.web);
+}
+
+/** 웹 설정 카드에서 붙여 넣은 클라이언트 ID를 읽어 둔다(googleClientId 가 동기라 미리 한 번 불러야 한다). */
+export async function loadWebClientId(): Promise<string> {
+  if (Platform.OS !== 'web') return googleClientId();
+  webClientOverride = (await AsyncStorage.getItem(WEB_CLIENT_ID_KEY).catch(() => null)) ?? '';
+  return googleClientId();
+}
+
+/** 붙여 넣은 클라이언트 ID를 저장한다('' = 지우고 빌드 값으로). 모양이 틀리면 throw. */
+export async function setWebClientId(raw: string): Promise<string> {
+  const v = pickWebClientId(raw, '');
+  if (raw.trim() && !v) throw new Error('클라이언트 ID 모양이 아니에요. "숫자-글자.apps.googleusercontent.com" 형태를 통째로 붙여 넣어 주세요.');
+  if (v) await AsyncStorage.setItem(WEB_CLIENT_ID_KEY, v);
+  else await AsyncStorage.removeItem(WEB_CLIENT_ID_KEY);
+  webClientOverride = v;
+  return googleClientId();
 }
 
 /** Google redirects native clients to the reversed client ID scheme, which app.config.ts registers. */
@@ -65,7 +107,8 @@ let cache: StoredToken[] | undefined;
 
 async function loadAccounts(): Promise<StoredToken[]> {
   if (cache !== undefined) return cache;
-  if (Platform.OS === 'web') return (cache = []);
+  // 웹: 브라우저 저장소(AsyncStorage = localStorage)에 계정별 액세스 토큰만 둔다(새로 고침 토큰 없음).
+  if (Platform.OS === 'web') return (cache = parseAccounts(await AsyncStorage.getItem(ACCOUNTS_KEY).catch(() => null)));
   const raw = await SecureStore.getItemAsync(ACCOUNTS_KEY);
   if (raw) return (cache = JSON.parse(raw));
   // Migrate the old single-account token, if any.
@@ -82,7 +125,11 @@ async function loadAccounts(): Promise<StoredToken[]> {
 
 async function saveAccounts(list: StoredToken[]) {
   cache = list;
-  if (Platform.OS === 'web') return;
+  if (Platform.OS === 'web') {
+    if (list.length) await AsyncStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list));
+    else await AsyncStorage.removeItem(ACCOUNTS_KEY);
+    return;
+  }
   if (list.length) await SecureStore.setItemAsync(ACCOUNTS_KEY, JSON.stringify(list));
   else await SecureStore.deleteItemAsync(ACCOUNTS_KEY);
 }
@@ -99,15 +146,22 @@ export async function connectedEmails(): Promise<string[]> {
 // ---------- 권한(scope) 확인 ----------
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+/** 드라이브 전체(Leo-Brain 위키 읽기·쓰기). drive.file 을 포함한다. */
+export const BRAIN_SCOPE = 'https://www.googleapis.com/auth/drive';
 const SCOPE_LABEL: Record<string, string> = {
   'https://www.googleapis.com/auth/calendar.events': '캘린더',
   'https://www.googleapis.com/auth/gmail.readonly': 'Gmail 읽기',
   'https://www.googleapis.com/auth/gmail.compose': 'Gmail 초안',
   [DRIVE_SCOPE]: '드라이브',
   [SHEETS_SCOPE]: '시트',
+  [BRAIN_SCOPE]: 'Leo-Brain(드라이브 전체)',
 };
 
-const hasScopeIn = (scope: string, want: string) => scope.split(/\s+/).includes(want);
+/** 받은 권한에 want 가 들어 있는지. 드라이브 전체(BRAIN_SCOPE)를 받았으면 drive.file 도 있는 것으로 본다. */
+const hasScopeIn = (scope: string, want: string) => {
+  const got = scope.split(/\s+/);
+  return got.includes(want) || (want === DRIVE_SCOPE && got.includes(BRAIN_SCOPE));
+};
 
 /** 이 계정이 실제로 받은 권한. 옛 연결이라 모르면 구글에 한 번 물어 저장해 둔다. 끝내 모르면 undefined. */
 async function scopesOf(a: StoredToken): Promise<string | undefined> {
@@ -188,6 +242,10 @@ export async function disconnect(email?: string): Promise<void> {
   const list = await loadAccounts();
   const removing = email ? list.filter((a) => a.email === email) : list;
   for (const t of removing) {
+    if (Platform.OS === 'web') {
+      await revokeWebToken(t.accessToken).catch(() => {});
+      continue;
+    }
     await AuthSession.revokeAsync({ token: t.refreshToken ?? t.accessToken, clientId: googleClientId() }, discovery).catch(() => {});
   }
   await saveAccounts(email ? list.filter((a) => a.email !== email) : []);
@@ -197,6 +255,7 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
   // Refresh ~5 min before expiry so a long batch never carries a token that dies mid-run; `force`
   // skips the cache entirely, used to recover from a 401 (a token Google rejects though not yet expired).
   if (!force && AuthSession.TokenResponse.isTokenFresh(account, 300)) return account.accessToken;
+  if (Platform.OS === 'web') return webTokenFor(account);
   if (!account.refreshToken) {
     await disconnect(account.email);
     await noteDropped(account.email);
@@ -226,6 +285,65 @@ async function accessTokenFor(account: StoredToken, force = false): Promise<stri
   };
   await upsert(updated);
   return refreshed.accessToken;
+}
+
+// ---------- 웹(컴퓨터용) 연결: GIS 토큰 모델 ----------
+const nowSec = () => Math.floor(Date.now() / 1000);
+const WEB_EXPIRED = (email: string) =>
+  `구글 연결 시간이 지났어요 (${email}). 설정 → 구글 연결에서 "구글 다시 연결"을 눌러 주세요.`;
+
+/**
+ * 웹: 토큰이 만료됐으면 같은 계정으로 조용히(prompt '') 새로 받는다. 팝업은 사용자가 막 누른 직후에만 열리므로
+ * 그때만 시도하고, 아니면(또는 실패하면) 계정은 지우지 않고 '다시 연결' 안내로 끝낸다(카드에 버튼이 뜬다).
+ */
+const webRenewing = new Map<string, Promise<string>>();
+
+async function webTokenFor(account: StoredToken): Promise<string> {
+  // 여러 기능이 한꺼번에 토큰을 찾아도 구글 창은 계정당 하나만 연다.
+  const running = webRenewing.get(account.email);
+  if (running) return running;
+  const job = (async () => {
+    // 방금 다른 기능이 새로 받아 둔 토큰이 있으면 그걸 쓴다(부르는 쪽이 옛 계정 정보를 들고 있을 수 있다).
+    const latest = (await loadAccounts()).find((a) => a.email === account.email);
+    if (latest && latest.accessToken !== account.accessToken && tokenFresh(latest, nowSec())) return latest.accessToken;
+    const clientId = googleClientId();
+    if (!clientId || !userJustActed()) throw new Error(WEB_EXPIRED(account.email));
+    return renewWebToken(account, clientId);
+  })().finally(() => webRenewing.delete(account.email));
+  webRenewing.set(account.email, job);
+  return job;
+}
+
+async function renewWebToken(account: StoredToken, clientId: string): Promise<string> {
+  try {
+    const r = await requestGisToken({ clientId, scopes: SCOPES, prompt: '', email: account.email, timeoutMs: 20_000 });
+    const t = tokenFromGis(r, account.email, nowSec());
+    await upsert({ ...t, scope: t.scope ?? account.scope });
+    return t.accessToken;
+  } catch {
+    throw new Error(WEB_EXPIRED(account.email));
+  }
+}
+
+/**
+ * 웹: 구글 계정 연결(또는 email 을 주면 그 계정 다시 연결). 버튼을 누른 그 순간 불러야 팝업이 막히지 않는다.
+ * 연결된 이메일을 돌려준다.
+ */
+export async function connectWeb(email?: string): Promise<string> {
+  const clientId = googleClientId();
+  if (!clientId) throw new Error('구글 웹 클라이언트 ID가 없어요. 먼저 붙여 넣어 주세요.');
+  const r = await requestGisToken({ clientId, scopes: SCOPES, prompt: email ? '' : 'select_account consent', email });
+  const t = tokenFromGis(r, '', nowSec());
+  // 다시 연결하려던 계정과 다른 계정을 골랐으면 그 계정이 새로 추가된다.
+  const mail = await emailForToken(t.accessToken);
+  const prev = (await loadAccounts()).find((a) => a.email === mail);
+  await upsert({ ...t, email: mail, scope: t.scope ?? prev?.scope });
+  return mail;
+}
+
+/** 웹: 계정별로 지금 토큰이 살아 있는지(카드의 '다시 연결' 버튼용). */
+export async function webAccountStatus(): Promise<{ email: string; expired: boolean }[]> {
+  return (await loadAccounts()).map((a) => ({ email: a.email, expired: !tokenFresh(a, nowSec(), 60) }));
 }
 
 /** 구글 API 오류: 상태 코드와 이유(reason)를 함께 들고 다녀, 부르는 쪽이 계정을 바꿔 다시 시도할지 정할 수 있게. */
@@ -284,7 +402,15 @@ export function describeGoogleError(status: number, body: string, email: string,
     return err(`구글이 잠깐 요청을 막았어요(너무 자주 요청). 몇 분 뒤 다시 해 주세요.`);
   }
   if (has('dailylimitexceeded', 'quotaexceeded')) return err(`오늘 구글 ${service} 사용 한도를 다 썼어요. 내일 다시 해 주세요.`);
-  if (has('accessnotconfigured', 'service_disabled')) return err(`구글 ${service} 기능이 앱 설정에서 꺼져 있어요(개발자 쪽 설정 문제). 건의·버그 신고로 알려 주세요.`);
+  if (has('accessnotconfigured', 'service_disabled')) {
+    // 구글 클라우드 프로젝트에서 그 API가 '사용 안 함'. 계정 권한·연결 문제가 아니다(다시 연결해도 안 고쳐짐).
+    const link = /https:\/\/console\.(?:developers|cloud)\.google\.com\/apis\/[^\s"']+/.exec(message)?.[0];
+    return err(
+      `구글 클라우드에서 ${service} API가 '사용 안 함'으로 되어 있어서 못 읽었어요(계정 연결·체크 문제가 아니라 다시 연결해도 안 돼요). ` +
+        `도로시 앱이 쓰는 구글 클라우드 프로젝트에서 ${service} API를 [사용]으로 켜면 몇 분 뒤 바로 돼요` +
+        (link ? `: ${link}` : ': console.cloud.google.com → API 및 서비스 → 라이브러리에서 찾아 [사용].'),
+    );
+  }
   if (has('invalid_grant')) return err(`${who} 연결이 만료됐어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
   if (status === 401) return err(`${who} 로그인이 풀렸어요. 설정 → 구글 연결에서 다시 연결해 주세요.`);
   if (status === 403) return err(`${email ? `${email} 계정으로는` : '이 구글 계정으로는'} 이 ${service} 항목을 볼 권한이 없어요. 그 파일 주인 계정이 연결돼 있는지 확인해 주세요.`);
@@ -436,7 +562,16 @@ const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 export type MailSummary = { id: string; threadId: string; from: string; subject: string; date: string; snippet: string; unread: boolean; account?: string; /** 받는 사람(보낸 메일함에서 '받을 것' 찾기용). */ to?: string };
 
-type RawPart = { mimeType: string; body?: { data?: string }; parts?: RawPart[]; headers?: { name: string; value: string }[] };
+type RawPart = { mimeType: string; filename?: string; body?: { data?: string; attachmentId?: string; size?: number }; parts?: RawPart[]; headers?: { name: string; value: string }[] };
+
+export type MailAttachment = { attachment_id: string; name: string; mimeType: string; size: number };
+
+/** 메일 속 첨부(파일 이름이 있는 부분). */
+export function listAttachments(part: RawPart, out: MailAttachment[] = []): MailAttachment[] {
+  if (part.filename && part.body?.attachmentId) out.push({ attachment_id: part.body.attachmentId, name: part.filename, mimeType: part.mimeType, size: part.body.size ?? 0 });
+  for (const p of part.parts ?? []) listAttachments(p, out);
+  return out;
+}
 type RawMessage = { id: string; threadId: string; snippet: string; labelIds?: string[]; payload: RawPart };
 
 const header = (m: RawMessage, name: string) => m.payload.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
@@ -510,7 +645,7 @@ function findBody(part: RawPart, mime: string): string | undefined {
   return undefined;
 }
 
-export async function readMail(id: string): Promise<MailSummary & { body: string }> {
+export async function readMail(id: string): Promise<MailSummary & { body: string; attachments: MailAttachment[] }> {
   const { email, realId } = routeId(id);
   const token = await tokenForEmail(email);
   const m = await api<RawMessage>(token, `${GMAIL}/messages/${realId}?format=full`, {}, email);
@@ -528,7 +663,18 @@ export async function readMail(id: string): Promise<MailSummary & { body: string
     unread: m.labelIds?.includes('UNREAD') ?? false,
     account: email || undefined,
     body: text.slice(0, 8000),
+    attachments: listAttachments(m.payload),
   };
+}
+
+/** 메일 첨부 하나를 받아 base64(표준)로. 메일 id는 readMail의 id 그대로. */
+export async function readAttachment(messageId: string, attachmentId: string): Promise<string> {
+  const { email, realId } = routeId(messageId);
+  const token = await tokenForEmail(email);
+  const a = await api<{ data?: string; size?: number }>(token, `${GMAIL}/messages/${realId}/attachments/${encodeURIComponent(attachmentId)}`, {}, email);
+  if (!a.data) throw new Error('첨부 파일 내용을 받지 못했어요.');
+  const b64 = a.data.replace(/-/g, '+').replace(/_/g, '/');
+  return b64 + '='.repeat((4 - (b64.length % 4)) % 4);
 }
 
 /** A header value on one line: a CR/LF inside To/Subject would let the text inject extra headers (Bcc:…). */
@@ -849,6 +995,163 @@ export async function downloadDriveFileToTemp(fileId: string, ext = 'm4a', email
   const dest = `${FileSystem.cacheDirectory}drive-rec.${ext}`;
   await downloadTo(fileId, dest, email);
   return dest;
+}
+
+// ---------- Drive: Leo-Brain(사장님 위키) 읽기·쓰기 ----------
+
+/** 드라이브 전체 권한(BRAIN_SCOPE)이 있는 계정들. 고른 드라이브 계정이 먼저. 권한을 모르는 옛 계정은 뺀다. */
+export async function brainAccountEmails(): Promise<string[]> {
+  const accounts = await loadAccounts();
+  const chosen = await chosenDriveAccount();
+  const order = [...accounts.filter((a) => a.email === chosen), ...accounts.filter((a) => a.email !== chosen)];
+  const out: string[] = [];
+  for (const a of order) {
+    const scope = await scopesOf(a);
+    // 권한을 못 읽었을 때(tokeninfo 일시 실패)도 일단 켠다: 실제로 없으면 brain 도구가 켜는 법을 말해 준다.
+    if (scope === undefined || scope.split(/\s+/).includes(BRAIN_SCOPE)) out.push(a.email);
+  }
+  return out;
+}
+
+export type DriveEntry = { id: string; name: string; mimeType: string; modifiedTime?: string; parents?: string[] };
+export const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+/** 드라이브 파일 검색(q = Drive 검색식). 휴지통 것은 뺀다. 최대 max개. */
+export async function driveQuery(email: string, q: string, max = 200): Promise<DriveEntry[]> {
+  const token = await tokenForEmail(email);
+  const out: DriveEntry[] = [];
+  let pageToken = '';
+  do {
+    const params = new URLSearchParams({
+      q: `(${q}) and trashed=false`,
+      spaces: 'drive',
+      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,parents)',
+      pageSize: String(Math.min(Math.max(max - out.length, 1), 200)),
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await api<{ nextPageToken?: string; files?: DriveEntry[] }>(token, `${DRIVE}/files?${params}`, {}, email);
+    out.push(...(data.files ?? []));
+    pageToken = data.nextPageToken ?? '';
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+
+/** 드라이브 글 파일(.md) 내용을 글자로. */
+export async function driveReadText(email: string, fileId: string): Promise<string> {
+  const get = (t: string) => fetch(`${DRIVE}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${t}` } });
+  let res = await get(await tokenForEmail(email));
+  if (res.status === 401) res = await get(await freshToken(email, true));
+  const text = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, text.slice(0, 2000), email, '드라이브');
+  return text;
+}
+
+/** 드라이브 글 파일 내용을 통째로 바꾼다(같은 파일 id, 버전 기록은 드라이브가 남긴다). */
+export async function driveWriteText(email: string, fileId: string, text: string): Promise<void> {
+  const put = (t: string) =>
+    fetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=id`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'text/markdown; charset=UTF-8' },
+      body: text,
+    });
+  let res = await put(await tokenForEmail(email));
+  if (res.status === 401) res = await put(await freshToken(email, true));
+  if (!res.ok) throw describeGoogleError(res.status, (await res.text().catch(() => '')).slice(0, 2000), email, '드라이브');
+}
+
+/** 폴더 안에 새 폴더를 만든다. 새 폴더 id를 돌려준다. */
+export async function driveCreateFolder(email: string, parentId: string, name: string): Promise<string> {
+  const send = (t: string) =>
+    fetch('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, parents: [parentId], mimeType: FOLDER_MIME }),
+    });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  const out = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, out.slice(0, 2000), email, '드라이브');
+  return (JSON.parse(out) as { id: string }).id;
+}
+
+/** 폴더 안에 새 글 파일(.md)을 만든다. 새 파일 id를 돌려준다. */
+export async function driveCreateText(email: string, parentId: string, name: string, text: string): Promise<string> {
+  const boundary = 'dorothy-' + Math.random().toString(36).slice(2);
+  const metadata = { name, parents: [parentId], mimeType: 'text/markdown' };
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: text/markdown; charset=UTF-8\r\n\r\n${text}\r\n` +
+    `--${boundary}--`;
+  const send = (t: string) =>
+    fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body,
+    });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  const out = await res.text();
+  if (!res.ok) throw describeGoogleError(res.status, out.slice(0, 2000), email, '드라이브');
+  return (JSON.parse(out) as { id: string }).id;
+}
+
+const DOC_MIME = 'application/vnd.google-apps.document';
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+/** 구글 문서로 바꿔(사본) 글을 뽑는 파일 형식: PDF·워드. */
+const TO_DOC = new Set(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword']);
+/** 구글 시트로 바꿔(사본) CSV를 뽑는 형식: 엑셀. */
+const TO_SHEET = new Set(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel']);
+
+/** 드라이브 요청 하나(401이면 토큰을 새로 받아 한 번 더). 실패면 오류를 던진다. */
+async function driveFetch(email: string, url: string, init: RequestInit = {}): Promise<Response> {
+  const send = (t: string) => fetch(url, { ...init, headers: { Authorization: `Bearer ${t}`, ...init.headers } });
+  let res = await send(await tokenForEmail(email));
+  if (res.status === 401) res = await send(await freshToken(email, true));
+  if (!res.ok) throw describeGoogleError(res.status, (await res.text().catch(() => '')).slice(0, 2000), email, '드라이브');
+  return res;
+}
+
+/** 구글 문서·시트 내보내기. 문서는 표가 살아 있는 마크다운을 먼저, 안 되면 일반 글. */
+async function exportGoogleFile(email: string, fileId: string, mimeType: string): Promise<string> {
+  const url = (as: string) => `${DRIVE}/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(as)}&supportsAllDrives=true`;
+  if (mimeType === SHEET_MIME) return (await driveFetch(email, url('text/csv'))).text();
+  try {
+    return await (await driveFetch(email, url('text/markdown'))).text();
+  } catch (e) {
+    if (!(e instanceof GoogleApiError) || e.status !== 400) throw e;
+    return (await driveFetch(email, url('text/plain'))).text();
+  }
+}
+
+/**
+ * 드라이브 파일을 글로 읽는다(kf-project 자동 위키용). 구글 문서 → 마크다운(안 되면 일반 글), 구글 시트 → 첫 시트 CSV,
+ * PDF·워드·엑셀 → 잠깐 구글 문서·시트 사본으로 바꿔 읽고 사본은 휴지통에, 글 파일(.md·.txt·.csv) → 그대로.
+ */
+export async function driveExportText(email: string, fileId: string, mimeType: string, name = ''): Promise<string> {
+  if (mimeType === DOC_MIME || mimeType === SHEET_MIME) return exportGoogleFile(email, fileId, mimeType);
+  const toDoc = TO_DOC.has(mimeType);
+  if (toDoc || TO_SHEET.has(mimeType)) {
+    const target = toDoc ? DOC_MIME : SHEET_MIME;
+    const res = await driveFetch(email, `${DRIVE}/files/${encodeURIComponent(fileId)}/copy?supportsAllDrives=true&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '_dorothy_tmp_변환', mimeType: target, parents: ['root'] }),
+    });
+    const tmp = ((await res.json()) as { id: string }).id;
+    try {
+      return await exportGoogleFile(email, tmp, target);
+    } finally {
+      await driveFetch(email, `${DRIVE}/files/${encodeURIComponent(tmp)}?supportsAllDrives=true&fields=id`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trashed: true }),
+      }).catch(() => {});
+    }
+  }
+  if (mimeType.startsWith('text/') || /\.(md|markdown|txt|csv)$/i.test(name)) return driveReadText(email, fileId);
+  throw new Error(`이 파일 형식은 글로 읽을 수 없어요(${name || fileId}, ${mimeType}). 구글 문서·시트, PDF, 워드, 엑셀, .md·.txt·.csv 파일만 읽어요.`);
 }
 
 // ---------- Sheets (read-only) ----------

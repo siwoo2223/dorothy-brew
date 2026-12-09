@@ -6,7 +6,7 @@ import { isNumericCell, parseBlocks, parseInline, plainText, splitRow, tableWidt
 const REPLY = [
   '## 견적 (20CBM)',
   '',
-  '받는 분: 킹스푸드',
+  '받는 분: 가나푸드',
   '주소: Makati City',
   '',
   '| 항목 | 공급가액 | 부가세 |',
@@ -41,7 +41,7 @@ const of = <T extends Block['t']>(blocks: Block[], t: T) => blocks.filter((b): b
 test('parseBlocks: headings, joined paragraph, table, quote, rule, lists', () => {
   const b = parseBlocks(REPLY);
   assert.equal(b[0].t, 'h');
-  assert.equal(of(b, 'p')[0].text, '받는 분: 킹스푸드\n주소: Makati City');
+  assert.equal(of(b, 'p')[0].text, '받는 분: 가나푸드\n주소: Makati City');
   const [table] = of(b, 'table');
   assert.deepEqual(table.header, ['항목', '공급가액', '부가세']);
   assert.equal(table.rows.length, 3);

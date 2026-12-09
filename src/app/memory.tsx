@@ -1,7 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ChatKeyboardFrame } from '../components/ChatKeyboardFrame';
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { openTurn } from '../lib/citeLink';
@@ -70,8 +70,9 @@ export default function MemoryScreen() {
 
   return (
     <View style={{ flex: 1 }}>
-      {/* 아래쪽 기억을 고칠 때 자판이 입력칸을 가리지 않게 올려 준다. */}
-      <KeyboardAwareScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled" bottomOffset={24}>
+      {/* 아래쪽 기억을 고칠 때 자판이 입력칸을 가리지 않게 키보드만큼 아래를 비운다(안드로이드는 고르는 칸으로 스크롤해 줌). */}
+      <ChatKeyboardFrame>
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Body muted>도로시가 알고 있는 사장님에 대한 사실이에요. 글을 누르면 고칠 수 있고, ×로 지워요. 모두 이 휴대폰에만 저장돼요.</Body>
 
         {focused && (
@@ -117,7 +118,7 @@ export default function MemoryScreen() {
           </Card>
         )}
 
-        {memories.length > 0 && <Input value={query} onChangeText={setQuery} placeholder="🔎 기억 찾기 (예: 킹스푸드, FROZEN, 가족)" returnKeyType="search" />}
+        {memories.length > 0 && <Input value={query} onChangeText={setQuery} placeholder="🔎 기억 찾기 (예: 가나푸드, FROZEN, 가족)" returnKeyType="search" />}
 
         {!query.trim() && (
           <Card>
@@ -154,7 +155,8 @@ export default function MemoryScreen() {
             ))}
           </Card>
         ))}
-      </KeyboardAwareScrollView>
+      </ScrollView>
+      </ChatKeyboardFrame>
 
       {snack && (
         <View style={[styles.snack, { backgroundColor: t.text }]}>

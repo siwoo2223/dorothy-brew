@@ -1,7 +1,10 @@
 import { requireOptionalNativeModule } from 'expo';
 import { PermissionsAndroid, Platform } from 'react-native';
 
+import { markExternalLaunch } from './appReturn';
 import * as contacts from './contacts';
+import { maskText } from './secretMask';
+import { roomGroupKey } from './srcLink';
 
 /**
  * Messenger notifications and the call log, read through the local `dorothy-inbox` native module
@@ -49,6 +52,8 @@ type NativeInbox = {
   getSeenRooms?(sinceMs: number, limit: number): Promise<SeenRoom[]>;
   takeSharedPayload?(): Promise<SharedPayload | null>;
   shareToKakao?(text: string): 'kakao' | 'chooser';
+  /** Opens that chat room (the messenger notification's own tap action), else the messenger itself. Newer builds only. */
+  openConversation?(app: string, room: string): Promise<boolean>;
   addListener?(event: 'onShare', listener: () => void): { remove(): void };
 };
 
@@ -101,6 +106,7 @@ export function onShareReceived(cb: () => void): () => void {
 export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
   if (!native?.shareToKakao) return null;
   try {
+    markExternalLaunch();
     return native.shareToKakao(text);
   } catch {
     return null;
@@ -108,23 +114,22 @@ export function shareToKakao(text: string): 'kakao' | 'chooser' | null {
 }
 
 /**
- * Messages asking to pay into a changed or new bank account (a common scam), in Korean, English and
- * Tagalog. The phone warns on these on its own (DorothyAlerts.kt, same phrases); this copy lets other
- * scans (e.g. Gmail) flag them too. Dorothy only warns: she never acts on such a message.
+ * 그 메신저의 그 방을 연다(그 방 알림을 눌렀을 때와 같은 동작). 알림이 사라졌거나 앱이 다시 켜졌으면 그 메신저를
+ * 열기만 한다. 아무것도 못 열었으면 false — 이 기능이 없는 옛 빌드·PC도 false.
  */
-const BANK_CHANGE: RegExp[] = [
-  /계좌\s*(번호)?\s*(가|를|이|도|는)?\s*(변경|바뀌|바뀐|바꼈|바꿨|바꾸|교체)/,
-  /(변경된|변경한|바뀐|새|새로운|신규)\s*(입금\s*|은행\s*)?계좌/,
-  /\b(new|change[ds]?|changing|update[ds]?|updating|different)\s+(of\s+)?((our|my|the|your)\s+)?(bank\s*account|banking\s*details|bank\s*details|account\s*(number|no\.?|details)|beneficiary)/i,
-  /(bank\s*account|banking\s*details|bank\s*details|account\s*(number|details))\s+((has|have)\s+)?(been\s+)?(changed|updated)/i,
-  /\bpay\s+(in)?to\s+this\s+(new\s+)?account\s+instead/i,
-  /\b(bagong|ibang|pinalitang|panibagong)\s+(bank\s+)?(account|acct)\b/i,
-  /\b(pinalitan|pinapalitan|binago|nagbago|nagpalit|palitan|papalitan|magpapalit|lumipat)\s+(na\s+)?(po\s+)?(kami\s+|namin\s+|ko\s+)?(ng|ang|sa)\s+(aming\s+|bank\s+)?(account|acct)\b/i,
-  /\b(change|palit)\s+(ng\s+)?(bank\s+)?(account|acct)\b/i,
-];
-export function isBankChangeText(text: string): boolean {
-  return !!text && BANK_CHANGE.some((r) => r.test(text));
+export async function openConversation(app: string, room: string): Promise<boolean> {
+  if (!native?.openConversation) return false;
+  try {
+    markExternalLaunch();
+    return (await native.openConversation(app, room)) === true;
+  } catch {
+    return false;
+  }
 }
+export const openConversationSupported = () => !!native && typeof native.openConversation === 'function';
+
+// 계좌 변경 문구 검사는 화면 없는 백그라운드도 쓰므로 순수 파일(bankAlert.ts)에 두고 여기서 다시 내보낸다.
+export { isBankChangeText } from './bankAlert';
 
 /** ② 알림 답장: 지금 바로 답장 가능한 방(최근 알림이 있는 방). */
 export const notificationReplySupported = () => !!native && typeof native.replyToRoom === 'function';
@@ -254,10 +259,18 @@ export async function collectMessages(opts: {
  * notes the message count and tags a chat as "단체방(추정)" when more than one person sent in it
  * (a reliable-enough group signal), else "개인/미상", plus an optional per-room note (reply signals).
  */
-export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>): string {
+/**
+ * 도로시(AI)에게 넘기는 메시지·문자: 카드번호·비밀번호·CVV는 늘 가리고, 30분 안에 온 인증번호도 가린다(secretMask).
+ * 보내기 전 인증번호 막기(otpBlocked)는 가리기 전 원문 문자를 따로 읽으니 그대로 동작한다.
+ */
+function maskIncoming(text: string, time: number): string {
+  return maskText(String(text ?? ''), { otp: Date.now() - time < 30 * 60_000 });
+}
+
+export function formatMessages(messages: InboxMessage[], maxChars = Infinity, notes?: Record<string, string>, refs?: Record<string, string>): string {
   const groups = new Map<string, InboxMessage[]>();
   for (const m of messages) {
-    const key = `${m.app} · ${m.conversation || m.sender}`;
+    const key = roomGroupKey(m);
     groups.set(key, [...(groups.get(key) ?? []), m]);
   }
   let out = '';
@@ -266,19 +279,22 @@ export function formatMessages(messages: InboxMessage[], maxChars = Infinity, no
     const kind = senders.size > 1 ? '단체방(추정)' : '개인/미상';
     // notes: 방마다 휴대폰이 본 답장 흔적(waitingTask.roomReplyNotes) — 있을 때만.
     const note = notes?.[key] ? `, ${notes[key]}` : '';
-    out += `\n[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${m.text.slice(0, 400)}`).join('\n') + '\n';
+    // refs: 챙김이 줄마다 원본을 가리키게 붙이는 짧은 표시([m1] …, srcLink.buildTriageRefs).
+    const ref = refs?.[key] ? `[${refs[key]}] ` : '';
+    out += `\n${ref}[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${maskIncoming(m.text, m.time).slice(0, 400)}`).join('\n') + '\n';
   }
   // Keep the newest part when it has to be cut.
   return out.length > maxChars ? '…(앞부분 생략)\n' + out.slice(-maxChars) : out.trim();
 }
 
-export function formatCalls(calls: CallEntry[]): string {
+export function formatCalls(calls: CallEntry[], refs?: string[]): string {
   return calls
-    .map((c) => {
+    .map((c, i) => {
       const name = c.name || contacts.nameFor(c.number);
       const who = name ? `${name} (${c.number})` : c.number || '알 수 없는 번호';
       const length = c.durationSec > 0 ? `, ${Math.round(c.durationSec / 60) || 1}분` : '';
-      return `- ${when(c.time)} ${CALL_TYPE[c.type]} — ${who}${length}`;
+      const ref = refs?.[i] ? `[${refs[i]}] ` : '';
+      return `- ${ref}${when(c.time)} ${CALL_TYPE[c.type]} — ${who}${length}`;
     })
     .join('\n');
 }
@@ -288,7 +304,7 @@ const SMS_TYPE: Record<SmsEntry['type'], string> = { received: '받음', sent: '
 /** SMS messages as compact lines for the model, newest first. Numbers become names when known. */
 export function formatSms(list: SmsEntry[]): string {
   return list
-    .map((s) => `- ${when(s.time)} [${SMS_TYPE[s.type]}] ${contacts.label(s.address)}: ${s.body.slice(0, 400)}`)
+    .map((s) => `- ${when(s.time)} [${SMS_TYPE[s.type]}] ${contacts.label(s.address)}: ${maskIncoming(s.body, s.time).slice(0, 400)}`)
     .join('\n');
 }
 

@@ -1,6 +1,6 @@
 /**
  * '이미 출항한 항차' 할 일 정리(순수 함수). 할 일 제목·메모에서 항차(DRY34, 냉동 17차, FROZEN17 …)를 찾고,
- * '홈마트 2차' 같은 별명은 기억 목록에서 그 별명과 항차가 같이 적힌 문장으로 풀어낸다.
+ * '바다마트 2차' 같은 별명은 기억 목록에서 그 별명과 항차가 같이 적힌 문장으로 풀어낸다.
  * 회사 서버(company_schedule)의 출항일이 오늘(필리핀)보다 앞이면, 출항 전 일이었던 할 일만 끝낸다.
  *
  * 조심하는 규칙(틀리게 끝내는 것보다 안 끝내는 게 낫다):
@@ -22,7 +22,7 @@ const MODE: Record<string, string> = {
 const EN_RE = /(?:^|[^A-Za-z])(DRY|FROZEN|FRZ|REEFER|REF|AIR)\s*-?\s*0*(\d{1,3})(?!\d)(?!\s*(?:cbm|kg|박스|개|명|일|월|톤|ton|ft|피트|%))/gi;
 // 한글 표기는 '차'가 붙어야 항차로 본다: 드라이 34차, 냉동 17차
 const KO_RE = /(드라이|냉동|항공)\s*0*(\d{1,3})\s*(?:차|항차)/g;
-// 별명: '홈마트 2차'처럼 [이름][숫자]차 (모드 단어가 아닌 것)
+// 별명: '바다마트 2차'처럼 [이름][숫자]차 (모드 단어가 아닌 것)
 const ALIAS_RE = /([가-힣A-Za-z][가-힣A-Za-z0-9]{1,15})\s*(\d{1,3})\s*차/g;
 
 const POST_DEPARTURE = /도착|입항|통관|배송|배달|인보이스|invoice|정산|미수|입금|수금|결제|송금|b\/?l\b|비엘|서렌더|surrender|텔렉스|telex|d\/o|하역|반출|관세|세관|클레임|파손|eta\b|출고|픽업|수령|회수|반품/i;
@@ -41,7 +41,7 @@ export function voyageCodes(text: string): string[] {
   return [...out];
 }
 
-/** '홈마트 2차' 같은 별명들(공백 없앤 소문자: '홈마트2차'). 항차 모드 단어는 뺀다. */
+/** '바다마트 2차' 같은 별명들(공백 없앤 소문자: '바다마트2차'). 항차 모드 단어는 뺀다. */
 export function aliasPhrases(text: string): string[] {
   const out = new Set<string>();
   if (!text) return [];

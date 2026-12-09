@@ -23,7 +23,7 @@ test('business hours and Manila quiet hours', () => {
 
 test('ad-like rooms are skipped', () => {
   assert.equal(w.isAdLike({ time: 1, app: '카카오톡', conversation: 'CU', sender: 'CU', text: '(광고) 12월 행사 안내' }), true);
-  assert.equal(w.isAdLike({ time: 1, app: '카카오톡', conversation: '윤사장님', sender: '윤사장님', text: '내일 픽업 가능할까요?' }), false);
+  assert.equal(w.isAdLike({ time: 1, app: '카카오톡', conversation: '강사장님', sender: '강사장님', text: '내일 픽업 가능할까요?' }), false);
   assert.equal(w.isAdLike({ time: 1, app: '카카오톡', conversation: '카카오페이', sender: '카카오페이', text: '결제 완료' }), true);
   assert.equal(w.isAdLike({ time: 1, app: 'Viber', conversation: 'com.viber.voip', sender: 'x', text: 'y' }), true);
   assert.equal(w.isAdLike({ time: 1, app: '카카오톡', conversation: '쇼핑몰', sender: '쇼핑몰', text: '무료수신거부 080-123-4567' }), true);
@@ -66,43 +66,43 @@ test('awaitingDue: a day before the booked doc cut-off, 10:00 Manila', () => {
 test('findWaitingRooms, draft prompt/parse and notification copy', () => {
   const now = at('2026-11-30T15:00:00');
   const msgs = [
-    { time: at('2026-11-30T10:00:00'), app: '카카오톡', conversation: '윤사장님', sender: '윤사장님', text: '내일 픽업 가능할까요?' },
-    { time: at('2026-11-30T14:30:00'), app: '카카오톡', conversation: '킹스푸드', sender: '킹스푸드', text: '견적 부탁드려요' }, // 30분 → 아직
+    { time: at('2026-11-30T10:00:00'), app: '카카오톡', conversation: '강사장님', sender: '강사장님', text: '내일 픽업 가능할까요?' },
+    { time: at('2026-11-30T14:30:00'), app: '카카오톡', conversation: '가나푸드', sender: '가나푸드', text: '견적 부탁드려요' }, // 30분 → 아직
     { time: at('2026-11-30T09:00:00'), app: '카카오톡', conversation: 'CU', sender: 'CU', text: '(광고) 행사' },
-    { time: at('2026-11-30T09:00:00'), app: '카카오톡', conversation: '기나', sender: '기나', text: 'CBM 3.2입니다' },
-    { time: at('2026-11-30T09:30:00'), app: '카카오톡', conversation: '기나', sender: '기나', text: '네 알겠습니다 사장님' },
+    { time: at('2026-11-30T09:00:00'), app: '카카오톡', conversation: '세나', sender: '세나', text: 'CBM 3.2입니다' },
+    { time: at('2026-11-30T09:30:00'), app: '카카오톡', conversation: '세나', sender: '세나', text: '네 알겠습니다 사장님' },
     { time: at('2026-11-30T09:00:00'), app: '문자', conversation: 'BDO', sender: 'BDO', text: 'deposit' },
-    { time: at('2026-11-30T08:00:00'), app: '카카오톡', conversation: '손대손', sender: 'a', text: '환율 58.1' },
+    { time: at('2026-11-30T08:00:00'), app: '카카오톡', conversation: '환전방A', sender: 'a', text: '환율 58.1' },
     { time: at('2026-11-30T11:00:00'), app: 'Viber', conversation: 'Maria', sender: 'Maria', text: 'hello sir when ETA' },
     { time: at('2026-11-30T11:05:00'), app: 'Viber', conversation: 'Maria', sender: 'Maria', text: '알림 답장 보낸 말' },
   ];
   const rooms = w.findWaitingRooms(msgs, {
     now,
     skipApps: ['문자'],
-    skipRooms: ['손대손'],
-    repliedAfter: (room, _app, since) => room === '기나' && since < at('2026-11-30T12:00:00'),
+    skipRooms: ['환전방A'],
+    repliedAfter: (room, _app, since) => room === '세나' && since < at('2026-11-30T12:00:00'),
     ownText: (room, text) => room === 'Maria' && text === '알림 답장 보낸 말',
   });
-  assert.deepEqual(rooms.map((r) => r.room), ['윤사장님']);
-  const rooms2 = w.findWaitingRooms(msgs, { now, skipApps: ['문자'], skipRooms: ['손대손'] });
-  assert.deepEqual(rooms2.map((r) => r.room).sort(), ['Maria', '기나', '윤사장님'].sort());
+  assert.deepEqual(rooms.map((r) => r.room), ['강사장님']);
+  const rooms2 = w.findWaitingRooms(msgs, { now, skipApps: ['문자'], skipRooms: ['환전방A'] });
+  assert.deepEqual(rooms2.map((r) => r.room).sort(), ['Maria', '세나', '강사장님'].sort());
   const rooms3 = w.findWaitingRooms(msgs, {
     now,
     skipApps: ['문자'],
-    skipRooms: ['손대손'],
-    alreadyAlerted: (k, t) => k === w.roomKey('카카오톡', '윤사장님') && t === msgs[0].time,
+    skipRooms: ['환전방A'],
+    alreadyAlerted: (k, t) => k === w.roomKey('카카오톡', '강사장님') && t === msgs[0].time,
   });
-  assert.ok(!rooms3.some((r) => r.room === '윤사장님'));
+  assert.ok(!rooms3.some((r) => r.room === '강사장님'));
 
   const a1 = w.detectAsk('사장님 패킹리스트랑 인보이스 오늘 중으로 보내주세요')!;
   const p = w.buildDraftPrompt({
     rooms: rooms2,
-    nudges: [w.makeAwaiting({ id: 'x', who: '기나', ask: a1, askAt: ask, source: '카카오톡', text: '18차', sailings: sail })],
+    nudges: [w.makeAwaiting({ id: 'x', who: '세나', ask: a1, askAt: ask, source: '카카오톡', text: '18차', sailings: sail })],
     style: '짧게 말함',
     now,
   });
   assert.match(p.user, /\[R1\]/);
-  assert.match(p.user, /\[N1\] 기나 · 패킹리스트·인보이스 받기/);
+  assert.match(p.user, /\[N1\] 세나 · 패킹리스트·인보이스 받기/);
   const parsed = w.parseDraftJson('여기요 {"rooms":[{"id":"R1","kind":"reply","gist":"픽업 여부","draft":"네 가능합니다"},{"id":"R2","kind":"weird"}],"nudges":[{"id":"N1","draft":"패킹리스트 부탁드려요"}]} 끝');
   assert.equal(parsed.rooms[0].kind, 'reply');
   assert.equal(parsed.rooms[1].kind, 'skip');
@@ -110,27 +110,32 @@ test('findWaitingRooms, draft prompt/parse and notification copy', () => {
   assert.deepEqual(w.parseDraftJson('garbage'), { rooms: [], nudges: [] });
 
   const txt = w.digestText({
-    rooms: [{ room: '윤사장님', app: '카카오톡', gist: '픽업 여부', lastAt: msgs[0].time }],
-    nudges: [{ who: '기나', what: '패킹리스트 받기', line: '기한 지남(12/02 10:00)' }],
+    rooms: [{ room: '강사장님', app: '카카오톡', gist: '픽업 여부', lastAt: msgs[0].time }],
+    nudges: [{ who: '세나', what: '패킹리스트 받기', line: '기한 지남(12/02 10:00)' }],
     alerts: ['김 대표 견적 요청'],
     unverified: true,
     hasDrafts: true,
     now,
   });
   assert.match(txt, /^🔎 도로시가 확인했어요 · 회신 대기 1곳 · 받을 것 1건/);
-  assert.match(txt, /• 윤사장님\(카톡\) — 픽업 여부/);
-  assert.match(txt, /• 기나 — 패킹리스트 받기 · 기한 지남/);
+  assert.match(txt, /• \[강사장님\(카톡\)\]\(dorothy:\/src\?k=msg&app=[^)]+&room=[^)]+\) — 픽업 여부/);
+  assert.match(txt, /• 김 대표 견적 요청/);
+  const linked = w.digestText({ rooms: [], nudges: [], alerts: [{ text: '세나 BL 보냄', href: 'dorothy:/src?k=msg&app=x&room=y' }], unverified: false, hasDrafts: false, now });
+  assert.match(linked, /• \[세나 BL 보냄\]\(dorothy:\/src\?k=msg&app=x&room=y\)/);
+  assert.match(linked, /줄을 누르면 원래 앱/);
+  assert.match(w.notifyCopy({ rooms: [], nudges: [{ who: '세나', what: 'x', line: '' }], hasDrafts: false, alerts: [{ text: '세나 BL 보냄', href: 'dorothy:/src?k=call&n=123' }] }).body, /새로 온 것: 세나 BL 보냄$/);
+  assert.match(txt, /• 세나 — 패킹리스트 받기 · 기한 지남/);
   assert.match(txt, /\[보내기\]를 눌러야만 보내져요/);
-  const room = { room: '윤사장님', app: '카카오톡', gist: '픽업 여부', lastAt: 0 };
-  assert.equal(w.notifyCopy({ rooms: [room], nudges: [], hasDrafts: true }).title, '윤사장님: 회신 초안 준비됨');
-  assert.match(w.notifyCopy({ rooms: [room], nudges: [{ who: '기나', what: '패킹리스트 받기', line: '' }], hasDrafts: true }).title, /회신 대기 1곳 · 받을 것 1건/);
+  const room = { room: '강사장님', app: '카카오톡', gist: '픽업 여부', lastAt: 0 };
+  assert.equal(w.notifyCopy({ rooms: [room], nudges: [], hasDrafts: true }).title, '강사장님: 회신 초안 준비됨');
+  assert.match(w.notifyCopy({ rooms: [room], nudges: [{ who: '세나', what: '패킹리스트 받기', line: '' }], hasDrafts: true }).title, /회신 대기 1곳 · 받을 것 1건/);
   const d1 = w.awaitingDue(ask, 'doc', '18차 패킹리스트', sail);
   assert.ok(w.dueLine({ dueAt: d1.dueAt, dueNote: d1.dueNote }, now));
 });
 
 test('names, numbers, mail addresses', () => {
   assert.equal(w.sameNumber('+63 917 123 4567', '09171234567'), true);
-  assert.equal(w.sameName('기나', '기나글로벌'), true);
+  assert.equal(w.sameName('세나', '세나글로벌'), true);
   assert.equal(w.sameName('a', 'abc'), false);
   assert.equal(w.mailName('"Kim Lee" <kim@x.com>, b@y.com'), 'Kim Lee');
   assert.equal(w.mailAddress('"Kim Lee" <kim@x.com>, b@y.com'), 'kim@x.com');
@@ -139,10 +144,10 @@ test('names, numbers, mail addresses', () => {
 });
 
 test('awaitingFromSend: a sent "please send" becomes 받을 것', () => {
-  const af = w.awaitingFromSend({ kind: 'kakao', room: '윤사장님', text: '18차 패킹리스트 보내주세요' }, sail, ask);
+  const af = w.awaitingFromSend({ kind: 'kakao', room: '강사장님', text: '18차 패킹리스트 보내주세요' }, sail, ask);
   assert.equal(af?.direction, 'awaiting');
-  assert.equal(af?.via?.to, '윤사장님');
-  assert.equal(w.awaitingFromSend({ kind: 'kakao', room: '윤사장님', text: '네 내일 픽업 갑니다' }, sail, ask), null);
+  assert.equal(af?.via?.to, '강사장님');
+  assert.equal(w.awaitingFromSend({ kind: 'kakao', room: '강사장님', text: '네 내일 픽업 갑니다' }, sail, ask), null);
   const ag = w.awaitingFromSend({ kind: 'gmail', to: 'Kim <kim@x.com>', subject: 'Invoice request', body: 'Please send the invoice', threadId: 't' }, sail, ask);
   assert.equal(ag?.who, 'Kim');
 });

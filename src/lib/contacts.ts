@@ -1,6 +1,8 @@
 import * as Contacts from 'expo-contacts';
 import { Linking, Platform } from 'react-native';
 
+import { markExternalLaunch } from './appReturn';
+
 /**
  * The phone's contacts, used to turn a bare number (from an SMS or call log) into a name —
  * "김부장님한테 부재중" instead of "010-1234-5678한테 부재중". Read on demand and cached in memory
@@ -153,6 +155,7 @@ export async function openDialer(number: string): Promise<boolean> {
   const n = cleanNumber(number);
   if (!n || !canOpenPhoneApps()) return false;
   try {
+    markExternalLaunch();
     await Linking.openURL(`tel:${n}`);
     return true;
   } catch {
@@ -166,6 +169,7 @@ export async function openSmsDraft(number: string, body = ''): Promise<boolean> 
   if (!n || !canOpenPhoneApps()) return false;
   const text = body.trim();
   try {
+    markExternalLaunch();
     await Linking.openURL(text ? `sms:${n}?body=${encodeURIComponent(text)}` : `sms:${n}`);
     return true;
   } catch {

@@ -35,7 +35,7 @@ function systemPrompt(callAt: string, now: string): string {
     `기한 표현("내일","금요일까지","오늘 중")은 통화 시각 ${callAt} 기준으로 해석해 dueAt(ISO 8601, +08:00)에 넣고, 기한이 없거나 애매하면 null(추측 금지). 지금은 ${now}. ` +
     '각 후보: title(한국어 30자 이내, 무엇을 할지), who(관련 상대 — 요약에 나온 이름 그대로, 모르면 통화 상대), dueAt(ISO 또는 null), ' +
     'shipment(화물·항차·B/L·컨테이너 번호가 요약에 있으면 그대로, 없으면 null). 최대 3개. 할 일이 없으면 빈 배열. ' +
-    '반드시 JSON 배열만 출력합니다. 예: [{"title":"윤사장님께 DRY35 견적서 보내기","who":"윤사장","dueAt":"2026-11-30T09:00:00+08:00","shipment":"DRY35"}]'
+    '반드시 JSON 배열만 출력합니다. 예: [{"title":"강사장님께 DRY35 견적서 보내기","who":"강사장","dueAt":"2026-11-30T09:00:00+08:00","shipment":"DRY35"}]'
   );
 }
 
@@ -47,6 +47,9 @@ function systemPrompt(callAt: string, now: string): string {
 export async function todosFromCallSummary(entry: CallSummary, opts: { notify?: boolean } = {}): Promise<number> {
   const callAt = callTimeOf(entry);
   const callMs = Date.parse(callAt);
+  // 전화 전 브리핑에 있던 열린 일이 이 요약에 안 보이면 알림(키·두뇌와 상관없이, 모델 호출 없음).
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('./callBriefStore') as typeof import('./callBriefStore')).checkMissedAfterCall(entry, callAt).catch((e) => logError('callBrief.check', e));
   if (!isRecentCall(callAt, Date.now())) return 0;
   if (!entry.summary?.trim() || nextStepsNone(entry.summary)) return 0;
   const [model, workspaceId] = await Promise.all([readJson<ModelChoice>('dorothy.model', 'haiku'), readJson<string>('dorothy.workspaceId', '')]);

@@ -1,0 +1,50 @@
+name: Web (PC)
+
+# 컴퓨터용 도로시(웹): main에 올라올 때마다 웹 화면을 만들어 릴리스 'web-latest'에 올린다.
+# 서버(Vultr 등 Ubuntu)에서는 scripts/pc-web-install.sh 가 이걸 받아 Caddy(https+비밀번호)로 띄운다.
+# 'web-latest'는 latest가 아니고 시험판도 아니라 폰 앱 업데이트(releases/latest·v2 시험판)는 이걸 고르지 않는다.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: web-latest
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      EXPO_PUBLIC_BUILD_NUMBER: ${{ github.run_number }}
+      # 컴퓨터용 구글 로그인(웹 애플리케이션 OAuth 클라이언트 ID). 비밀값이 아니라 저장소 변수(vars)로 둔다.
+      # 비어 있어도 된다 — 웹 설정의 구글 카드에서 붙여 넣을 수 있다.
+      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Export web
+        run: |
+          npx expo export --platform web --output-dir "$RUNNER_TEMP/web"
+          tar -czf "$RUNNER_TEMP/dorothy-web.tar.gz" -C "$RUNNER_TEMP/web" .
+          cp scripts/pc-web-install.sh "$RUNNER_TEMP/install.sh"
+      - name: Publish to web-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view web-latest >/dev/null 2>&1; then
+            gh release create web-latest --title "도로시 컴퓨터용(웹) 설치 파일" --latest=false \
+              --notes "Ubuntu 서버에서: curl -fsSL https://github.com/${{ github.repository }}/releases/download/web-latest/install.sh | sudo bash (다시 실행하면 최신 화면으로 업데이트)"
+          fi
+          gh release upload web-latest "$RUNNER_TEMP/dorothy-web.tar.gz" "$RUNNER_TEMP/install.sh" --clobber

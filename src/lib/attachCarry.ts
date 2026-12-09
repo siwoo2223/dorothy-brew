@@ -14,6 +14,28 @@ export const CARRY_MAX_FILES = 5;
 export const CARRY_TEXT_BUDGET = 120000;
 /** 다시 붙이는 PDF(base64) 한도 — 새 PDF와 합쳐도 API 요청 크기 제한(32MB) 안쪽. */
 export const CARRY_PDF_BUDGET = 8 * 1024 * 1024;
+/** PDF 하나를 요청 안에 바로(base64) 싣는 한도. 넘으면 Claude 파일 보관함에 올리고 file_id로 보낸다. */
+export const PDF_INLINE_MAX = 12 * 1024 * 1024;
+/** 한 요청에 바로 싣는 PDF(base64) 합계 한도 — 32MB 요청 제한 안쪽. 넘치는 것은 file_id로. */
+export const PDF_INLINE_TOTAL = 20 * 1024 * 1024;
+
+export type PdfDoc = { name: string; base64: string };
+
+/**
+ * 이번 요청의 PDF를 '바로 싣기'와 '파일로 올려 보내기'로 나눈다(순서 유지).
+ * 큰 스캔 PDF도 요청 크기 제한에 걸리지 않게 한다.
+ */
+export function routePdfs<T extends PdfDoc>(docs: T[]): { doc: T; inline: boolean }[] {
+  let total = 0;
+  return docs.map((doc) => {
+    const n = doc.base64.length;
+    if (n <= PDF_INLINE_MAX && total + n <= PDF_INLINE_TOTAL) {
+      total += n;
+      return { doc, inline: true };
+    }
+    return { doc, inline: false };
+  });
+}
 
 export type Carried = { file: Attached; left: number; at: number };
 
@@ -35,9 +57,8 @@ export type CarryPlan = {
  */
 export function planCarry(carried: Carried[], fresh: Attached[], now: number, skip: boolean): CarryPlan {
   const same = (c: Carried) => fresh.some((a) => a.name === c.file.name);
-  const freshEntries: Carried[] = fresh
-    .filter((a) => a.kind === 'text' || a.base64.length <= CARRY_PDF_BUDGET)
-    .map((file) => ({ file, left: CARRY_TURNS, at: now }));
+  // 큰 PDF도 들고 있는다 — 다시 붙일 때 파일 보관함(file_id)으로 가서 요청 크기 몫을 쓰지 않는다.
+  const freshEntries: Carried[] = fresh.map((file) => ({ file, left: CARRY_TURNS, at: now }));
 
   if (skip) {
     return { block: '', docs: [], names: [], next: [...freshEntries, ...carried.filter((c) => !same(c))].slice(0, CARRY_MAX_FILES) };
@@ -52,7 +73,11 @@ export function planCarry(carried: Carried[], fresh: Attached[], now: number, sk
   const names: string[] = [];
   for (const { file } of eligible) {
     if (file.kind === 'pdf') {
-      if (file.base64.length <= pdfLeft) {
+      if (file.base64.length > CARRY_PDF_BUDGET) {
+        // 큰 PDF는 routePdfs가 file_id로 보낸다(요청 크기 몫과 상관없음).
+        docs.push({ name: `${file.name} (앞서 올린 파일)`, base64: file.base64 });
+        names.push(file.name);
+      } else if (file.base64.length <= pdfLeft) {
         docs.push({ name: `${file.name} (앞서 올린 파일)`, base64: file.base64 });
         names.push(file.name);
         pdfLeft -= file.base64.length;

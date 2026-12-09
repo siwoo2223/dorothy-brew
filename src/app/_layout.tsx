@@ -1,8 +1,7 @@
-import type { ErrorBoundaryProps } from 'expo-router';
+import { router, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Pressable, Text, useColorScheme, View } from 'react-native';
-import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import '../lib/notifications';
@@ -14,6 +13,7 @@ import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
 import { AppStartJobs } from '../components/AppStartJobs';
+import { SyncRunner } from '../components/SyncRunner';
 import { ANavigator } from '../layouts/a/ANavigator';
 import { BNavigator } from '../layouts/b/BNavigator';
 import { StoreProvider } from '../lib/store';
@@ -37,10 +37,24 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       <Text style={{ fontSize: 34 }}>😵‍💫</Text>
       <Text style={{ color: fg, fontSize: 18, fontWeight: '800', textAlign: 'center' }}>이 화면에서 문제가 생겼어요</Text>
       <Text style={{ color: sub, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
-        잠깐 멈췄어요. 아래 버튼으로 다시 시도하거나, 다른 탭으로 갔다가 돌아와 주세요. 저장된 데이터(기억·할 일·대화)는 안전해요.
+        잠깐 멈췄어요. 아래 버튼으로 다시 시도하거나, 설정을 열어 주세요(대화 기록 지우기는 설정 → 데이터에 있어요). 저장된 데이터(기억·할 일·대화)는 안전해요.
       </Text>
       <Pressable onPress={retry} style={{ backgroundColor: '#6C8EF5', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12 }}>
         <Text style={{ color: '#ffffff', fontWeight: '800' }}>다시 시도</Text>
+      </Pressable>
+      {/* 대화 화면이 계속 멈추면 다시 시도해도 같은 화면이 열린다: 설정으로 바로 간다(A 화면엔 다른 탭이 없다). */}
+      <Pressable
+        onPress={() => {
+          try {
+            router.navigate('/settings');
+          } catch {
+            // 내비게이터가 아직 없으면 아래 retry가 다시 그린다.
+          }
+          retry();
+        }}
+        style={{ borderWidth: 1, borderColor: '#6C8EF5', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 11 }}
+      >
+        <Text style={{ color: '#6C8EF5', fontWeight: '800' }}>설정 열기</Text>
       </Pressable>
       <Text style={{ color: sub, fontSize: 11, textAlign: 'center' }} numberOfLines={3}>
         {String(error?.message || error || '알 수 없는 오류')}
@@ -58,10 +72,8 @@ export default function RootLayout() {
   }, []);
   return (
     <SafeAreaProvider>
-      {/* Android draws edge-to-edge, so the keyboard is tracked natively instead of by window resizing.
-          Translucent bars stated explicitly (edge-to-edge already implies them): the content fills the whole screen and
-          the keyboard height includes the navigation bar, which ChatKeyboardFrame relies on. */}
-      <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
+      {/* 키보드는 안드로이드 기본 신호로 따라간다(components/ChatKeyboardFrame). 예전 KeyboardProvider(Reanimated)는
+          대화 화면이 눌러야만 새로 그려지는 문제 때문에 뺐다. */}
         <StoreProvider>
           <StatusBar style={theme.dark ? 'light' : 'dark'} />
           <VoiceLauncher />
@@ -71,10 +83,11 @@ export default function RootLayout() {
           <WidgetSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
+          {/* 폰 ↔ 컴퓨터 동기화(회사 서버 연결 시에만): 열 때·돌아올 때 받아 맞추고, 바뀌면 30초 모아 올린다. */}
+          <SyncRunner />
           {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). A = 대화가 홈 + 왼쪽 서랍(본앱 기본), B = 오늘 피드 + 아래 고정 입력창, C = 업무별 공간(도로시 v2). */}
           {LAYOUT === 'c' ? <CNavigator /> : LAYOUT === 'b' ? <BNavigator /> : <ANavigator />}
         </StoreProvider>
-      </KeyboardProvider>
     </SafeAreaProvider>
   );
 }

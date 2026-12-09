@@ -108,6 +108,15 @@
       ],
       "expo-background-task",
       [
+        "expo-media-library",
+        {
+          "photosPermission": "방금 찍은 스크린샷을 대화에 바로 붙이려면 사진 접근이 필요해요.",
+          "savePhotosPermission": "화물·입고 사진을 휴대폰 사진첩에 저장하려면 사진 저장 권한이 필요해요.",
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": ["photo"]
+        }
+      ],
+      [
         "expo-contacts",
         {
           "contactsPermission": "전화·문자 온 번호를 이름으로 알려드리려면 연락처가 필요해요. 연락처는 휴대폰 밖으로 저장되지 않아요."

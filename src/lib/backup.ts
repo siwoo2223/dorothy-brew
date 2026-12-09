@@ -1,13 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
+import { readActivity } from './activityLog';
 import * as callStore from './callStore';
+import { maskText } from './secretMask';
+import { archiveChatTurns, readChatArchive } from './chatArchive';
 import { logError } from './errorLog';
 import * as google from './google';
 import { peekIncoming, peekIncomingStyle } from './incoming';
 import { manilaDayKey } from './manilaTime';
 import * as meetings from './meetings';
+import { cancelDailyBriefing, cancelNightlyPlan, cancelReceivablesWeekly, cancelWeeklyReport, ensureNotificationPermission, armDailyBriefing, RECEIVABLES_WEEKDAY_KEY, receivablesWeekday, scheduleNightlyPlan, scheduleReceivablesWeekly, scheduleWeeklyReport } from './notifications';
 import type { AppState } from './store';
+import type { ChatTurn } from './types';
 
 /**
  * 도로시 백업: 사장님의 기억·할 일·설정(과 v2부터 견적 보관함·단가·일지·말투·최근 대화·통화 요약)을 구글
@@ -32,6 +37,16 @@ const HISTORY_SENT_KEY = 'dorothy.backupHistorySent';
 /** 가득 차서 따로 떼어 둔 옛 기록 파일(dorothy-history-<n>.jsonl, InboxStore.kt)과 이미 올린 것 목록. */
 const ROTATED_HISTORY = /^dorothy-history-\d+\.jsonl$/;
 const ROTATED_SENT_KEY = 'dorothy.backupHistoryRotated';
+/**
+ * 옛 대화 보관함(chat-archive.json, 앱 저장소의 최근 300턴보다 오래된 대화)은 따로 한 파일로 올린다.
+ * 이름은 'dorothy-chat-archive-<시각>.json'. 이 폰이 올린 파일만 같은 파일에 덮어쓰고(계정별로 기억),
+ * 다른 폰이 올린 파일은 절대 덮어쓰지 않는다(새 폰의 작은 보관함이 옛 폰의 큰 보관함을 지우지 않게).
+ * 복구할 때는 이 이름의 파일을 모두(최근 것부터 몇 개) 받아 같은 id는 한 번만 합친다.
+ */
+const ARCHIVE_PREFIX = 'dorothy-chat-archive-';
+const ARCHIVE_LOCAL = 'chat-archive.json';
+const ARCHIVE_SENT_KEY = 'dorothy.backupArchiveSent';
+const ARCHIVE_RESTORE_MAX = 8;
 
 export type Backup = {
   version: 1 | 2;
@@ -72,14 +87,31 @@ export type Backup = {
   todoCandidates?: AppState['todoCandidates'];
   /** 통화 녹음 요약·처리 기록. */
   calls?: callStore.CallData;
-  /** 이 폰에만 있던 작은 설정(비밀 아님): 업무 패턴의 '내 이름', 받아쓰기로 배운 단어장. */
-  device?: { companyOwner?: string; voiceVocab?: unknown };
+  /**
+   * 이 폰에만 있던 작은 설정(비밀 아님): 업무 패턴의 '내 이름', 받아쓰기로 배운 단어장,
+   * 그리고 keys(저장소 칸 이름 → 값): 브리핑 평가·통화 기록·시트 목록·개발 요청 목록·사용료 계기판·미수금 알림 요일.
+   */
+  device?: { companyOwner?: string; voiceVocab?: unknown; keys?: Record<string, unknown> };
+  /** '확인할 기억'(아직 승인 안 한 것). */
+  memoryQueue?: AppState['memoryQueue'];
   /** 회의 녹음 기록(제목·요약·받아쓰기 — 녹음 파일은 크기 때문에 빼고). */
   meetings?: meetings.MeetingsBackup;
 };
 
 /** 저장소 밖에서 따로 저장하는 작은 설정 칸(store.tsx KEYS에 없음). */
 const DEVICE_KEYS = { companyOwner: 'dorothy.companyOwner', voiceVocab: 'dorothy.voiceVocab' } as const;
+/**
+ * 그대로 옮기는 칸(JSON). 복구할 때는 이 폰에 그 칸이 아예 없을 때만 쓴다(이 폰의 것을 덮어쓰지 않는다).
+ * 비밀(토큰·키)이 든 칸은 넣지 않는다.
+ */
+export const COPY_KEYS = [
+  'dorothy.briefFeedback', // 아침 정리 항목 평가(👍/그만) — morningBrief.ts
+  'dorothy.callHistory', // 통화 기록 — calls.ts
+  'dorothy.sheets', // 연결한 구글 시트 목록 — sheets.ts
+  'dorothy.devRequests', // 개발 요청 목록(GitHub에서 받아 둔 것) — devRequest.ts
+  'dorothy.costMeter', // 사용료 계기판(추정)·월 한도 — costMeter.ts
+  RECEIVABLES_WEEKDAY_KEY, // 주간 미수금 알림 요일 — notifications.ts
+] as const;
 
 async function readDeviceSettings(): Promise<Backup['device']> {
   const out: NonNullable<Backup['device']> = {};
@@ -95,6 +127,16 @@ async function readDeviceSettings(): Promise<Backup['device']> {
   } catch (e) {
     logError('backup.read:voiceVocab', e);
   }
+  const keys: Record<string, unknown> = {};
+  for (const k of COPY_KEYS) {
+    try {
+      const raw = await AsyncStorage.getItem(k);
+      if (raw != null) keys[k] = JSON.parse(raw);
+    } catch (e) {
+      logError(`backup.read:${k}`, e);
+    }
+  }
+  if (Object.keys(keys).length) out.keys = keys;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -105,6 +147,16 @@ async function readDeviceSettings(): Promise<Backup['device']> {
 export async function restoreDeviceSettings(b: Backup): Promise<void> {
   const d = b.device;
   if (!d) return;
+  if (d.keys && typeof d.keys === 'object') {
+    for (const k of COPY_KEYS) {
+      if (!(k in d.keys) || d.keys[k] == null) continue;
+      try {
+        if ((await AsyncStorage.getItem(k)) == null) await AsyncStorage.setItem(k, JSON.stringify(d.keys[k]));
+      } catch (e) {
+        logError(`backup.restore:${k}`, e);
+      }
+    }
+  }
   if (d.companyOwner) {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const company: typeof import('./company') = require('./company');
@@ -152,12 +204,53 @@ export function buildBackup(s: AppState, calls?: callStore.CallData | null): Bac
     pricing: s.pricing,
     journal: s.journal ?? [],
     styleProfile: s.styleProfile,
-    chat: chatTail,
-    chatSummary: s.chatSummary ?? '',
+    // 카드번호·비밀번호·인증번호는 드라이브에 올리기 전에 가린다(예전에 가리기 전 저장된 대화도).
+    chat: chatTail.map((t) => {
+      const text = maskText(t.text, { otp: true });
+      return text === t.text ? t : { ...t, text };
+    }),
+    chatSummary: maskText(s.chatSummary ?? '', { otp: true }),
     chatSummaryUpto: Math.max(0, (s.chatSummaryUpto ?? 0) - dropped),
     todoCandidates: s.todoCandidates ?? [],
     calls: calls ?? undefined,
+    memoryQueue: s.memoryQueue ?? [],
   };
+}
+
+/**
+ * 복구할 '확인할 기억'을 지금 줄에 합친다: 이미 기억이 됐거나(memories) 줄에 있는 id는 빼고, 줄 길이 max를 지킨다.
+ * 새로 더한 수와 합친 줄.
+ */
+export function mergeMemoryQueue<T extends { id: string }>(queue: readonly T[], incoming: unknown, memories: readonly { id: string }[], max: number): { merged: T[]; added: number } {
+  const have = new Set([...queue, ...memories].map((x) => x.id));
+  const add: T[] = [];
+  for (const x of Array.isArray(incoming) ? (incoming as T[]) : []) {
+    if (!x || typeof x.id !== 'string' || !x.id || have.has(x.id)) continue;
+    have.add(x.id);
+    add.push(x);
+  }
+  return { merged: [...queue, ...add].slice(-max), added: add.length };
+}
+
+/** 백업에 든 주요 항목 수(복구 전에 보여 주고, 빈 백업을 가려내는 데 쓴다). */
+export function backupCounts(b: Partial<Backup> | null | undefined): { memories: number; tasks: number; followups: number; chat: number; documents: number } {
+  const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  return { memories: n(b?.memories), tasks: n(b?.tasks), followups: n(b?.followups), chat: n(b?.chat), documents: n(b?.documents) };
+}
+
+/** 지킬 것이 없는 상태·백업인지(기억·할 일·회신·대화·문서가 모두 없음). 새 폰·새로 설치한 직후가 이렇다. */
+export function isTrivialBackup(b: Partial<Backup> | Partial<AppState> | null | undefined): boolean {
+  const c = backupCounts(b as Partial<Backup>);
+  return c.memories + c.tasks + c.followups + c.chat + c.documents === 0;
+}
+
+/**
+ * 받아 본 백업들(이름 = 시각순 정렬용) 중 되살릴 것: 가장 최근의 '비어 있지 않은' 백업. 새 폰이 빈 백업을 올려
+ * 가장 최근 파일이 비어 있어도 그 앞의 제대로 된 백업을 고른다. 모두 비었거나 못 읽었으면 null.
+ */
+export function pickRestoreCandidate<T extends { name: string; backup: Partial<Backup> | null }>(list: readonly T[]): T | null {
+  const sorted = [...list].sort((a, b) => b.name.localeCompare(a.name));
+  return sorted.find((x) => x.backup && !isTrivialBackup(x.backup)) ?? null;
 }
 
 /** 저장소 칸 이름(store.tsx의 KEYS와 같아야 한다). 백그라운드에서 React 저장소 없이 상태를 읽을 때 쓴다. */
@@ -190,13 +283,14 @@ const STORED: Partial<Record<keyof AppState, string>> = {
   chatSummary: 'dorothy.chatSummary',
   chatSummaryUpto: 'dorothy.chatSummaryUpto',
   todoCandidates: 'dorothy.todoCandidates',
+  memoryQueue: 'dorothy.memoryQueue',
 };
 
 /**
  * 목록 칸. 읽지 못한 채 백업하면 빈 목록이 올라가고, 복구는 가장 최근 백업을 고르므로 그 빈 백업이 뽑힌다 —
  * 그래서 이 중 하나라도 못 읽었으면 자동 백업을 건너뛴다(다음 기회에 다시).
  */
-const LIST_KEYS = new Set<string>(['memories', 'tasks', 'followups', 'routines', 'sailings', 'expenses', 'todoRooms', 'fxRooms', 'documents', 'journal', 'chat', 'todoCandidates']);
+const LIST_KEYS = new Set<string>(['memories', 'tasks', 'followups', 'routines', 'sailings', 'expenses', 'todoRooms', 'fxRooms', 'documents', 'journal', 'chat', 'todoCandidates', 'memoryQueue']);
 
 /**
  * 백그라운드용: 저장소에서 백업에 필요한 칸만 읽어 상태 모양으로 만든다. 못 읽은 칸은 비워 두고
@@ -221,19 +315,24 @@ export async function readStoredState(failed?: string[]): Promise<AppState> {
   }
   const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
   // 확인을 기다리는 '확인할 기억'(pending)은 아직 기억이 아니다 — 백업에 기억으로 싣지 않는다.
-  const pendingMem = await peekIncoming<AppState['memories'][number] & { pending?: boolean }>('memories')
-    .then((b) => b.items.filter((m) => !m.pending))
+  const incomingMem = await peekIncoming<AppState['memories'][number] & { pending?: boolean }>('memories')
+    .then((b) => b.items)
     .catch(() => []);
+  const pendingMem = incomingMem.filter((m) => !m.pending);
+  // 확인을 기다리는 것은 '확인할 기억' 줄로 싣는다(앱이 합칠 때와 같이).
+  const queuedMem = incomingMem.filter((m) => m.pending).map(({ pending: _p, ...m }) => m);
   const pendingCand = await peekIncoming<AppState['todoCandidates'][number]>('todoCandidates').then((b) => b.items).catch(() => []);
   const pendingStyle = await peekIncomingStyle().catch(() => null);
   const memIds = new Set(arr<{ id: string }>(out.memories).map((m) => m.id));
   const candIds = new Set(arr<{ id: string }>(out.todoCandidates).map((m) => m.id));
+  const queueIds = new Set([...arr<{ id: string }>(out.memoryQueue), ...arr<{ id: string }>(out.memories)].map((m) => m.id));
   const style = (out.styleProfile && typeof out.styleProfile === 'object' ? out.styleProfile : {}) as AppState['styleProfile'];
   return {
     ...out,
     profile: (out.profile as AppState['profile']) ?? { name: '', about: '' },
     memories: [...arr<AppState['memories'][number]>(out.memories), ...pendingMem.filter((m) => !memIds.has(m.id))],
     todoCandidates: [...arr<AppState['todoCandidates'][number]>(out.todoCandidates), ...pendingCand.filter((c) => !candIds.has(c.id))],
+    memoryQueue: [...arr<AppState['memoryQueue'][number]>(out.memoryQueue), ...queuedMem.filter((m) => !queueIds.has(m.id))],
     styleProfile: pendingStyle && pendingStyle.learnedAt > String(style.learnedAt ?? '') ? { ...style, mirror: style.mirror ?? true, ...pendingStyle } : style,
   } as AppState;
 }
@@ -270,6 +369,8 @@ export async function backupToDrive(s?: AppState): Promise<{ name: string; size:
     ...buildBackup(state, await callStore.exportCallData()),
     device: await readDeviceSettings(),
     meetings: (await meetings.exportMeetings()) ?? undefined,
+    // '도로시가 한 일' 기록(activityLog — 적을 때 이미 가림). 복구하지는 않고 보관용.
+    activity: await readActivity().catch(() => []),
   });
   // 파일 이름 시각은 마닐라 기준(정렬용).
   const m = new Date(Date.now() + 8 * 3600_000);
@@ -295,7 +396,78 @@ export async function backupToDrive(s?: AppState): Promise<{ name: string; size:
     },
   );
   if (rotatedOk) await uploadHistoryIfChanged(folderId, account).catch((e) => logError('backup.history', e));
+  await uploadChatArchiveIfChanged(folderId, account, stamp).catch((e) => logError('backup.archive', e));
   return { name: res.name, size: res.size, account };
+}
+
+/** 옛 대화 보관함을 드라이브에 올린다(바뀌었을 때만, 이 폰이 올린 파일만 덮어씀 — ARCHIVE_PREFIX 설명). */
+async function uploadChatArchiveIfChanged(folderId: string, account: string, stamp: string): Promise<void> {
+  const dir = FileSystem.documentDirectory;
+  if (!dir) return;
+  const uri = `${dir}${ARCHIVE_LOCAL}`;
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists || !('size' in info) || !info.size) return;
+  const raw = await AsyncStorage.getItem(ARCHIVE_SENT_KEY).catch(() => null);
+  let sent: Record<string, { id: string; size: number; name: string }> = {};
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) sent = parsed as typeof sent;
+  } catch {
+    sent = {};
+  }
+  const mine = sent[account];
+  if (mine && mine.size === info.size) return;
+  let up: { id: string; size: number } | null = null;
+  let name = mine?.name ?? `${ARCHIVE_PREFIX}${stamp}.json`;
+  if (mine?.id) {
+    // 이 폰이 올렸던 파일이 아직 있으면 그 파일을 고친다. 지워졌으면 새로 올린다.
+    const still = (await google.listDriveFiles(folderId, { nameContains: ARCHIVE_PREFIX, max: 50, email: account })).some((f) => f.id === mine.id);
+    if (still) up = await google.uploadFileUriToDrive({ folderId, name, mimeType: 'application/json', uri, existingId: mine.id, email: account });
+  }
+  if (!up) {
+    name = `${ARCHIVE_PREFIX}${stamp}.json`;
+    up = await google.uploadFileUriToDrive({ folderId, name, mimeType: 'application/json', uri, email: account });
+  }
+  sent[account] = { id: up.id, size: info.size, name };
+  await AsyncStorage.setItem(ARCHIVE_SENT_KEY, JSON.stringify(sent));
+}
+
+function isTurn(x: unknown): x is ChatTurn {
+  const t = x as ChatTurn;
+  return !!t && typeof t === 'object' && typeof t.id === 'string' && !!t.id && (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string';
+}
+
+/**
+ * 드라이브의 옛 대화 보관함 파일(들)을 받아 이 폰 보관함에 합친다(같은 id는 한 번만). 지금 앱에 있는 최근 대화와
+ * 겹치는 턴은 넣지 않는다. 새로 들어간 턴 수. email = 백업을 고른 계정.
+ */
+export async function restoreChatArchive(email: string, live: readonly ChatTurn[] = []): Promise<number> {
+  const folderId = await google.findDriveFolder(FOLDER, email);
+  if (!folderId) return 0;
+  const files = (await google.listDriveFiles(folderId, { nameContains: ARCHIVE_PREFIX, orderBy: 'name desc', max: ARCHIVE_RESTORE_MAX, email })).filter((f) =>
+    f.name.startsWith(ARCHIVE_PREFIX),
+  );
+  if (!files.length) return 0;
+  const liveIds = new Set(live.map((t) => t.id));
+  const byId = new Map<string, ChatTurn>();
+  for (const f of files) {
+    let uri = '';
+    try {
+      uri = await google.downloadDriveFileToTemp(f.id, 'json', email);
+      const parsed: unknown = JSON.parse(await FileSystem.readAsStringAsync(uri));
+      if (Array.isArray(parsed)) for (const t of parsed) if (isTurn(t) && !liveIds.has(t.id) && !byId.has(t.id)) byId.set(t.id, t);
+    } catch (e) {
+      logError('backup.restoreArchive', e);
+    } finally {
+      if (uri) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+    }
+  }
+  if (!byId.size) return 0;
+  const before = new Set((await readChatArchive()).map((t) => t.id));
+  const fresh = [...byId.values()].filter((t) => !before.has(t.id)).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  if (!fresh.length) return 0;
+  await archiveChatTurns(fresh);
+  return fresh.length;
 }
 
 /** 휴대폰에 쌓인 카톡·문자 알림 기록(dorothy-history.jsonl)을 드라이브의 같은 파일로 올린다(크기가 바뀌었을 때만). */
@@ -371,6 +543,9 @@ export function autoBackupIfDue(s?: AppState, held: readonly string[] = []): Pro
         logError('backup.auto', `읽지 못한 칸이 있어 자동 백업을 건너뜀: ${missing.join(', ')}`);
         return;
       }
+      // 새 폰·새로 설치한 직후처럼 지킬 것이 없으면 올리지 않는다: 빈 백업이 '가장 최근 백업'이 되어 복구를 가리지 않게.
+      // 오늘 했다고 적지 않으니, 기억·할 일·대화가 생기면 그날 다시 해 본다.
+      if (shouldSkipAutoBackup(state)) return;
       await backupToDrive(state);
       await AsyncStorage.setItem(DAY_KEY, today);
       await AsyncStorage.removeItem(RETRY_AT_KEY).catch(() => {});
@@ -387,16 +562,35 @@ export function autoBackupIfDue(s?: AppState, held: readonly string[] = []): Pro
   return autoRun;
 }
 
-/** 드라이브 '도로시 백업' 폴더의 가장 최근 백업 파일(드라이브 권한이 있는 모든 계정에서 찾음). 없으면 null. */
-export async function latestBackup(): Promise<{ id: string; name: string; email: string } | null> {
-  return google.newestDriveFileAcrossAccounts(FOLDER, { nameContains: PREFIX, mimeType: 'application/json' });
+/** 자동 백업을 건너뛸 상태인지(지킬 것이 없음). */
+export function shouldSkipAutoBackup(s: Partial<AppState>): boolean {
+  return isTrivialBackup(s);
 }
 
-/** 가장 최근 백업을 내려받아 파싱한다. 없거나 깨졌으면 null. */
-export async function restoreFromDrive(): Promise<Backup | null> {
-  const latest = await latestBackup();
-  if (!latest) return null;
-  const uri = await google.downloadDriveFileToTemp(latest.id, 'json', latest.email);
+export type BackupFile = { id: string; name: string; email: string };
+
+/** 드라이브 '도로시 백업' 폴더의 최근 백업 파일들(연결된 모든 계정에서, 최근 것부터 max개). */
+export async function listBackups(max = 5): Promise<BackupFile[]> {
+  const out: BackupFile[] = [];
+  let lastErr: unknown = null;
+  let reached = false;
+  for (const email of await google.connectedEmails()) {
+    try {
+      const folderId = await google.findDriveFolder(FOLDER, email);
+      reached = true;
+      if (!folderId) continue;
+      const files = await google.listDriveFiles(folderId, { nameContains: PREFIX, mimeType: 'application/json', orderBy: 'name desc', max, email });
+      for (const f of files) if (f.name.startsWith(PREFIX)) out.push({ id: f.id, name: f.name, email });
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!reached && lastErr) throw lastErr;
+  return out.sort((a, b) => b.name.localeCompare(a.name)).slice(0, max);
+}
+
+async function downloadBackup(f: BackupFile): Promise<Backup | null> {
+  const uri = await google.downloadDriveFileToTemp(f.id, 'json', f.email);
   try {
     const text = await FileSystem.readAsStringAsync(uri);
     const data = JSON.parse(text);
@@ -406,6 +600,82 @@ export async function restoreFromDrive(): Promise<Backup | null> {
   } finally {
     await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
   }
+}
+
+export type RestoreCandidate = { file: BackupFile; backup: Backup; counts: ReturnType<typeof backupCounts>; skipped: number };
+
+/**
+ * 되살릴 백업을 고른다: 최근 백업부터 차례로 받아 보고, 비어 있지 않은 첫 백업. skipped = 건너뛴 빈(또는 깨진) 백업 수.
+ * 모두 비었으면 가장 최근 것을 그대로(counts가 0이라 화면이 그렇게 알린다). 백업이 아예 없으면 null.
+ */
+export async function findRestoreCandidate(max = 5): Promise<RestoreCandidate | null> {
+  const files = await listBackups(max);
+  const seen: { name: string; backup: Backup | null; file: BackupFile }[] = [];
+  for (const file of files) {
+    const backup = await downloadBackup(file).catch(() => null);
+    seen.push({ name: file.name, backup, file });
+    if (backup && !isTrivialBackup(backup)) break;
+  }
+  const pick = pickRestoreCandidate(seen) ?? seen.find((x) => x.backup);
+  if (!pick?.backup) return null;
+  return { file: pick.file, backup: pick.backup, counts: backupCounts(pick.backup), skipped: seen.indexOf(pick) };
+}
+
+/** 백업 파일 이름(dorothy-backup-YYYYMMDD-HHMM.json, 마닐라 시각)을 '2026-11-29 21:05'로. 모양이 다르면 이름 그대로. */
+export function backupLabel(name: string): string {
+  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(name);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : name;
+}
+
+/**
+ * 복구 뒤 이 폰의 반복 알림을 되살린 설정에 맞춘다: 아침 정리(시각), 내일 할 일 정리(planHour), 주간 리포트(요일),
+ * 주간 미수금(요일). 켜진 것은 다시 예약, 꺼진 것은 지운다. 실제로 예약한 것의 이름 목록과, 알림 권한이 없어
+ * 못 한 것이 있는지를 돌려준다(화면은 이 결과만 말한다).
+ */
+export async function rearmAfterRestore(s: Pick<AppState, 'briefingHour' | 'planHour' | 'weeklyReportDay'>): Promise<{ armed: string[]; failed: string[] }> {
+  const armed: string[] = [];
+  const failed: string[] = [];
+  const step = async (label: string, on: boolean, arm: () => Promise<boolean>, off: () => Promise<void>) => {
+    try {
+      if (!on) {
+        await off();
+        return;
+      }
+      if (await arm()) armed.push(label);
+      else failed.push(label);
+    } catch (e) {
+      logError(`backup.rearm:${label}`, e);
+      failed.push(label);
+    }
+  };
+  const brief = s.briefingHour;
+  await step(
+    '아침 정리',
+    typeof brief === 'number',
+    async () => {
+      if (!(await ensureNotificationPermission())) return false;
+      // 되살린 시각으로 2주치를 맞춘다. 오늘 알림 글은 기본 글이 되고, 다음에 앱을 열 때(keepBriefingArmed) 오늘 항목으로 바뀐다.
+      return armDailyBriefing(brief as number);
+    },
+    cancelDailyBriefing,
+  );
+  const plan = s.planHour;
+  await step('내일 할 일 정리', typeof plan === 'number', () => scheduleNightlyPlan(plan as number), cancelNightlyPlan);
+  const week = s.weeklyReportDay;
+  await step('주간 리포트', typeof week === 'number', () => scheduleWeeklyReport(week as number, 9), cancelWeeklyReport);
+  const recv = await receivablesWeekday();
+  await step('주간 미수금', recv != null, () => scheduleReceivablesWeekly(recv as number, 9), cancelReceivablesWeekly);
+  return { armed, failed };
+}
+
+/** 드라이브 '도로시 백업' 폴더의 가장 최근 백업 파일(드라이브 권한이 있는 모든 계정에서 찾음). 없으면 null. */
+export async function latestBackup(): Promise<{ id: string; name: string; email: string } | null> {
+  return google.newestDriveFileAcrossAccounts(FOLDER, { nameContains: PREFIX, mimeType: 'application/json' });
+}
+
+/** 되살릴 백업(가장 최근의 비어 있지 않은 것 — findRestoreCandidate)을 내려받아 파싱한다. 없거나 깨졌으면 null. */
+export async function restoreFromDrive(): Promise<Backup | null> {
+  return (await findRestoreCandidate())?.backup ?? null;
 }
 
 /** 백업 안의 통화 요약·처리 기록을 되살린다(앱 저장소 밖 파일이라 따로). 새로 생긴 요약 수. */
