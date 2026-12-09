@@ -42,7 +42,7 @@ function ChatHeader() {
     <View style={[styles.head, { paddingTop: insets.top + 4, backgroundColor: t.bg }]}>
       <MenuButton />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={{ color: t.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 }} numberOfLines={1}>
+        <Text style={{ color: t.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3, fontFamily: t.font }} numberOfLines={1}>
           도로시
         </Text>
         {scope ? (
@@ -86,7 +86,7 @@ function BackToChat() {
       style={{ flexDirection: 'row', alignItems: 'center', gap: 2, paddingLeft: 8, paddingRight: 6, paddingVertical: 4 }}
     >
       <AIcon name="back" size={24} color={t.text} />
-      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700' }}>대화</Text>
+      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', fontFamily: t.font }}>대화</Text>
     </Pressable>
   );
 }
@@ -129,7 +129,7 @@ export function ANavigator() {
         })}
         screenOptions={{
           headerStyle: { backgroundColor: theme.bg },
-          headerTitleStyle: { color: theme.text, fontWeight: '800', fontSize: 18, letterSpacing: -0.3 },
+          headerTitleStyle: { color: theme.text, fontWeight: '800', fontSize: 18, letterSpacing: -0.3, fontFamily: theme.font },
           headerShadowVisible: false,
           sceneStyle: scene,
           headerLeft: () => <BackToChat />,

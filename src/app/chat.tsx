@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Image, Keyboard, LayoutAnimation, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, UIManager, View } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ImagePicker from 'expo-image-picker';
@@ -47,6 +47,7 @@ import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 
 import { Input } from '../components/ui';
+import { Mascot, PixelFrame } from '../components/pixel';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { RichMessage } from '../components/RichMessage';
 
@@ -120,6 +121,17 @@ function greetLine(name: string): string {
 
 export default function Chat() {
   const t = useTheme();
+  // 도트 스킨: 둥근 버튼을 네모로, 도로시 말 왼쪽엔 고른 캐릭터 얼굴(설정 → 화면 꾸미기).
+  const sq = t.pixel ? { borderRadius: 0 } : null;
+  const withFace = (mine: boolean, node: ReactNode) =>
+    t.pixel && !mine ? (
+      <View style={styles.faceRow}>
+        <Mascot size={28} framed />
+        {node}
+      </View>
+    ) : (
+      node
+    );
   const { state, actions, getState, loaded } = useStore();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1131,7 +1143,20 @@ export default function Chat() {
 
   /** 말풍선 하나(목록과 메뉴에 띄우는 사본이 같이 쓴다). */
   const bubble = (item: ChatTurn, flash = false) =>
-    item.role === 'user' ? (
+    t.pixel ? (
+      // 도트 스킨: 계단 모서리 상자(눌러서 반짝일 땐 테두리를 강조색으로).
+      <PixelFrame
+        fill={item.role === 'user' ? t.userBubble : t.assistantBubble}
+        edge={flash ? t.accent : undefined}
+        outerStyle={{ maxWidth: '100%' }}
+        style={styles.pixelBubble}
+      >
+        {item.replyTo ? <QuoteBar reply={item.replyTo} onLight={item.role === 'user'} /> : null}
+        {item.role === 'user'
+          ? <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22, fontFamily: t.bodyFont }}>{item.text}</Text>
+          : <RichMessage text={item.text} color={t.text} />}
+      </PixelFrame>
+    ) : item.role === 'user' ? (
       <View style={[styles.bubble, { maxWidth: '100%', backgroundColor: t.userBubble }, flash && { borderWidth: 2, borderColor: t.accent }]}>
         {item.replyTo ? <QuoteBar reply={item.replyTo} onLight /> : null}
         <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22 }}>{item.text}</Text>
@@ -1237,9 +1262,10 @@ export default function Chat() {
           ) : null}
         {visibleChat.length === 0
           ? <View style={styles.empty}>
-            <Text style={[styles.emptyTitle, { color: t.text }]}>{greetLine(state.profile.name)}</Text>
-            <Text style={[styles.emptySub, { color: t.subtext }]}>무엇을 도와드릴까요?</Text>
-            <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19 }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>
+            <Mascot size={96} />
+            <Text style={[styles.emptyTitle, { color: t.text, fontFamily: t.font }]}>{greetLine(state.profile.name)}</Text>
+            <Text style={[styles.emptySub, { color: t.subtext, fontFamily: t.bodyFont }]}>무엇을 도와드릴까요?</Text>
+            <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19, fontFamily: t.bodyFont }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>
             {/* 미리 써 둔 제안 칩은 두지 않는다(실수로 눌리던 문제). 제안은 아래 한 줄 + [적용] 버튼으로만. */}
           </View>
           : visibleChat.map((item) => {
@@ -1248,12 +1274,13 @@ export default function Chat() {
           // 말풍선 아래 버튼 줄은 없다: 말풍선을 길게 누르면(카톡처럼) 복사·글자 선택·답장… 팝업 메뉴가 뜬다.
           // 도로시가 먼저 써 둔 답장·재촉 초안(cards)은 말풍선 아래 화면 폭으로(보내기는 사장님이 눌러야만).
           const cards = mine ? null : draftCards(item);
-          const node = (
-            <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: mine ? '86%' : '92%' }}>
+          const node = withFace(
+            mine,
+            <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: mine ? '86%' : '92%', flexShrink: 1 }}>
               <LongPressBubble onOpen={(rect, touchY) => openMenu(item, rect, touchY)} canOpen={canOpenMenu}>
                 {bubble(item, flashId === item.id)}
               </LongPressBubble>
-            </View>
+            </View>,
           );
           return cards ? <View style={{ gap: 6 }}>{node}{cards}</View> : node;
         })();
@@ -1264,7 +1291,14 @@ export default function Chat() {
               );
             })}
         <View style={{ gap: 8 }}>
-            {streaming ? (
+            {streaming && t.pixel ? (
+              withFace(false,
+                <PixelFrame fill={t.assistantBubble} outerStyle={{ flexShrink: 1, maxWidth: '92%' }} style={styles.pixelBubble}>
+                  <InBubble>
+                    <RichMessage text={`${streaming} ${t.cursor}`} color={t.text} streaming />
+                  </InBubble>
+                </PixelFrame>)
+            ) : streaming ? (
               // 흘러나오는 중인 답은 길게 눌러도 메뉴가 없다(다 쓰면 메뉴가 생김). 글자 선택도 끈다.
               <View style={[styles.bubble, { alignSelf: 'flex-start', backgroundColor: t.assistantBubble, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
                 <InBubble>
@@ -1466,13 +1500,13 @@ export default function Chat() {
         </View>
       )}
       <View style={[styles.composer, { borderTopColor: t.border, backgroundColor: t.bg }]}>
-        <View style={[styles.pill, { backgroundColor: t.card, borderColor: t.border }]}>
+        <View style={[styles.pill, { backgroundColor: t.card, borderColor: t.border }, t.pixel && { borderRadius: 0, borderWidth: 2, borderColor: t.edge }]}>
           {/* ＋ 첨부: 사진/카메라 */}
           <Pressable
             onPress={plusMenu}
             disabled={busy || micActive}
             accessibilityLabel="첨부"
-            style={[styles.round, { backgroundColor: t.bg, opacity: busy || micActive ? 0.4 : 1 }]}
+            style={[styles.round, sq, { backgroundColor: t.bg, opacity: busy || micActive ? 0.4 : 1 }]}
           >
             <Text style={{ fontSize: 22, color: t.text, marginTop: -2 }}>＋</Text>
           </Pressable>
@@ -1523,12 +1557,12 @@ export default function Chat() {
           </View>
           {/* 오른쪽: 생성 중 ⏹ 정지 · 듣는 중 ⏹ 멈춤 · 글이 있으면 ↑ 전송 · 비어 있으면 🎤 받아쓰기 */}
           {busy ? (
-            <Pressable onPress={stop} accessibilityLabel="정지" style={[styles.round, { backgroundColor: t.danger }]}>
+            <Pressable onPress={stop} accessibilityLabel="정지" style={[styles.round, sq, { backgroundColor: t.danger }]}>
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : listening && !standby ? (
             // 듣는 중: 탭하면 멈춘다(받아쓰기·꾹 누르기·홈에서 연 듣기 모두, 모은 말이 입력칸에 들어가 고칠 수 있음).
-            <Pressable onPress={() => { tap(); voice.stopAny(); }} accessibilityLabel="듣기 멈춤" style={[styles.round, { backgroundColor: t.danger }]}>
+            <Pressable onPress={() => { tap(); voice.stopAny(); }} accessibilityLabel="듣기 멈춤" style={[styles.round, sq, { backgroundColor: t.danger }]}>
               <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: '#fff' }} />
             </Pressable>
           ) : draft.trim() || images.length > 0 || files.length > 0 || !canListen ? (
@@ -1536,7 +1570,7 @@ export default function Chat() {
               onPress={() => { tap(); sendDraft(); }}
               disabled={micActive || (!draft.trim() && images.length === 0 && files.length === 0)}
               accessibilityLabel="전송"
-              style={[styles.round, { backgroundColor: t.accent, opacity: micActive || (!draft.trim() && images.length === 0 && files.length === 0) ? 0.4 : 1 }]}
+              style={[styles.round, sq, { backgroundColor: t.accent, opacity: micActive || (!draft.trim() && images.length === 0 && files.length === 0) ? 0.4 : 1 }]}
             >
               <Text style={{ color: t.accentText, fontSize: 18, fontWeight: '800', marginTop: -1 }}>↑</Text>
             </Pressable>
@@ -1546,7 +1580,7 @@ export default function Chat() {
               onPress={() => { if (!standby && !listening) { tap(); voice.dictateStart({ idle: TAP_DICTATE_IDLE }); } }}
               disabled={standby}
               accessibilityLabel="받아쓰기"
-              style={[styles.round, { backgroundColor: t.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border, opacity: standby ? 0.4 : 1 }]}
+              style={[styles.round, sq, { backgroundColor: t.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border, opacity: standby ? 0.4 : 1 }]}
             >
               <Text style={{ fontSize: 18 }}>🎤</Text>
             </Pressable>
@@ -1589,6 +1623,8 @@ const styles = StyleSheet.create({
   emptySub: { fontSize: 16, fontWeight: '600', marginTop: -2, marginBottom: 2 },
   chip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
   bubble: { maxWidth: '86%', borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
+  pixelBubble: { paddingHorizontal: 13, paddingVertical: 10 },
+  faceRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
   carryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth },
   sheetWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: { maxHeight: '80%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 14 },
