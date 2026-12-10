@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Mascot } from '../components/pixel';
@@ -77,10 +77,10 @@ export default function Approvals() {
       {g.drafts.length ? (
         <Group title="✉️ 보낼 초안" count={g.drafts.length}>
           {g.drafts.map((d) => (
-            <Item key={d.key} title={`${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`} sub={`${ago(d.createdAt)} · "${d.preview}"`}>
+            <DraftItem key={d.key} d={d}>
               <Act label="대화에서 보내기" primary onPress={() => openDraft(d)} />
               <Act label="안 보냄" onPress={() => dropDraft(d)} />
-            </Item>
+            </DraftItem>
           ))}
         </Group>
       ) : null}
@@ -155,6 +155,42 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
   );
 }
 
+/**
+ * 2026-12-10 #224 - 보낼 초안 카드: 제목 → 회색 상대 원문(누르면 접기/펼치기, 없으면 '원문 없음') → 도로시 답장 문구 → 버튼.
+ * 상대가 무슨 말을 했는지 보고 승인하게.
+ */
+function DraftItem({ d, children }: { d: DraftApproval; children: ReactNode }) {
+  const t = useTheme();
+  const [open, setOpen] = useState(false);
+  const title = `${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
+  const long = d.original.split('\n').length > 2 || d.original.length > 90;
+  return (
+    <Card style={{ gap: 8, padding: 14 }}>
+      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', lineHeight: 21, fontFamily: t.font }}>{title}</Text>
+      <Pressable
+        onPress={() => long && setOpen((v) => !v)}
+        disabled={!long}
+        accessibilityRole={long ? 'button' : undefined}
+        accessibilityLabel={long ? `${d.originalLabel} ${open ? '접기' : '펼치기'}` : undefined}
+        style={[styles.quote, { borderColor: t.border, backgroundColor: t.bg }]}
+      >
+        <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700', fontFamily: t.font }}>
+          {d.originalLabel}
+          {long ? (open ? ' ▲' : ' ▼') : ''}
+        </Text>
+        <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 19, fontFamily: t.bodyFont }} numberOfLines={open ? undefined : 2}>
+          {d.original || '원문 없음'}
+        </Text>
+      </Pressable>
+      <Text style={{ color: t.text, fontSize: 14, lineHeight: 20, fontFamily: t.bodyFont }} numberOfLines={4}>
+        {d.preview}
+      </Text>
+      <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>{ago(d.createdAt)} 준비</Text>
+      <View style={styles.acts}>{children}</View>
+    </Card>
+  );
+}
+
 function Act({ label, onPress, primary = false }: { label: string; onPress: () => void; primary?: boolean }) {
   const t = useTheme();
   return (
@@ -179,5 +215,6 @@ const styles = StyleSheet.create({
   groupHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
   groupTitle: { fontSize: 13, fontWeight: '800' },
   acts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quote: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, gap: 2 },
   act: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 9, minHeight: 40, justifyContent: 'center' },
 });

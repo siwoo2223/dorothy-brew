@@ -13,7 +13,20 @@ import { sameName } from './waiting';
 
 export const DRAFT_TTL_MS = 48 * 3600_000;
 
-export type DraftApproval = { kind: 'draft'; key: string; turnId: string; draft: ChatDraft; who: string; preview: string; nudge: boolean; createdAt: number };
+export type DraftApproval = {
+  kind: 'draft';
+  key: string;
+  turnId: string;
+  draft: ChatDraft;
+  who: string;
+  preview: string;
+  nudge: boolean;
+  createdAt: number;
+  /** #224: 카드 위쪽 회색 줄. 답장이면 상대 원문, 재촉이면 무엇을 받을지. 찾지 못하면 ''(화면에 '원문 없음'). */
+  original: string;
+  /** original의 머리말('상대 원문' / '받을 것'). */
+  originalLabel: string;
+};
 export type LateApproval = { kind: 'late'; key: string; id: string; who: string; what: string; dueAt: number };
 export type CandApproval = { kind: 'cand'; key: string; id: string; title: string; who: string; dueAt?: string; from: string };
 export type MemApproval = { kind: 'mem'; key: string; id: string; category: string; content: string };
@@ -49,7 +62,12 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
       } else if (who && !openAwaiting.some((f) => sameName(f.who, who))) continue; // 재촉할 것을 이미 받음
       if (nudge && who) nudged.push(who);
       const body = d.kind === 'gmail' ? `${d.subject} — ${d.body}` : d.kind === 'kakao' ? d.text : '';
-      drafts.push({ kind: 'draft', key: `d-${turn.id}-${d.id}`, turnId: turn.id, draft: d, who, preview: clip(body, 90), nudge, createdAt: at });
+      // 재촉 초안은 상대 원문이 아니라 사장님이 기다리는 것을 보여 준다(그 상대의 열린 받을 것).
+      const owed = nudge ? openAwaiting.find((f) => sameName(f.who, who)) : undefined;
+      const quote = String(d.quote ?? '').trim();
+      const original = quote || (owed ? `${owed.what}${owed.dueNote ? ` (${owed.dueNote})` : ''}` : '');
+      const originalLabel = quote || !owed ? '상대 원문' : '받을 것';
+      drafts.push({ kind: 'draft', key: `d-${turn.id}-${d.id}`, turnId: turn.id, draft: d, who, preview: clip(body, 160), nudge, createdAt: at, original, originalLabel });
     }
   }
   drafts.sort((a, b) => a.createdAt - b.createdAt); // 오래 기다린 것부터

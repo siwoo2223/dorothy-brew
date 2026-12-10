@@ -67,6 +67,19 @@ const sameText = (a: string, b: string) => {
   return x.length >= 2 && (x === y || (x.length > 12 && (x.startsWith(y.slice(0, 40)) || y.startsWith(x.slice(0, 40)))));
 };
 
+// ───────────── 광고방 제외 목록(#222) ─────────────
+export const AD_ROOMS_KEY = 'dorothy.adRooms';
+/** 사장님이 설정에서 넣은 '광고방 제외 목록'(방 이름 일부). 회신 대기·확인 요약·초안에서 뺀다. */
+export async function readAdRooms(): Promise<string[]> {
+  const v = await readJson<unknown>(AD_ROOMS_KEY, []);
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+}
+export async function saveAdRooms(rooms: string[]): Promise<string[]> {
+  const clean = Array.from(new Set(rooms.map((r) => String(r ?? '').trim()).filter(Boolean))).slice(0, 100);
+  await AsyncStorage.setItem(AD_ROOMS_KEY, JSON.stringify(clean));
+  return clean;
+}
+
 // ───────────── 백그라운드: 회신 대기·받을 것 ─────────────
 export type WaitingCtx = {
   /** 백그라운드가 읽은 최소 상태(키·두뇌). */
@@ -125,12 +138,13 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
     const since = now - w.MAX_WAIT_AGE_MS;
     const watch = notif && inbox.replyWatchGranted();
     unverified = notif && !watch;
-    const [phoneMsgs, sends, replies, seen, fxRooms] = await Promise.all([
+    const [phoneMsgs, sends, replies, seen, fxRooms, adRooms] = await Promise.all([
       notif ? inbox.getMessages(since, 800).catch(() => []) : Promise.resolve([]),
       readDorothySends(since),
       watch ? inbox.getSentReplies(since, 400).catch(() => []) : Promise.resolve([]),
       watch ? inbox.getSeenRooms(since, 400) : Promise.resolve([]),
       readJson<string[]>('dorothy.fxRooms', []).then((v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])),
+      readAdRooms(),
     ]);
     const msgs = [...phoneMsgs, ...(office ? officeInbox.toMessages(office.items).filter((m) => m.time >= since) : [])];
     const handled = office?.handled ?? [];
@@ -141,7 +155,7 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
       w.findWaitingRooms(msgs, {
         now,
         skipApps: ['문자'],
-        skipRooms: fxRooms,
+        skipRooms: [...fxRooms, ...adRooms],
         isTagged: (k) => !!tags[k],
         alreadyAlerted: (k, t) => alerted[k] === t,
         ownText: (room, text) => sends.some((s) => s.kind === 'kakao' && w.sameName(s.to, room) && sameText(s.text, text)),
@@ -210,7 +224,7 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
 
   const drafts: ChatDraft[] = [];
   replyRooms.forEach(({ r, draft }, i) => {
-    if (draft && r.app !== officeInbox.OFFICE_VIBER_APP) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id });
+    if (draft && r.app !== officeInbox.OFFICE_VIBER_APP) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id, quote: w.quoteOf(r.recent, r.group) || undefined });
   });
   const nudgeItems: w.NudgeItem[] = nudges.map((f, i) => {
     const draft = answer.nudges.find((x) => x.id === `N${i + 1}`)?.draft ?? '';
