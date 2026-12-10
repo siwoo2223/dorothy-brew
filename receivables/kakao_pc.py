@@ -671,14 +671,21 @@ class Win32KakaoDriver:
         for i in range(self.max_open_tries):
             opened = _process_windows(pid)
             _post_key(results, win32con.VK_RETURN)
-            new = _wait_new_window(opened, main, pid, timeout=2.0)
+            new = _wait_new_window(opened, main, pid, timeout=4.0)  # 2026-12-10 2초 → 4초
             if not new:  # 목록에 직접 보낸 키가 안 먹으면 실제 키로 (카톡 메인 창이 맨 앞일 때만)
                 _focus(main)
                 if win32gui.GetForegroundWindow() == main:
                     _press(win32con.VK_RETURN)
-                    new = _wait_new_window(opened, main, pid, timeout=2.0)
+                    new = _wait_new_window(opened, main, pid, timeout=4.0)
             if not new:
-                self._log(f"{i + 1}번째 줄: 창이 열리지 않음")
+                # 2026-12-10 'KF - 최우찬 (마닐라)' 가 하루 세 번 "창이 열리지 않음"(바로 다시 하면 열림).
+                # 그 방 창이 이미 있으면 카톡은 새 창 대신 있던 창을 앞으로 가져오므로 그 창을 쓴다.
+                existing = self._existing_chat(pid, name, main)
+                if existing:
+                    self._log(f"{i + 1}번째 줄: 새 창 대신 이미 있던 '{win32gui.GetWindowText(existing)}' 창을 씀")
+                    return existing, tried
+                self._log(f"{i + 1}번째 줄: 창이 열리지 않음 (화면을 logs/inbox_debug 에 남김)")
+                self._debug_shot(main, "open_fail")
                 break
             title = win32gui.GetWindowText(new[0]).strip()
             self._log(f"{i + 1}번째 줄 열림: '{title}'")
@@ -694,6 +701,41 @@ class Win32KakaoDriver:
             _post_key(results, win32con.VK_DOWN)
             time.sleep(0.3)
         return 0, tried
+
+    def _existing_chat(self, pid: int, name: str, main: int) -> int:
+        """같은 이름의 채팅방 창이 이미 있으면(숨김·최소화 포함) 보이게 해서 돌려준다. 없으면 0."""
+        win32api, win32con, win32gui = self._w()
+        import win32process
+
+        found: list[int] = []
+
+        def visit(h, _):
+            if h != main and win32process.GetWindowThreadProcessId(h)[1] == pid \
+                    and same_title(win32gui.GetWindowText(h).strip(), name):
+                found.append(h)
+            return True
+        win32gui.EnumWindows(visit, None)
+        for h in found:
+            try:
+                if not win32gui.IsWindowVisible(h) or win32gui.IsIconic(h):
+                    win32gui.ShowWindow(h, win32con.SW_RESTORE)
+                    time.sleep(0.4)
+                if win32gui.IsWindowVisible(h):
+                    return h
+            except Exception:
+                continue
+        return 0
+
+    def _debug_shot(self, main: int, label: str) -> None:
+        """방을 못 열었을 때 카톡 메인 창을 찍어 둔다(원인 확인용, kakao_inbox.save_debug 와 같은 폴더·보관 규칙)."""
+        try:
+            _, _, win32gui = self._w()
+            from PIL import ImageGrab
+
+            from .kakao_inbox import save_debug
+            save_debug(label, ImageGrab.grab(bbox=win32gui.GetWindowRect(main), all_screens=True), [])
+        except Exception:
+            pass
 
     # ── KakaoDriver 구현 ──
     def open_chat(self, name: str, tab: str | None = None):
