@@ -18,7 +18,13 @@ Leo 요청: "받지 않은 파일까지 전부 다 받아서 정리" / "새벽 1
   - 받은 뒤: 새로 생긴 파일이 드라이브에 이름·크기까지 똑같이 있으면 방금 받은 사본만 지운다(안전장치).
   - 한 번 받은 카드(방|이름|유효기간)는 ledger 에 남겨 다음 밤에 다시 고르지 않는다(유효기간이 지나면 지운다).
 
-사진/동영상 탭은 카드에 글자가 없어 유효기간·저장 여부를 못 읽어서 아직 하지 않는다.
+사진/동영상 탭(2026-12-10 Leo "사진/동영상 탭도 받게 해줘"): 썸네일만 있고 이름·크기·유효기간 글자가 없다.
+  - 탭 오른쪽 위 전체 개수('90개')를 방마다 기억(photo_counts)하고, 다음 밤에는 늘어난 만큼만 맨 위(최신)부터 고른다.
+    처음 보는 방은 최근 FIRST_PHOTOS_MAX 장까지. 유효기간이 지난 것은 '실패'로만 센다.
+  - 썸네일 위치는 그림에서 찾는다: 썸네일은 연회색 테두리(밝기 ~230)가 있는 122px 네모, 배경은 흰색(255).
+    내릴 때는 앞 화면과 줄 밝기를 맞춰 얼마나 내려갔는지 재서 같은 썸네일을 두 번 세지 않는다.
+  - 받은 이름은 KakaoTalk_YYYYMMDD_HHMMSSmmm.png(보낸 시각) → 받은 뒤 드라이브와 이름·크기로 대조해 중복은 지운다.
+  - 탭 글자 '사진/동영상 파일 링크'는 OCR 에서 한 줄로 붙어 나온다 → 줄 시작 x 에서 떨어진 거리로 누른다(tab_point).
 순수 함수(parse_cards, cards_to_get, parse_save_result, find_text)는 tests/test_drawer_files.py.
 """
 from __future__ import annotations
@@ -39,6 +45,11 @@ STATE_FILE = ROOT / "logs" / "drawer_files.json"
 DRAWER_TITLE = "채팅방 서랍"
 MAX_ROOM_PAGES = 120
 MAX_CARD_PAGES = 15
+FIRST_PHOTOS_MAX = 200  # 처음 보는 방에서 고를 최근 사진 수(그보다 오래된 것은 대개 유효기간이 지남)
+PHOTO_MARGIN = 3  # 늘어난 수보다 더 받을 장수(같은 날 지운 사진이 있으면 개수가 덜 늘어 놓칠 수 있어서 - 2026-12-10)
+PHOTO_BATCH = 50  # 한 번에 ↓ 할 사진 수
+THUMB_PITCH, THUMB_SIZE = 132, 122  # 사진 칸 간격·크기(이 PC 100% 배율에서 잰 값)
+TAB_OFFSETS = {"사진": 35, "파일": 103, "링크": 149}  # 탭 줄 시작 x 에서 각 탭 가운데까지
 
 # 서랍 창 안 위치(창 왼쪽 위 기준, 2026-12-10 이 PC 화면에서 잰 값). 글자 인식으로 못 찾을 때만 쓴다.
 DOWNLOAD_FROM_RIGHT, DOWNLOAD_FROM_BOTTOM = 40, 31  # 아래 막대의 ↓
@@ -48,6 +59,7 @@ EXPIRE_RE = re.compile(r"유\s*효\s*기\s*간\D*(\d{4})\s*[-.]\s*(\d{1,2})\s*[-
 RESULT_RE = re.compile(r"완료\D*(\d+)\D+실패\D*(\d+)")
 SIZE_RE = re.compile(r"([0-9SOoIl|]+(?:[.,][0-9SOoIl|]+)?)\s*([KMG]?B)\b", re.I)
 DRIVE_ROOT = Path(r"G:\내 드라이브")
+PHOTOS_ON = os.getenv("KF_NIGHT_DRAWER_PHOTOS", "1").strip() not in ("0", "false", "끔", "")
 
 
 @dataclass
@@ -173,6 +185,81 @@ def parse_save_result(text: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+COUNT_RE = re.compile(r"^(\d[\d,]*)\s*개$")
+
+
+def tab_point(lines, which: str, max_y: float) -> tuple[float, float] | None:
+    """'사진/동영상 파일 링크' 한 줄(또는 따로 읽힌 탭 글자)에서 which 탭을 누를 화면 위치."""
+    for ln in lines:
+        t = ln.text.strip()
+        if ln.y >= max_y:
+            continue
+        if t.startswith("사진") and ("파일" in t or "링크" in t):
+            return ln.x + TAB_OFFSETS[which], ln.y + ln.h / 2
+    for ln in lines:  # 탭 글자가 따로 읽힌 경우
+        if ln.y < max_y and ln.text.strip().startswith(which):
+            return ln.x + ln.w / 2, ln.y + ln.h / 2
+    return None
+
+
+def tab_count(lines, max_y: float) -> int | None:
+    """탭 줄 오른쪽 끝의 전체 개수('90개')."""
+    found = [ln for ln in lines if ln.y < max_y and COUNT_RE.match(ln.text.strip())]
+    if not found:
+        return None
+    ln = max(found, key=lambda x: x.x)
+    return int(COUNT_RE.match(ln.text.strip()).group(1).replace(",", ""))
+
+
+def find_thumbs(gray, size: int = THUMB_SIZE, pitch: int = THUMB_PITCH, cols: int = 3) -> list[tuple[int, int]]:
+    """사진 칸 그림(흑백 numpy 배열, 칸 왼쪽 위 = 0,0)에서 다 보이는 썸네일들의 (칸 번호, 위 y). 위→아래, 왼→오른 순."""
+    import numpy as np
+    h, w = gray.shape
+    out: list[tuple[int, int]] = []
+    for c in range(cols):
+        x0 = c * pitch
+        if x0 + size > w:
+            break
+        # 가운데가 흰 썸네일(영수증 사진 등)도 있어 속 내용이 아니라 왼쪽·오른쪽 테두리 세로줄로 찾는다.
+        left = gray[:, x0: x0 + 3].min(axis=1)
+        right = gray[:, x0 + size - 3: x0 + size].min(axis=1)
+        rows = (left < 250) & (right < 250)
+        y = 0
+        while y < h:
+            if rows[y]:
+                start = y
+                while y < h and rows[y]:
+                    y += 1
+                if size - 12 <= y - start <= size + 12 and start > 0 and y < h:  # 위아래가 잘리지 않은 것만
+                    out.append((c, start))
+            else:
+                y += 1
+    return sorted(out, key=lambda t: (t[1] // 20, t[0]))
+
+
+def thumb_selected(gray, col: int, top: int, size: int = THUMB_SIZE, pitch: int = THUMB_PITCH) -> bool:
+    """이미 골라진(체크된) 썸네일인지. 골라지면 네 변에 굵은 검은 테두리가 생긴다.
+    휴대폰 캡처처럼 좌우만 검은 사진도 있어 네 변이 모두 검을 때만 골라진 것으로 본다."""
+    x, t, o, m = col * pitch, top, 1, 5
+    sides = [gray[t + m:t + size - m, x + o], gray[t + m:t + size - m, x + size - 1 - o],
+             gray[t + o, x + m:x + size - m], gray[t + size - 1 - o, x + m:x + size - m]]
+    return all(len(sd) and float((sd < 100).mean()) >= 0.95 for sd in sides)
+
+
+def measure_shift(prev, new, min_overlap: int = 120) -> int | None:
+    """앞 화면(prev)과 내린 뒤 화면(new)의 줄 밝기를 맞춰 몇 px 내려갔는지. 못 맞추면 None."""
+    import numpy as np
+    a = prev.mean(axis=1)
+    b = new.mean(axis=1)
+    n = min(len(a), len(b))
+    best, best_s = None, None
+    for s in range(0, n - min_overlap):
+        d = float(np.abs(a[s:n] - b[:n - s]).mean())
+        if best is None or d < best:
+            best, best_s = d, s
+    return best_s if best is not None and best < 2.0 else None
+
+
 def find_text(lines, word: str, max_y: float | None = None):
     """OCR 줄 가운데 글자가 word 와 같은 첫 줄(탭 이름 찾기)."""
     for ln in lines:
@@ -196,7 +283,8 @@ class DrawerState:
         if self.data.get("day") != day.isoformat():
             ledger = {k: v for k, v in self.data.get("ledger", {}).items() if v >= day.isoformat()}  # 유효기간 지난 기록 지움
             self.data = {"day": day.isoformat(), "done": [], "finished": False, "got": 0, "failed": 0,
-                         "dup": 0, "skipped_have": 0, "ledger": ledger}
+                         "dup": 0, "skipped_have": 0, "ledger": ledger,
+                         "photo_counts": self.data.get("photo_counts", {}), "photos_got": 0, "photos_failed": 0}
         return self.data
 
     def save(self) -> None:
@@ -338,6 +426,125 @@ def remove_duplicates(before: dict[Path, int], after: dict[Path, int], index: Dr
     return removed, kept
 
 
+def _go_tab(drawer: int, which: str, guard) -> int | None:
+    """서랍 오른쪽의 which 탭('사진'|'파일')을 누르고, 그 탭의 전체 개수를 돌려준다."""
+    import win32gui
+    _lst, pane = _parts(drawer)
+    pane_top = win32gui.GetWindowRect(pane)[1]
+    wl, (l, t, _r, _b) = _ocr(drawer)
+    pt = tab_point(wl, which, pane_top) or (l + 284 + TAB_OFFSETS[which], t + 197)  # 못 읽으면 잰 위치
+    _front(drawer)
+    _click(*pt)
+    time.sleep(1.2)
+    guard.mark()
+    wl, _r2 = _ocr(drawer)
+    return tab_count(wl, win32gui.GetWindowRect(_parts(drawer)[1])[1])
+
+
+def _pane_gray(pane: int):
+    import numpy as np
+    import win32gui
+
+    from .kakao_inbox import _capture_window
+    r = win32gui.GetWindowRect(pane)
+    img = _capture_window(pane)
+    if img is None:
+        from PIL import ImageGrab
+        img = ImageGrab.grab(bbox=r, all_screens=True)
+    return np.asarray(img.convert("L")).astype(np.int16), r
+
+
+def room_photos(drawer: int, guard, log, room: str, index: "DriveIndex", night: dict,
+                folders: list[Path]) -> tuple[int, int]:
+    """사진/동영상 탭에서 새로 늘어난 만큼 맨 위부터 골라 ↓(PHOTO_BATCH 장씩). 반환 (새로 남긴 수, 실패 수)."""
+    import win32gui
+
+    from .kakao_names import _scroll
+    count = _go_tab(drawer, "사진", guard)
+    if not count:
+        return 0, 0
+    counts = night.setdefault("photo_counts", {})
+    last = counts.get(room)
+    want = (count - last + PHOTO_MARGIN if count > last else 0) if last is not None else min(count, FIRST_PHOTOS_MAX)
+    want = min(want, count)
+    if want <= 0:
+        counts[room] = count  # 지워져서 줄어든 경우도 지금 수로
+        return 0, 0
+    _lst, pane = _parts(drawer)
+    for _ in range(30):
+        _scroll(pane, 10)  # 맨 위(최신)로
+    time.sleep(0.8)
+    kept_total, failed_total, picked, batch = 0, 0, 0, 0
+    all_read = True  # 결과 창을 모두 읽었을 때만 개수를 기억(못 읽었으면 다음 밤에 다시)
+    seen: set[tuple[int, int]] = set()  # (칸, 내용 위치 y) - 내린 만큼 더해 같은 썸네일을 다시 세지 않음
+    offset = 0
+    prev = None
+    for _page in range(200):
+        guard.check()
+        gray, (pl, pt, pr, pb) = _pane_gray(pane)
+        if prev is not None:
+            s = measure_shift(prev, gray)
+            if s is None:  # 부드럽게 내려가는 중에 찍혔을 수 있어 한 번 더
+                time.sleep(0.6)
+                gray, (pl, pt, pr, pb) = _pane_gray(pane)
+                s = measure_shift(prev, gray)
+            if s is None or s == 0:
+                break  # 더 내려가지 않음(끝) 또는 못 맞춤
+            offset += s
+        prev = gray
+        for c, top in find_thumbs(gray):
+            key = (c, (offset + top) // 20)
+            if key in seen:
+                continue
+            seen.add(key)
+            if picked >= want:
+                break
+            if not thumb_selected(gray, c, top):  # 이미 골라진 걸 다시 누르면 선택이 풀린다
+                _front(drawer)
+                _click(pl + c * THUMB_PITCH + 16, pt + top + 14)
+                guard.mark()
+            picked += 1
+            batch += 1
+            time.sleep(0.25)
+        if batch >= PHOTO_BATCH or (picked >= want and batch):
+            k, f, ok = _download_selected(drawer, guard, log, index, folders, batch)
+            kept_total, failed_total, batch, all_read = kept_total + k, failed_total + f, 0, all_read and ok
+            _lst, pane = _parts(drawer)
+            prev = None  # 받은 뒤 화면이 바뀌었을 수 있으니 다시 잼
+            gray, _r = _pane_gray(pane)
+            prev = gray
+        if picked >= want:
+            break
+        prev, _r = _pane_gray(pane)  # 누르면 체크·검은 테두리가 생겨 화면이 바뀌므로 내리기 직전 화면으로 비교
+        _scroll(pane, -1)  # 한 칸 ≈ 90px. 서랍 창이 작으면 사진 칸이 300px 남짓이라 많이 내리면 앞 화면과 못 맞춘다
+        time.sleep(0.7)
+    if batch:
+        k, f, ok = _download_selected(drawer, guard, log, index, folders, batch)
+        kept_total, failed_total, all_read = kept_total + k, failed_total + f, all_read and ok
+    if all_read:
+        counts[room] = count
+    return kept_total, failed_total
+
+
+def _download_selected(drawer: int, guard, log, index: "DriveIndex", folders: list[Path], n: int) -> tuple[int, int, bool]:
+    """지금 고른 것들을 ↓ 로 받고 결과 창을 닫고 중복을 지운다. 반환 (새로 남긴 수, 실패 수, 결과 창을 읽었는지)."""
+    import win32gui
+
+    from .kakao_pc import Win32KakaoDriver
+    l, t, r, b = win32gui.GetWindowRect(drawer)
+    before = set(Win32KakaoDriver(search_tab="chats")._kakao_windows())
+    files_before = _snapshot(folders)
+    _front(drawer)
+    _click(r - DOWNLOAD_FROM_RIGHT, b - DOWNLOAD_FROM_BOTTOM)
+    res = _close_result(before, log)
+    guard.mark()
+    time.sleep(1.0)
+    dup, kept = remove_duplicates(files_before, _snapshot(folders), index)
+    log(f"📎 서랍 사진·동영상: {n}개 골라 받음 → 새로 남김 {len(kept)}, 이미 있어 지움 {dup}"
+        + (f", 실패 {res[1]}" if res and res[1] else "") + ("" if res else " (결과 창 못 읽음)"))
+    return len(kept), (res[1] if res else n), res is not None
+
+
 def room_files(drawer: int, today: dt.date, guard, log, room: str = "", index: DriveIndex | None = None,
                night: dict | None = None, folders: list[Path] | None = None) -> tuple[int, int]:
     """지금 고른 방의 파일 탭에서 받을 카드를 모두 골라 ↓. 반환 (새로 남긴 파일 수, 실패 수)."""
@@ -349,13 +556,8 @@ def room_files(drawer: int, today: dt.date, guard, log, room: str = "", index: D
     from .kakao_names import _scroll
     from .kakao_pc import Win32KakaoDriver
     _lst, pane = _parts(drawer)
-    wl, _wr = _ocr(drawer)
-    tab = find_text(wl, "파일", max_y=win32gui.GetWindowRect(pane)[1])
-    if tab is not None:  # 방을 바꿔도 탭은 그대로지만, 확실히 파일 탭으로
-        _front(drawer)
-        _click(tab.x + tab.w / 2, tab.y + tab.h / 2)
-        time.sleep(1.0)
-        guard.mark()
+    _go_tab(drawer, "파일", guard)
+    _lst, pane = _parts(drawer)
     for _ in range(30):
         _scroll(pane, 10)  # 맨 위(최신)로
     time.sleep(0.6)
@@ -408,6 +610,70 @@ def room_files(drawer: int, today: dt.date, guard, log, room: str = "", index: D
     return len(kept), failed
 
 
+DRAWER_OPEN_ROOM = os.getenv("KF_DRAWER_OPEN_ROOM", "KF - KINGS FOOD")  # 열린 방 창이 없을 때 서랍을 열려고 여는 방
+SKIP_TITLES = {"", "카카오톡", "통합검색", "채팅방 서랍"}
+
+
+def open_drawer(guard, log) -> int | None:
+    """열린 카톡 방 창의 ≡ 메뉴 → 서랍 → '파일' 로 '채팅방 서랍' 창을 연다.
+    카톡은 메뉴 항목에 대한 가짜 클릭(SendInput)을 무시해서, 마지막 항목만 창 메시지(PostMessage)로 누른다."""
+    import win32api
+    import win32con
+    import win32gui
+
+    from .kakao_pc import Win32KakaoDriver
+    drv = Win32KakaoDriver(search_tab="chats")
+    chats = [h for h, t in drv._kakao_windows().items() if t not in SKIP_TITLES]
+    if not chats:
+        try:
+            drv.open_chat(DRAWER_OPEN_ROOM, tab="chats")
+        except Exception as e:  # noqa: BLE001 - 못 열면 아래에서 건너뜀
+            log(f"📎 서랍: 서랍을 열려고 '{DRAWER_OPEN_ROOM}' 방을 열지 못했습니다: {e}")
+        chats = [h for h, t in drv._kakao_windows().items() if t not in SKIP_TITLES]
+    if not chats:
+        return None
+
+    def menus() -> set[int]:
+        out: set[int] = set()
+        win32gui.EnumWindows(lambda h, _: out.add(h) if win32gui.IsWindowVisible(h)
+                             and win32gui.GetClassName(h) == "EVA_Menu" else None, None)
+        return out
+
+    chat = chats[0]
+    guard.check()
+    drv._bring_to_front(chat)
+    time.sleep(0.6)
+    l, t, r, _b = win32gui.GetWindowRect(chat)
+    before = menus()
+    _click(r - 22, t + 57)  # ≡ 메뉴
+    guard.mark()
+    time.sleep(1.0)
+    first = list(menus() - before)
+    if not first:
+        return None
+    ml, mt, _mr, _mb = win32gui.GetWindowRect(first[0])
+    win32api.SetCursorPos((ml + 60, mt + 80))  # '채팅방 서랍' 위에 올리면 하위 메뉴가 열림
+    guard.mark()
+    time.sleep(1.2)
+    sub = list(menus() - before - set(first))
+    if not sub:
+        win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+        return None
+    lp = win32api.MAKELONG(40, 40)  # 하위 메뉴 두 번째 줄 '파일'(창 안 좌표)
+    win32gui.PostMessage(sub[0], win32con.WM_MOUSEMOVE, 0, lp)
+    time.sleep(0.3)
+    win32gui.PostMessage(sub[0], win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
+    time.sleep(0.08)
+    win32gui.PostMessage(sub[0], win32con.WM_LBUTTONUP, 0, lp)
+    guard.mark()
+    for _ in range(10):
+        time.sleep(0.5)
+        h = find_drawer()
+        if h:
+            return h
+    return None
+
+
 def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bool], is_ad_room) -> None:
     """서랍 왼쪽 목록을 위에서부터 끝까지, 방마다 room_files."""
     if sys.platform != "win32":
@@ -420,9 +686,9 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
     if d["finished"]:
         return
     _dpi_aware()
-    drawer = find_drawer()
+    drawer = find_drawer() or open_drawer(guard, log)
     if not drawer:
-        log("📎 서랍: '채팅방 서랍' 창이 없어 파일 받기를 건너뜁니다. 아무 카톡 방에서 Ctrl+J 로 열어 두세요(최소화해도 됨).")
+        log("📎 서랍: '채팅방 서랍' 창을 열지 못해 파일 받기를 건너뜁니다. 아무 카톡 방에서 Ctrl+J 로 열어 두면 다음 밤에 씁니다.")
         d["finished"] = True
         state.save()
         return
@@ -464,6 +730,12 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
             got, failed = room_files(drawer, today, guard, log, row.room, index, d, folders)
             if got or failed:
                 log(f"📎 서랍 '{row.room}': 파일 {got}개 받음" + (f", {failed}개 실패" if failed else ""))
+            if PHOTOS_ON:
+                pg, pf = room_photos(drawer, guard, log, row.room, index, d, folders)
+                if pg or pf:
+                    log(f"📎 서랍 '{row.room}': 사진·동영상 {pg}개 받음" + (f", {pf}개 실패(유효기간 지남 등)" if pf else ""))
+                d["photos_got"] = d.get("photos_got", 0) + pg
+                d["photos_failed"] = d.get("photos_failed", 0) + pf
             d["got"] += got
             d["failed"] += failed
             d["done"].append(row.room)
@@ -473,4 +745,5 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
         guard.mark()
     state.save()
     log(f"📎 서랍 파일 받기 끝: 방 {len(d['done'])}개, 새 파일 {d['got']}개, 실패 {d['failed']}개, "
-        f"드라이브에 이미 있어 건너뜀 {d['skipped_have']}개, 받은 뒤 중복이라 지움 {d['dup']}개")
+        f"드라이브에 이미 있어 건너뜀 {d['skipped_have']}개, 받은 뒤 중복이라 지움 {d['dup']}개, "
+        f"사진·동영상 {d.get('photos_got', 0)}개 받음(실패 {d.get('photos_failed', 0)}개)")
