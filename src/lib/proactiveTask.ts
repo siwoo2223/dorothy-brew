@@ -112,6 +112,12 @@ export async function runBackgroundJobs(): Promise<void> {
       const mb: typeof import('./meetingBriefStore') = require('./meetingBriefStore');
       await mb.armMeetingBriefs();
     });
+    // 미수 자동 독촉: 하루 한 번(마닐라 월~토 10~17시) 오래된 미수 거래처에 입금 요청 초안 → 결재함(보내기는 사장님이).
+    await step('dunning', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const d: typeof import('./dunningTask') = require('./dunningTask');
+      await d.runDunningCheck();
+    });
     // 회사 서버 예약·감시 소식(wave4 PB): 바뀐 것만 대화 글 + 알림(밤에는 알림 없이 대화에만).
     await step('watchEvents', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
