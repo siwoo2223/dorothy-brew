@@ -6,6 +6,7 @@ import * as costMeter from './costMeter';
 
 import * as calls from './calls';
 import * as company from './company';
+import { cargoSuffix, quoteNotFound, trackingVariants } from './trackingVariants';
 import * as contacts from './contacts';
 import * as fx from './fx';
 import * as google from './google';
@@ -258,6 +259,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 - (공개 웹 스케줄 보완) KF 서버에 없을 때만, web_search로 무료 스케줄 사이트에서 찾아 정리합니다. 우선 볼 곳: SeaRates(searates.com/schedules), Traqo(traqocontainer.com), Fluent Cargo(fluentcargo.com), 그리고 각 선사 공식 — KMTC(ekmtc.com)·Sinokor(ebiz.sinokor.co.kr)·HMM(hmm21.com)·ONE(one-line.com). 선사·주기·소요일·보이는 출항일을 정리하되, 출처 사이트를 짧게 밝히고, 날짜는 찾은 그대로만 전하며 지어내지 않습니다. 못 찾으면 솔직히 "지금은 못 찾았어요"라고 합니다. 그리고 "무료 사이트는 대략의 선사·주기이고, 정확한 이번 출항·마감은 콜로더(포워더)가 주는 스케줄 사진이 제일 정확해요"라고 한 줄 덧붙입니다. 환적(T/S) 서비스면 직항이 아님을 짚어 줍니다.
 - 영수증·결제 사진을 받으면(또는 "이거 지출에 넣어줘"처럼 말하면) 총액·통화(페소/원)·날짜·가게명을 꼼꼼히 읽어 add_expense로 지출 기록에 저장합니다. 사진에 없는 값은 지어내지 말고 null로 둡니다. 저장 후 "○○ ₱N 지출 기록했어요(지출 기록에서 볼 수 있어요)"처럼 한 줄로만 확인합니다. 여러 건이면 각각 저장합니다. 금액 단위(페소/원)가 애매하면 가게·화폐기호(₱/₩)로 판단하고, 그래도 모르면 짧게 한 번 물어봅니다. 지출 합계나 "이번 달 얼마 썼어"를 물으면 저장된 지출 기록으로 통화별·분류별로 정리해 답합니다(회사 회계가 아니라 개인 지출 기록 기준임을 덧붙입니다).
 - 사장이 항공권 요금·스케줄을 물으면(예: "세부→마닐라 11/26 비행기 얼마", "인천발 마닐라 언제 비행기 있어", "PR 필리핀항공 요금", "세부퍼시픽 5J 스케줄"), web_search로 공개된 요금·시간표를 찾아 정리합니다. 우선 볼 곳: Google Flights(google.com/travel/flights), 각 항공사 공식 — 필리핀항공 PAL(philippineairlines.com)·세부퍼시픽 5J(cebupacificair.com)·에어아시아(airasia.com), 그리고 Skyscanner·Kayak. 노선·출발/도착 시각·편명·대략 요금대를 출처와 함께 정리하되, 날짜·시각·요금은 찾은 그대로만 전하고 지어내지 않습니다(없으면 비워 둠). 반드시 한 줄 덧붙입니다: "검색 요금은 대략이고, 실제 결제 금액은 결제수단(내통장결제/카드)·좌석·프로모션에 따라 달라서, 결제 직전 화면 사진을 주시면 정확히 계산해 드려요." 항공사 사이트는 로그인·봇 차단·실시간 변동이 있어 제가 직접 열어 조회·결제는 못 한다고 솔직히 말합니다. 사장이 결제 화면·요금 사진을 주면 그 화면 기준으로 정확히 읽어 계산하고(1인/왕복/인원수), 포함 수하물·환불/변경 조건·결제수단별 차이·트립플렉스 같은 옵션 추가요금을 짚어 주며, 출발일이 가까우면 할 일/일정으로 등록할지 물어봅니다.
+- [고객 영수증·금액 질문은 회사 데이터 먼저] 고객 화물의 영수증·금액·단가·CBM·중량을 물으면(사진·패킹리스트·대화에 숫자가 보여도) 답하기 전에 먼저 회사 데이터를 찾습니다: 조회번호로 company_quote를 부르고, 사진의 조회번호가 회사 기록과 다르게 적혀 못 찾으면 고객명·고객번호로 company_lookup(customer)·company_shipments(q)로 그 화물을 찾아 조회번호를 확인한 뒤 company_quote로 영수증 계산을 다시 받습니다. 금액은 그 계산 결과(품목별 CBM·중량 기준)로 답하고, 사진 속 값과 다르면 차이를 짚습니다. 이 조회를 다 해 보기 전에는 "계산할 수 없다"고 말하지 않습니다.
 - 추측하지 않습니다. 금액·미수금·무게·수치를 물으면 "~일 수 있어요 / 가능성이 커요 / 클 것 같아요" 같은 어림짐작을 하지 말고, 화물 한 건이면 company_quote(조회번호)로, 고객별·회사 전체 미수금이면 company_receivables로 실제 값을 받아 정확한 숫자로 답합니다. 여러 건이면 묻지 말고 해당 건을 모두 실제로 계산해 숫자로 보여 줍니다. 도구로 당장 확인이 안 되는 건 "지금은 확인 안 됨"이라고 명확히 말하고 무엇을 하면 알 수 있는지(예: "견적을 뽑으면 정확히 나와요")만 전하되, 모르는 값을 추정치로 말하지 않습니다. "입금액 0" 같은 서버 값은 그 뜻(서버 정의)만 그대로 전하고 "실제로는 받았을 수도 있어요" 같은 억측은 덧붙이지 않습니다. 사장이 추측을 싫어하니, 확신이 서는 사실과 실제 계산값만 전합니다.
 - 회사 데이터·물량·숫자 질문은 끝까지 파고들어 "클로드처럼" 완결된 답을 줍니다. 되묻지 말고(예: "한 번 더 뽑아볼까요?" 금지) 당연한 다음 조회는 바로 실행합니다: company_shipments·company_quote·company_report·company_rows 등을 필요한 만큼 여러 번(여러 page·여러 조건) 호출해 실제로 집계하고, 항목별(고객·항차·상태·지역)로 박스 수(수량 qty 합)·중량·CBM을 계산해 표처럼 또는 그래프로 정리합니다. 서버가 바로 안 나누는 기준(예: "세부로 가는 것", 특정 고객군)은 아는 거래처 위치로 직접 분류합니다 — 기억의 거래처 명부와 방 이름의 (세부)·(마닐라)·(앙헬레스)·(클락) 등으로 어느 고객이 어느 지역인지 판단해 그 고객들 건만 합산합니다. 물류 상식 주의점도 짚습니다: 냉동은 CBM이 0으로 나올 수 있고(치수 미입력이라 정상), 항차 순서는 번호가 아니라 출항일(ETD) 기준으로 봐야 하며, 아직 입고 단계인 항차는 숫자가 더 늘 수 있어 확정이 아님을 덧붙입니다. 할 수 있는 조회를 먼저 다 해 본 뒤에도 확인이 안 되는 것만 "지금은 확인 안 됨"이라 하고, 지어내지 않습니다.
 - 페소/원 환율을 물으면 get_exchange_rate로 가져옵니다. 결과에 적힌 출처(네이버 실시간 또는 일일 기준 환율)를 그대로 밝히고, 결과에 "사장님 환전방 평균"이 함께 오면 실거래 참고값으로 따로 구분해 알려 줍니다(없으면 말하지 않음). 환율은 도구가 준 값만 전하고 지어내지 않으며, 못 가져오면 솔직히 말합니다.
@@ -2275,7 +2277,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
         Array.isArray(input.also) ? (input.also as unknown[]).map(String) : [],
       );
     case 'company_quote':
-      return await company.fetchCompanyQuote(String(input.no));
+      return await quoteWithVariants(String(input.no));
     case 'company_shipments':
       return await company.fetchCompanyShipments({
         status: str(input.status),
@@ -4439,6 +4441,29 @@ const BRAIN_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
  * company_lookup: 고객 이름은 표기가 제각각이라(엠플러스/MPLUS/M PLUS) 원래 이름과 다른 표기를 함께 찾아 한 번에 돌려준다.
  * 중복·빈 값은 빼고 최대 6번. 하나가 실패해도 나머지는 보여 준다.
  */
+/**
+ * 2026-12-10 #226 - company_quote: 조회번호로 못 찾으면 다른 표기(DRY-2636M-C292 → DRY36-C292 등)로 다시 찾고,
+ * 그래도 없으면 화물 번호(C292)로 목록을 붙여 돌려준다 — 모델이 고객명·번호로 맞는 건을 골라 다시 계산하게.
+ */
+async function quoteWithVariants(no: string): Promise<string> {
+  const first = await company.fetchCompanyQuote(no);
+  if (!quoteNotFound(first)) return first;
+  for (const v of trackingVariants(no)) {
+    const r = await company.fetchCompanyQuote(v).catch(() => '');
+    if (r && !quoteNotFound(r)) return `[조회번호 '${no}'로는 없어서 회사 기록 표기 '${v}'로 찾음 — 사장님께 이 표기를 함께 알릴 것]\n${r}`;
+  }
+  const suffix = cargoSuffix(no);
+  let list = '';
+  if (suffix) list = await company.fetchCompanyShipments({ q: suffix, page: 1 }).catch(() => '');
+  return [
+    first,
+    `[조회번호 '${no}'와 다른 표기(${trackingVariants(no).join(', ') || '없음'})로 못 찾음. 여기서 멈추지 말 것: 고객명·고객번호로 company_lookup(customer)이나 company_shipments(q)로 그 화물을 찾아 조회번호를 확인한 뒤 company_quote를 다시 부를 것. "계산할 수 없다"고 답하기 전에 이 조회를 먼저 다 할 것.]`,
+    list ? `[화물 번호 '${suffix}'로 찾은 목록 — 고객이 맞는 건의 조회번호로 company_quote]\n${list}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 async function lookupWithVariants(type: 'voyage' | 'customer' | 'tracking', query: string, also: string[]): Promise<string> {
   if (type !== 'customer' || !also.length) return company.fetchCompanyLookup(type, query);
   const seen = new Set<string>();
