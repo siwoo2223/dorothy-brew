@@ -11,11 +11,13 @@
 
 export type SkinId = 'rpg' | 'cream' | 'green' | 'pastel' | 'classic';
 export type MascotId = 'girl' | 'cat' | 'bot' | 'none';
-export type SkinPref = { skin: SkinId; mascot: MascotId };
+export type Mood = 'idle' | 'think' | 'happy' | 'oops' | 'sleepy';
+/** typing = 도로시 답을 RPG 대사처럼 한 글자씩, sound = 8비트 효과음(전송·도착·완료·레벨 업). */
+export type SkinPref = { skin: SkinId; mascot: MascotId; typing: boolean; sound: boolean };
 
 export const SKIN_IDS: SkinId[] = ['rpg', 'cream', 'green', 'pastel', 'classic'];
 export const MASCOT_IDS: MascotId[] = ['girl', 'cat', 'bot', 'none'];
-export const DEFAULT_SKIN_PREF: SkinPref = { skin: 'rpg', mascot: 'girl' };
+export const DEFAULT_SKIN_PREF: SkinPref = { skin: 'rpg', mascot: 'girl', typing: true, sound: true };
 
 export const SKIN_LABELS: Record<SkinId, { name: string; note: string }> = {
   rpg: { name: 'RPG 대화창', note: '남색 창 + 흰 테두리, 게임 대사처럼' },
@@ -182,6 +184,9 @@ export function parseSkinPref(raw: string | null): SkinPref {
   return {
     skin: SKIN_IDS.includes(v.skin as SkinId) ? (v.skin as SkinId) : DEFAULT_SKIN_PREF.skin,
     mascot: MASCOT_IDS.includes(v.mascot as MascotId) ? (v.mascot as MascotId) : DEFAULT_SKIN_PREF.mascot,
+    // 예전 버전에 저장된 값엔 이 두 칸이 없다 → 기본값(켜짐).
+    typing: typeof v.typing === 'boolean' ? v.typing : DEFAULT_SKIN_PREF.typing,
+    sound: typeof v.sound === 'boolean' ? v.sound : DEFAULT_SKIN_PREF.sound,
   };
 }
 
@@ -193,9 +198,61 @@ const SPRITES: Record<Exclude<MascotId, 'none'>, string[]> = {
   bot: ['.......k', '......kr', '.......k', '..kkkkkk', '.kgggggg', '.kgddddd', 'kkgddddd', 'kgkdeedd', 'kgkdeedd', 'kkgddddd', '.kgddmdd', '.kgdddmm', '.kgggggg', '..kkkkkk', '...kgrgg', '...kkkkk'],
 };
 
-/** 캐릭터의 16줄(각 16칸). 반쪽 줄은 뒤집어 붙인다. */
-export function spriteRows(m: Exclude<MascotId, 'none'>): string[] {
-  return SPRITES[m].map((r) => (r.length === 8 ? r + [...r].reverse().join('') : r));
+// 표정: 기본 얼굴에서 눈·입 줄만 바꿔 끼운다(줄 번호 → 반쪽 줄). 기본(idle)은 바꿀 게 없다.
+const MOODS: Record<Exclude<MascotId, 'none'>, Partial<Record<Mood, Record<number, string>>>> = {
+  girl: {
+    think: { 8: 'khssewss', 9: 'khsseess', 11: 'khssssss' }, // 눈을 위로 굴리고 입은 꾹
+    happy: { 8: 'khsssess', 9: 'khsseses', 11: 'khssssmm' }, // ^ ^ 눈 + 활짝 웃는 입
+    oops: { 8: 'khsesess', 9: 'khssesss', 10: 'khsesess', 11: 'khsssmsm' }, // x x 눈 + 물결 입
+    sleepy: { 8: 'khssssss', 9: 'khsseess' }, // 감은 눈(가로줄)
+  },
+  cat: {
+    think: { 8: 'kooewooo', 9: 'kooeeooo' },
+    happy: { 8: 'koooeooo', 9: 'kooeoeoo' },
+    oops: { 8: 'koeoeooo', 9: 'kooeoooo', 10: 'koeoeoon' },
+    sleepy: { 8: 'kooooooo', 9: 'kooeeooo' },
+  },
+  bot: {
+    think: { 7: 'kgkdeedd', 8: 'kgkddddd' },
+    happy: { 7: 'kgkdeedd', 8: 'kgkedded', 10: '.kgdmddd', 11: '.kgddmmm' }, // ^ ^ 눈 + 웃는 입
+    oops: { 7: 'kgkededd', 8: 'kgkdeddd', 9: 'kkgededd' }, // x x 눈
+    sleepy: { 7: 'kgkddddd', 8: 'kgkdeedd', 11: '.kgddddd' },
+  },
+};
+
+/** 캐릭터의 16줄(각 16칸). 표정 줄을 바꿔 끼운 뒤, 반쪽 줄은 뒤집어 붙인다. */
+export function spriteRows(m: Exclude<MascotId, 'none'>, mood: Mood = 'idle'): string[] {
+  const patch = MOODS[m][mood] ?? {};
+  return SPRITES[m].map((base, y) => {
+    const r = patch[y] ?? base;
+    return r.length === 8 ? r + [...r].reverse().join('') : r;
+  });
+}
+
+/** 표정 옆에 붙는 작은 기호(28px 얼굴에선 눈 모양만으론 잘 안 보여서). */
+export const MOOD_BADGE: Record<Mood, string> = { idle: '', think: '…', happy: '♪', oops: '!', sleepy: 'z' };
+export const MOOD_LABELS: Record<Mood, string> = { idle: '기본', think: '생각 중', happy: '해냈어요', oops: '앗', sleepy: '졸려요' };
+
+/** 늦은 밤(0~5시)이면 졸린 얼굴. */
+export const isSleepyHour = (hour: number) => hour >= 0 && hour < 6;
+
+/**
+ * 도로시 말 한 줄의 표정. 글만 보고 정한다(같은 말은 늘 같은 얼굴 — 목록 줄이 시간 따라 바뀌지 않게).
+ * ⚠️로 시작하면 앗, 끝냈다는 말(✅·완료·등록했어요·보냈어요…)이면 해냈어요, 나머지는 기본.
+ */
+export function moodForReply(text: string): Mood {
+  const s = String(text ?? '').trim();
+  if (s.startsWith('⚠️') || s.startsWith('❌')) return 'oops';
+  if (/✅|완료했|등록했어요|보냈어요|저장했어요|끝냈어요|처리했어요|넣었어요/.test(s)) return 'happy';
+  return 'idle';
+}
+
+/** 위젯·외부(react-native-svg 없는 곳)용: 캐릭터를 SVG 글 한 장으로. */
+export function spriteSvg(m: Exclude<MascotId, 'none'>, skin: SkinId, mood: Mood = 'idle'): string {
+  const rects = spriteRuns(spriteRows(m, mood), spriteColors(m, skin))
+    .map((r) => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="1" fill="${r.color}"/>`)
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">${rects}</svg>`;
 }
 
 const BASE: Record<string, string> = {
