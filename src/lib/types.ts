@@ -199,7 +199,13 @@ export type ChatDraft = (
   | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
   /** Leo-Brain 위키 정리 제안(하루 한 번). 밖으로 보내지 않고 [저장]을 누르면 위키에 쓴다. */
   | { id: string; kind: 'brainNote'; text: string; note: NoteSave }
-) & { who?: string; followupId?: string; status?: 'sent' | 'cancelled' };
+) & {
+  who?: string;
+  followupId?: string;
+  status?: 'sent' | 'cancelled';
+  /** 2026-12-10 #224 - 답장 초안이면 상대가 보낸 원래 메시지(최근 몇 줄). 결재함 카드에 답장 위에 회색으로 보여 준다. 예전 초안엔 없음. */
+  quote?: string;
+};
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */
 export type SavedDoc = {

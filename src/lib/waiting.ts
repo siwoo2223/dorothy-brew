@@ -126,6 +126,27 @@ export function isAdLike(m: WaitMsg): boolean {
   return AD_TEXT.some((r) => r.test(String(m.text ?? '')));
 }
 
+/**
+ * 2026-12-10 #222 - 방 이름이 광고 전용 방처럼 보이는지: '%'(할인율) 또는 '월,목 1회'·'주 2회' 같은 반복 발송 표기.
+ */
+export function isAdRoomName(room: string): boolean {
+  const r = String(room ?? '');
+  if (/[%％]/.test(r)) return true;
+  if (/[월화수목금토일](\s*[,·/、]\s*[월화수목금토일])+\s*(요일)?\s*\d*\s*회/.test(r)) return true;
+  return /(매\s*)?(주|월)\s*\d+\s*회/.test(r);
+}
+
+/** 사장님이 '광고방 제외 목록'에 넣은 방(부분 일치)이거나 이름이 광고 방 표기인지. */
+export function isExcludedRoom(room: string, manual: string[] = []): boolean {
+  const n = normName(room);
+  if (!n) return false;
+  return isAdRoomName(room) || manual.some((r) => r && normName(r).length >= 2 && n.includes(normName(r)));
+}
+
+/** 사진·동영상·이모티콘·프로필만 보낸 알림 글(답할 내용이 없는 전달). 파일·연락처는 일일 수 있어 넣지 않는다. */
+const MEDIA_ONLY = /^\s*[(\[]?\s*(사진|사진\s*\d+\s*장|동영상|이모티콘|스티커|프로필|photo|photos|image|video|sticker)\s*[)\]]?\s*(을|를)?\s*(보냈습니다|보냈어요|보냄|공유했습니다)?\s*\.?\s*$/i;
+export const isMediaOnly = (text: string) => MEDIA_ONLY.test(String(text ?? ''));
+
 // ───────────── 회신 대기 방 ─────────────
 export type WaitingRoom = {
   key: string;
@@ -183,6 +204,9 @@ export function findWaitingRooms(msgs: WaitMsg[], o: WaitingOpts): WaitingRoom[]
     if (o.skipRooms?.some((r) => r && normName(r).length >= 2 && normName(room).includes(normName(r)))) continue;
     if (o.isTagged?.(key)) continue;
     if (list.some(isAdLike)) continue;
+    // #222: 광고 전용 방(이름 표기) · 사진·프로필만 세 번 넘게 반복 전달된 방은 답할 일이 없다.
+    if (isAdRoomName(room)) continue;
+    if (list.length >= 3 && list.every((m) => isMediaOnly(m.text))) continue;
     const theirs: WaitMsg[] = [];
     let lastOwn = -Infinity;
     for (const m of list) {
@@ -200,6 +224,22 @@ export function findWaitingRooms(msgs: WaitMsg[], o: WaitingOpts): WaitingRoom[]
     out.push({ key, app, room, lastAt: last.time, lastSender: last.sender, group: senders.size > 1, recent: theirs.slice(-6), bizWaitMs: biz });
   }
   return out.sort((a, b) => b.bizWaitMs - a.bizWaitMs);
+}
+
+/**
+ * 2026-12-10 #224 - 결재함 초안 카드에 보일 상대 원문: 최근 상대 메시지 몇 줄(오래된 것부터). 단체방이면 보낸 사람을 앞에.
+ * 사진·이모티콘만 온 줄도 그대로 둔다(무엇에 답하는지 보이게). 없으면 빈 문자열.
+ */
+export function quoteOf(recent: WaitMsg[], group = false, max = 3): string {
+  const lines = (Array.isArray(recent) ? recent : [])
+    .filter((m) => m && String(m.text ?? '').trim())
+    .slice(-max)
+    .map((m) => {
+      const v = String(m.text).replace(/\s+/g, ' ').trim();
+      const txt = v.length > 140 ? `${v.slice(0, 139)}…` : v;
+      return group && m.sender ? `${String(m.sender).trim()}: ${txt}` : txt;
+    });
+  return lines.join('\n').slice(0, 480);
 }
 
 // ───────────── 받을 것(사장님이 상대에게 요청한 것) ─────────────

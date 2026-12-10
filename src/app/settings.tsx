@@ -18,6 +18,7 @@ import { ImportCard } from '../components/ImportCard';
 import { CallCard } from '../components/CallCard';
 import { KeywordAlertCard } from '../components/KeywordAlertCard';
 import { TodoWatchCard } from '../components/TodoWatchCard';
+import { AdRoomCard } from '../components/AdRoomCard';
 import { FxRoomCard } from '../components/FxRoomCard';
 import { ReplyWatchCard } from '../components/ReplyWatchCard';
 import { RecordingBackupCard } from '../components/RecordingBackupCard';
@@ -171,6 +172,7 @@ export default function Settings() {
         <KeywordAlertCard />
         <TodoWatchCard />
         <FxRoomCard />
+        <AdRoomCard />
         <CallCard />
         <ReplyWatchCard />
         <RecordingBackupCard />
