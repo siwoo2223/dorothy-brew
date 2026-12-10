@@ -101,3 +101,46 @@ def test_due_window(tmp_path, monkeypatch):
     assert r.due() is None
     now[0] = dt.datetime(2026, 12, 6, 6, 0)
     assert r.due() is None
+
+
+# ── 2026-12-10 전체 방 백업 ──
+def test_room_members_from_list_line():
+    from receivables.kakao_inbox import room_members
+    assert room_members("기나글로벌 15") == 15
+    assert room_members("필리핀 교민 장터 1203") == 1203
+    assert room_members("KF - 우리우리(세부)") == 0
+    assert room_members("") == 0
+
+
+def test_save_full_never_overwrites(tmp_path):
+    from receivables.night_read import save_full
+    a = save_full(tmp_path, "KF - 우리우리(세부)", "첫 번째", dt.date(2026, 12, 11))
+    b = save_full(tmp_path, "KF - 우리우리(세부)", "두 번째", dt.date(2026, 12, 12))
+    assert a != b and a.read_text(encoding="utf-8") == "첫 번째" and b.name.endswith("2026-12-12.txt")
+
+
+def test_default_window_is_midnight_to_six(tmp_path, monkeypatch):
+    import receivables.night_read as nr
+    monkeypatch.delenv("KF_NIGHT_READ_AT", raising=False)
+    monkeypatch.delenv("KF_NIGHT_READ_END", raising=False)
+    now = [dt.datetime(2026, 12, 11, 0, 0)]
+    r = NightReader(lambda t: None, now=lambda: now[0])
+    r.backfill = nr.BackfillState(tmp_path / "b.json")
+    assert r.in_window() and r.backfill_due()
+    now[0] = dt.datetime(2026, 12, 11, 5, 59)
+    assert r.in_window()
+    now[0] = dt.datetime(2026, 12, 11, 6, 0)
+    assert not r.in_window() and not r.backfill_due()
+    now[0] = dt.datetime(2026, 12, 11, 3, 0)
+    r.backfill.data["finished"] = True
+    assert not r.backfill_due()
+
+
+def test_is_ad_room():
+    from receivables.night_read import is_ad_room
+    assert is_ad_room(ChatRow(room="필리핀 교민 장터", members=600))
+    assert is_ad_room(ChatRow(room="마닐라 맛집 광고", members=1450))
+    assert not is_ad_room(ChatRow(room="기나글로벌", members=15))
+    assert not is_ad_room(ChatRow(room="KF - 우리우리(세부)", members=0))
+    assert not is_ad_room(ChatRow(room="KF - 우리우리(세부)", members=1500))  # 인원수를 잘못 읽어도 거래처 방은 연다
+    assert not is_ad_room(ChatRow(room="필리핀 교민 장터", members=599))

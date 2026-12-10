@@ -9,7 +9,17 @@
           raw/바이버/_대화/YYYY-MM-DD.md 에 남긴다(글자 인식이라 틀린 글자가 있을 수 있음).
 방을 열면 그 방의 안 읽음 숫자가 사라지고 상대 화면의 '1'도 지워진다(Leo 가 이 방식으로 정함, 2026-12-06).
 
-- 시각: .env KF_NIGHT_READ_AT (기본 01:10, 이 PC 시계 기준). 05:30 까지 PC 를 안 쓰는 때를 기다린다. KF_NIGHT_READ=0 이면 끔.
+- 시각: .env KF_NIGHT_READ_AT ~ KF_NIGHT_READ_END (기본 00:00~06:00, 이 PC 시계 기준 - 2026-12-10 Leo "새벽 12~6시에는
+  컴퓨터를 안 쓴다"). 그 사이 PC 를 안 쓰는 때를 기다린다. KF_NIGHT_READ=0 이면 끔.
+
+전체 방 백업(2026-12-10 Leo "거래처방 전체, 600명 이상 단톡방은 광고방이라 필요 없고, 나머지 대화내용 전부 기억"):
+  어제 방 읽기가 끝나고 시간이 남으면 채팅 목록의 모든 방을 위에서부터 열어 '대화 내용 저장' txt 전체를
+  raw/카카오톡/_전체/<방>.txt 로 남긴다. 광고방(is_ad_room)은 열지 않는다. 한 방씩 logs/night_backfill.json 에
+  기억해서 06:00 이나 PC 사용으로 멈추면 다음 밤에 이어서 하고, 목록 끝까지 가면 끝(finished)으로 둔다.
+  KF_NIGHT_BACKFILL=0 이면 끔.
+
+서랍 파일 받기(2026-12-10, receivables/drawer_files.py): 어제 방 읽기 다음, 전체 방 백업 전에 한 밤에 한 번.
+  Leo 가 Ctrl+J 로 열어 둔 '채팅방 서랍' 창에서 방마다 유효기간이 남은 안 받은 파일을 받는다. KF_NIGHT_DRAWER=0 이면 끔.
 - PC 를 쓰기 시작하면(마우스·키보드) 바로 멈추고, 다음에 이어서 한다(이미 저장한 방은 다시 적지 않음).
 - 카톡 첫 방에서 저장 창이 안 뜨면(Ctrl+S 가 안 먹는 버전) 방을 더 열지 않고 멈춘다(괜히 읽음 처리만 되지 않게).
 - 바로 해 보기: 전체읽기.bat (또는 python agent.py --night-read-now [YYYY-MM-DD])
@@ -25,7 +35,10 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .kakao_inbox import ChatRow
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "logs" / "night_read.json"
@@ -33,6 +46,9 @@ TMP_DIR = ROOT / "logs" / "night_tmp"
 BRAIN_RAW = Path(r"G:\내 드라이브\LEO\Leo-Brain\raw")
 MAX_LIST_PAGES = 40
 MAX_VIBER_PAGES = 25
+BACKFILL_FILE = ROOT / "logs" / "night_backfill.json"
+MAX_BACKFILL_PAGES = 300  # 방 300~400개를 끝까지 내려갈 만큼
+AD_ROOM_MEMBERS = int(os.getenv("KF_AD_ROOM_MEMBERS", "600") or 600)
 
 
 # ───────────────────────── 순수 함수 ─────────────────────────
@@ -135,6 +151,25 @@ def past_recent(rows, page: int) -> bool:
     return bool(timed) and not recent_label(timed[-1].time_label) and page > 0
 
 
+def is_ad_room(row: ChatRow) -> bool:
+    """전체 방 백업에서 열지 않을 광고방인지. row.members 는 방 이름 옆 인원수(1:1 방이나 못 읽으면 0)."""
+    # Leo 2026-12-10: 600명 이상 단톡방은 광고방. 거래처 방('KF -' 로 시작)은 인원수를 잘못 읽어도 항상 연다
+    # (거래처 대화를 놓치는 것이 광고방 하나를 더 여는 것보다 훨씬 나쁘다).
+    if re.match(r"^\s*KF\s*[-–]", row.room or ""):
+        return False
+    return row.members >= AD_ROOM_MEMBERS
+
+
+def save_full(folder: Path, title: str, text: str, today: dt.date) -> Path:
+    """방 하나의 대화 전체 txt 를 raw/카카오톡/_전체/<방>.txt 로. 이미 있으면 덮어쓰지 않고 날짜를 붙인다(raw 는 고치지 않음)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{safe_title(title)}.txt"
+    if path.exists():
+        path = folder / f"{safe_title(title)} {today.isoformat()}.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def safe_title(title: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip()[:80] or "방"
 
@@ -158,6 +193,27 @@ class NightState:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+
+class BackfillState:
+    """전체 방 백업 진행 - 저장한 방(saved), 건너뛴 광고방(ads), 끝까지 갔는지(finished). 날짜로 지우지 않는다."""
+
+    def __init__(self, path: Path = BACKFILL_FILE):
+        self.path = path
+        try:
+            self.data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+        self.data.setdefault("saved", [])
+        self.data.setdefault("ads", [])
+        self.data.setdefault("finished", False)
+
+    def save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=0), encoding="utf-8")
         except OSError:
             pass
 
@@ -195,15 +251,20 @@ class NightReader:
         self.log = log
         self.now = now
         self.enabled = os.getenv("KF_NIGHT_READ", "1").strip() not in ("0", "false", "끔", "")
-        at = os.getenv("KF_NIGHT_READ_AT", "01:10").strip() or "01:10"
-        hh, mm = (at.split(":") + ["0"])[:2]
-        self.start = dt.time(int(hh), int(mm))
-        self.end = dt.time(5, 30)
+        self.start = _hhmm(os.getenv("KF_NIGHT_READ_AT", ""), dt.time(0, 0))
+        self.end = _hhmm(os.getenv("KF_NIGHT_READ_END", ""), dt.time(6, 0))
+        self.backfill_on = os.getenv("KF_NIGHT_BACKFILL", "1").strip() not in ("0", "false", "끔", "")
         self.state = NightState()
+        self.backfill = BackfillState()
+        self.drawer_on = os.getenv("KF_NIGHT_DRAWER", "1").strip() not in ("0", "false", "끔", "")
+        self.drawer = None  # DrawerState - 처음 쓸 때 읽는다
+
+    def in_window(self) -> bool:
+        return self.enabled and self.start <= self.now().time() < self.end
 
     def due(self) -> dt.date | None:
         now = self.now()
-        if not self.enabled or not (self.start <= now.time() <= self.end):
+        if not self.in_window():
             return None
         day = now.date() - dt.timedelta(days=1)
         d = self.state.day(day)
@@ -211,9 +272,67 @@ class NightReader:
 
     def maybe_run(self, user_busy: Callable[[], bool]) -> None:
         day = self.due()
-        if day is None or user_busy():
+        if user_busy():
             return
-        self.run(day)
+        if day is not None:
+            self.run(day)
+        elif self.drawer_due():
+            self.run_drawer()
+        elif self.backfill_due():
+            self.run_backfill()
+
+    # ── 서랍 파일 받기(2026-12-10) - 파일 유효기간이 약 2주라 전체 방 백업보다 먼저 ──
+    _drawer_failed = False
+
+    def drawer_due(self) -> bool:
+        if not (self.drawer_on and self.in_window()) or self._drawer_failed:
+            return False
+        from .drawer_files import DrawerState
+        if self.drawer is None:
+            self.drawer = DrawerState()
+        return not self.drawer.night(self.now().date())["finished"]
+
+    def run_drawer(self, tick: Callable[[], int] | None = None) -> None:
+        from . import drawer_files
+        if tick is None:
+            from .user_activity import last_input_tick as tick
+        guard = Guard(tick)
+        try:
+            drawer_files.run(self.now().date(), self.drawer, guard, self.log,
+                             time_up=lambda: not self.in_window(), is_ad_room=is_ad_room)
+        except Stopped:
+            self.log("📎 PC 를 쓰기 시작해서 서랍 파일 받기를 멈췄습니다(다음에 이어서 합니다).")
+        except Exception as exc:
+            self._drawer_failed = True
+            self.log(f"📎 서랍 파일 받기 실패: {type(exc).__name__}: {exc}")
+        self.drawer.save()
+
+    def backfill_due(self) -> bool:
+        return self.backfill_on and self.in_window() and not self.backfill.data["finished"] and not self._backfill_failed
+
+    _backfill_failed = False  # 같은 오류로 밤새 다시 시도하지 않게(도우미를 다시 켜면 다시 함)
+
+    def run_backfill(self, tick: Callable[[], int] | None = None) -> None:
+        raw_env = os.getenv("KF_BRAIN_RAW_DIR")
+        raw = Path(raw_env) if raw_env else BRAIN_RAW
+        if not raw.is_dir():
+            self._backfill_failed = True
+            return
+        if tick is None:
+            from .user_activity import last_input_tick as tick
+        guard = Guard(tick)
+        b = self.backfill.data
+        self.log(f"🌙 전체 방 백업: 지금까지 {len(b['saved'])}개 방 저장, 이어서 합니다(광고방 {AD_ROOM_MEMBERS}명 이상 제외).")
+        try:
+            n = kakao_backfill(raw / "카카오톡" / "_전체", self.backfill, guard, self.log,
+                               time_up=lambda: not self.in_window(), today=self.now().date())
+            self.log(f"🌙 전체 방 백업: 이번에 {n}개 방 저장" + (" - 목록 끝까지 마쳤습니다." if b["finished"] else "."))
+        except Stopped:
+            self.log("🌙 PC 를 쓰기 시작해서 전체 방 백업을 멈췄습니다(다음에 이어서 합니다).")
+        except Exception as exc:
+            self._backfill_failed = True
+            self.log(f"🌙 전체 방 백업 실패: {type(exc).__name__}: {exc}")
+        self.backfill.save()
 
     def run(self, day: dt.date, tick: Callable[[], int] | None = None) -> None:
         kakao_dir, viber_dir = brain_dirs()
@@ -244,6 +363,14 @@ class NightReader:
                 d[f"{name}_done"] = True  # 같은 오류로 밤새 방을 계속 열지 않게
                 self.log(f"🌙 {'카톡' if name == 'kakao' else '바이버'} 밤 전체 읽기 실패: {type(exc).__name__}: {exc}")
             self.state.save()
+
+
+def _hhmm(text: str, default: dt.time) -> dt.time:
+    try:
+        hh, mm = (text.strip().split(":") + ["0"])[:2]
+        return dt.time(int(hh), int(mm))
+    except (ValueError, AttributeError):
+        return default
 
 
 class Guard:
@@ -308,7 +435,8 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
                     continue  # 목록을 내리면 앞 쪽의 방이 다시 보인다
                 opened.add(r.room)
                 guard.check()
-                title = _kakao_open_and_save(drv, r, day, folder, tried_titles, log)
+                title = _kakao_open_and_save(drv, r, tried_titles, log,
+                                             lambda t, text: append_room(folder, day, t, day_section(text, day), "카톡"))
                 guard.mark()
                 if title:
                     tried_titles.add(title)
@@ -331,8 +459,8 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
     return saved
 
 
-def _kakao_open_and_save(drv, row, day: dt.date, folder: Path, tried: set[str], log) -> str | None | bool:
-    """방 하나 열기 → 저장 → 어제 부분 붙이기. 반환: 저장한 방 제목 / 이미 한 방이면 False / 저장 실패면 None."""
+def _kakao_open_and_save(drv, row, tried: set[str], log, on_text: Callable[[str, str], None]) -> str | None | bool:
+    """방 하나 열기 → '대화 내용 저장' → on_text(방 제목, txt 전체). 반환: 저장한 방 제목 / 이미 한 방이면 False / 저장 실패면 None."""
     import win32api
     import win32con
     import win32gui
@@ -382,7 +510,7 @@ def _kakao_open_and_save(drv, row, day: dt.date, folder: Path, tried: set[str], 
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             text = raw.decode("cp949", errors="replace")
-        append_room(folder, day, title, day_section(text, day), "카톡")
+        on_text(title, text)
         target.unlink(missing_ok=True)
         return title
     finally:
@@ -390,6 +518,80 @@ def _kakao_open_and_save(drv, row, day: dt.date, folder: Path, tried: set[str], 
             drv.close_chat(chat)
         except Exception:
             win32api.PostMessage(chat, win32con.WM_CLOSE, 0, 0)
+
+
+def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callable[[str], None],
+                   time_up: Callable[[], bool], today: dt.date) -> int:
+    """채팅 목록 맨 위부터 끝까지, 아직 안 한 방을 열어 대화 전체를 _전체/ 에 남긴다. 한 방마다 상태를 저장한다."""
+    if sys.platform != "win32":
+        return 0
+    import win32con
+    import win32gui
+
+    from .kakao_inbox import _capture_window, _ocr_image, parse_chat_list
+    from .kakao_names import _dpi_aware, _keep_on_top, _list_window, _scroll
+    from .kakao_pc import Win32KakaoDriver
+
+    b = state.data
+    _dpi_aware()
+    drv = Win32KakaoDriver(search_tab="chats")
+    main = drv._main()
+    drv._ensure_chats_tab(main)
+    _keep_on_top(main, True)
+    guard.mark()
+    saved = 0
+    tried: set[str] = set(b["saved"])
+    seen: set[str] = set()
+    try:
+        lst = _list_window(main)
+        for _ in range(8):
+            _scroll(lst, 15)  # 맨 위로
+        time.sleep(0.5)
+        prev_names: list[str] = []
+        for _page in range(MAX_BACKFILL_PAGES):
+            guard.check()
+            img = _capture_window(lst)
+            left, top, right, _b = win32gui.GetWindowRect(lst)
+            if img is None:
+                from PIL import ImageGrab
+                img = ImageGrab.grab(bbox=win32gui.GetWindowRect(lst), all_screens=True)
+            rows = parse_chat_list(_ocr_image(img, left, top), left, right - left)
+            names = [r.room for r in rows]
+            if not rows or names == prev_names:
+                b["finished"] = True  # 목록 끝
+                break
+            prev_names = names
+            for r in rows:
+                if r.room in seen or r.room in tried:
+                    continue
+                seen.add(r.room)
+                if is_ad_room(r):
+                    if r.room not in b["ads"]:
+                        b["ads"].append(r.room)
+                    continue
+                if time_up():
+                    return saved
+                guard.check()
+                title = _kakao_open_and_save(drv, r, tried, log,
+                                             lambda t, text: save_full(folder, t, text, today))
+                guard.mark()
+                if title:
+                    tried.update((title, r.room))
+                    b["saved"].extend(x for x in (title, r.room) if x not in b["saved"])
+                    saved += 1
+                    state.save()
+                elif title is None and saved == 0 and not b["saved"]:
+                    raise RuntimeError("첫 방에서 '대화 내용 저장' 창이 뜨지 않았습니다(Ctrl+S). 다른 방은 열지 않았습니다.")
+            _scroll(lst, -5)
+            time.sleep(0.6)
+            guard.mark()
+    finally:
+        _keep_on_top(main, False)
+        try:
+            win32gui.ShowWindow(main, win32con.SW_MINIMIZE)
+        except Exception:
+            pass
+    return saved
 
 
 # ── 바이버 ──
