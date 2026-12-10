@@ -52,7 +52,10 @@ import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 
 import { Input } from '../components/ui';
-import { Mascot, PixelFrame } from '../components/pixel';
+import { BlinkCursor, Mascot, PixelFrame } from '../components/pixel';
+import { getSkinPref, useSkinPref } from '../lib/skin';
+import { isSleepyHour, moodForReply } from '../lib/skins';
+import { playSfx } from '../lib/sfx';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { RichMessage } from '../components/RichMessage';
 
@@ -103,17 +106,61 @@ import { acceptRefinement } from '../lib/voiceGuard';
 import { buildVoiceVocab, loadVoiceVocab, peopleNames, recordCorrections, subscribeVoiceVocab } from '../lib/voiceVocab';
 
 
+/**
+ * RPG 대사처럼 글자를 조금씩 보여 준다: 지금 보이는 글자 수와 '다 보이기' 함수를 돌려준다.
+ * 40ms마다 남은 양의 1/50(최소 2글자)씩 — 긴 답도 2초 안팎이면 끝난다. on이 아니면 처음부터 다 보인다.
+ * 이모지(두 칸짜리 글자)를 반으로 자르지 않게 끝이 앞쪽 반이면 한 칸 더 간다.
+ */
+function useTypewriter(text: string, from: number, on: boolean): [number, () => void] {
+  const len = text.length;
+  const [n, setN] = useState(() => (on ? Math.min(Math.max(0, from), len) : len));
+  useEffect(() => {
+    if (!on || n >= len) return;
+    const h = setTimeout(() => {
+      setN((c) => {
+        let next = Math.min(len, c + Math.max(2, Math.ceil((len - c) / 50)));
+        const code = text.charCodeAt(next - 1);
+        if (code >= 0xd800 && code <= 0xdbff) next++;
+        return Math.min(next, len);
+      });
+    }, 40);
+    return () => clearTimeout(h);
+  }, [on, n, len, text]);
+  return [on ? Math.min(n, len) : len, () => setN(len)];
+}
+
+/** 막 도착한 도로시 답을 한 글자씩(눌러서 건너뛰기). 다 나오면 onDone. */
+function TypeOut({ text, from, color, cursor, onDone }: { text: string; from: number; color: string; cursor: string; onDone?: () => void }) {
+  const [n, skip] = useTypewriter(text, from, true);
+  const done = n >= text.length;
+  useEffect(() => {
+    if (done) onDone?.();
+  }, [done, onDone]);
+  if (done) return <RichMessage text={text} color={color} />;
+  return (
+    <Pressable onPress={skip} onLongPress={skip} accessibilityHint="누르면 답을 한 번에 다 보여 줘요">
+      <RichMessage text={`${text.slice(0, n)} ${cursor}`} color={color} streaming />
+    </Pressable>
+  );
+}
+
 /** 말풍선 하나(목록과 길게 누르기 메뉴의 사본이 같이 쓴다). 같은 말·같은 표시면 다시 그리지 않는다. */
-const Bubble = memo(function Bubble({ item, t, flash = false }: { item: ChatTurn; t: Theme; flash?: boolean }) {
+const Bubble = memo(function Bubble({ item, t, flash = false, typeFrom, onTyped, blink = false }: { item: ChatTurn; t: Theme; flash?: boolean; typeFrom?: number; onTyped?: () => void; blink?: boolean }) {
   if (t.pixel) {
     // 도트 스킨: 계단 모서리 상자(눌러서 반짝일 땐 테두리를 강조색으로).
+    // 막 도착한 답(typeFrom)은 한 글자씩, 맨 아래 도로시 답(blink) 끝엔 깜빡이는 ▼.
     const mine = item.role === 'user';
     return (
       <PixelFrame fill={mine ? t.userBubble : t.assistantBubble} edge={flash ? t.accent : undefined} outerStyle={{ maxWidth: '100%' }} style={styles.pixelBubble}>
         {item.replyTo ? <QuoteBar reply={item.replyTo} onLight={mine} /> : null}
-        {mine
-          ? <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22, fontFamily: t.bodyFont }}>{String(item.text ?? '')}</Text>
-          : <RichMessage text={item.text} color={t.text} />}
+        {mine ? (
+          <Text style={{ color: '#fff', fontSize: 15, lineHeight: 22, fontFamily: t.bodyFont }}>{String(item.text ?? '')}</Text>
+        ) : typeFrom !== undefined ? (
+          <TypeOut text={String(item.text ?? '')} from={typeFrom} color={t.text} cursor={t.cursor} onDone={onTyped} />
+        ) : (
+          <RichMessage text={item.text} color={t.text} />
+        )}
+        {blink && !mine && typeFrom === undefined ? <BlinkCursor color={t.accent} char={t.cursor} /> : null}
       </PixelFrame>
     );
   }
@@ -130,8 +177,14 @@ const Bubble = memo(function Bubble({ item, t, flash = false }: { item: ChatTurn
   );
 });
 
-/** 흘러나오는 중인 답(길게 눌러도 메뉴 없음·글자 선택 끔). 목록과 따로 그려, 80ms마다 이것만 다시 그린다. */
-const StreamingBubble = memo(function StreamingBubble({ text, t }: { text: string; t: Theme }) {
+/**
+ * 흘러나오는 중인 답(길게 눌러도 메뉴 없음·글자 선택 끔). 목록과 따로 그려, 80ms마다 이것만 다시 그린다.
+ * 도트 + '한 글자씩'이면 받은 글을 바로 다 보이지 않고 타자 치듯 따라간다. 지금까지 보인 글자 수는 shown에 적어 둔다
+ * (답이 끝나 목록 줄로 바뀔 때 그 자리부터 이어 치게).
+ */
+const StreamingBubble = memo(function StreamingBubble({ text, t, typing, onShown }: { text: string; t: Theme; typing: boolean; onShown: (n: number) => void }) {
+  const [n] = useTypewriter(text, 0, t.pixel && typing);
+  useEffect(() => onShown(n), [n, onShown]);
   if (t.pixel) {
     // 도트 스킨: 캐릭터 얼굴 + 계단 상자, 끝에 스킨 커서(RPG는 ▼).
     return (
@@ -139,7 +192,7 @@ const StreamingBubble = memo(function StreamingBubble({ text, t }: { text: strin
         <Mascot size={28} framed />
         <PixelFrame fill={t.assistantBubble} outerStyle={{ flexShrink: 1 }} style={styles.pixelBubble}>
           <InBubble>
-            <RichMessage text={`${text} ${t.cursor}`} color={t.text} streaming />
+            <RichMessage text={`${text.slice(0, n)} ${t.cursor}`} color={t.text} streaming />
           </InBubble>
         </PixelFrame>
       </View>
@@ -185,7 +238,7 @@ type RowApi = {
 };
 
 /** 대화 한 줄: 말풍선(길게 누르면 메뉴) + 도로시가 먼저 써 둔 초안 카드. 말·표시·테마가 같으면 다시 그리지 않는다. */
-const ChatRow = memo(function ChatRow({ item, flash, t, api }: { item: ChatTurn; flash: boolean; t: Theme; api: RefObject<RowApi | null> }) {
+const ChatRow = memo(function ChatRow({ item, flash, t, api, typeFrom, onTyped, blink = false }: { item: ChatTurn; flash: boolean; t: Theme; api: RefObject<RowApi | null>; typeFrom?: number; onTyped?: () => void; blink?: boolean }) {
   const mine = item.role === 'user';
   // LongPressBubble은 최신 함수를 ref로 부르므로 여기선 매번 새 함수여도 된다(이 줄은 memo라 말이 바뀔 때만 다시 그려짐).
   const onOpen = (rect: BubbleRect, touchY: number) => api.current?.openMenu(item, rect, touchY);
@@ -204,13 +257,14 @@ const ChatRow = memo(function ChatRow({ item, flash, t, api }: { item: ChatTurn;
   const box = mine ? { alignSelf: 'flex-end' as const, maxWidth: '86%' as const } : multi ? { alignSelf: 'flex-start' as const, width: '92%' as const } : { alignSelf: 'flex-start' as const, maxWidth: '92%' as const };
   const pressable = (
     <LongPressBubble onOpen={onOpen} canOpen={canOpen}>
-      <Bubble item={item} t={t} flash={flash} />
+      <Bubble item={item} t={t} flash={flash} typeFrom={typeFrom} onTyped={onTyped} blink={blink} />
     </LongPressBubble>
   );
   // 도트 스킨: 도로시 말 왼쪽에 고른 캐릭터 얼굴(설정 → 화면 꾸미기). 여러 줄이면 말풍선이 남은 폭을 꽉 채운다(위 높이 문제 그대로 피함).
+  // 얼굴 표정은 그 말에 맞춘다(⚠️ 오류 → 앗, 끝냈다는 말 → 해냈어요).
   const node = t.pixel && !mine ? (
     <View style={[box, styles.faceRow]}>
-      <Mascot size={28} framed />
+      <Mascot size={28} framed mood={moodForReply(String(item.text ?? ''))} />
       <View style={multi ? { flex: 1 } : { flexShrink: 1 }}>{pressable}</View>
     </View>
   ) : (
@@ -348,6 +402,15 @@ export default function Chat() {
   const insets = useSafeAreaInsets();
   // The phone brain streams its reply; show it as it is written.
   const [streaming, setStreaming] = useState('');
+  // 도트 '한 글자씩': 막 도착한 답(id)을 from 글자부터 이어 친다. streamShown = 흘러나오는 말풍선이 지금까지 보인 글자 수.
+  const skinPref = useSkinPref();
+  const [typing, setTyping] = useState<{ id: string; from: number } | null>(null);
+  const streamShown = useRef(0);
+  // 둘 다 늘 같은 함수(말풍선이 memo라 렌더마다 새 함수를 받으면 다시 그려진다).
+  const onStreamShown = useCallback((n: number) => {
+    streamShown.current = n;
+  }, []);
+  const onTyped = useCallback(() => setTyping(null), []);
   // 흘러오는 글자는 모아 두었다가 80ms마다 한 번에 화면에 올린다(글자마다 대화 목록 전체를 다시 그리지 않게).
   const streamBuf = useRef('');
   const streamTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1183,6 +1246,10 @@ export default function Chat() {
     // open_screen·read_aloud(사장님 말에서만): 답이 끝난 뒤 화면을 열거나 소리로 읽는다.
     const after: { open?: { href: ScreenHref; screen: ScreenName }; speak?: boolean } = {};
     const voiceReply = spoken || phase.current !== 'off';
+    // 8비트 '뿅'(말로 부탁한 땐 조용히 — 마이크가 듣지 않게). 새 답은 처음부터 한 글자씩.
+    if (!voiceReply) playSfx('send');
+    streamShown.current = 0;
+    setTyping(null);
     // 대기 모드: 답하는 동안 듣기를 멈춘다(도로시가 자기 목소리를 '도로시야'로 듣지 않게). 답한 뒤 afterReply가 다시 듣는다.
     if (phase.current !== 'off') {
       phase.current = 'busy';
@@ -1252,18 +1319,23 @@ export default function Chat() {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return; // 사장이 ⏹ 로 멈춤 — 결과는 버린다
+      const typedSoFar = streamShown.current;
       resetStreaming();
       // 월 한도 80%·100%에 처음 닿았으면 이번 달 한 번씩, 이 답 끝에 붙여 알린다(따로 말풍선을 만들면 다음 짧은 질문의 두뇌 이어짐이 끊긴다).
       const capNote = takeCapNotice();
       const full = capNote ? `${reply}\n\n${capNote}` : reply;
       const costTurnId = sentTurn?.role === 'user' ? sentTurn.id : undefined;
       actions.appendChat({ role: 'assistant', text: full, model: usedModel, ...(costTurnId ? { costTurnId } : {}) });
+      // 도트 + '한 글자씩': 흘러나오며 이미 보인 곳부터 이어서 친다(스트리밍 없이 한 번에 온 답은 처음부터).
+      const arrived = getState().chat[getState().chat.length - 1];
+      if (t.pixel && getSkinPref().typing && arrived?.role === 'assistant' && typedSoFar < full.length) setTyping({ id: arrived.id, from: typedSoFar });
       // 보낸 뒤 손으로 올려 읽고 있지 않으면 답이 보이게 맨 아래로(스트리밍 없이 한 번에 온 답·도구 답 포함).
       if (!draggedSinceSend.current) stickToEnd();
       const go = after.open;
       // 말로 부탁한 카메라는 연속 듣기로 연다(답은 읽지 않고 바로 — 카메라 화면이 듣는다).
       const openNow = () => go && router.navigate(go.screen === 'camera' && voiceReply ? { pathname: '/camera', params: { voice: '1' } } : (go.href as Href));
       const talk = voiceReply || !!after.speak;
+      if (!talk) playSfx('receive');
       // 화면을 옮기면 읽던 말이 끊기니, 읽을 답이면 다 읽고 나서 연다.
       if (go && (go.screen === 'camera' || !talk)) openNow();
       else if (talk) speak(full, go ? () => { openNow(); if (voiceReply) afterReply(); } : voiceReply ? afterReply : undefined);
@@ -1768,8 +1840,19 @@ export default function Chat() {
         inverted
         data={listData}
         keyExtractor={(m) => m.id}
-        renderItem={({ item }) => <ChatRow item={item} flash={flashId === item.id} t={t} api={rowApi} />}
-        extraData={flashId}
+        renderItem={({ item, index }) => (
+          <ChatRow
+            item={item}
+            flash={flashId === item.id}
+            t={t}
+            api={rowApi}
+            typeFrom={typing?.id === item.id ? typing.from : undefined}
+            onTyped={typing?.id === item.id ? onTyped : undefined}
+            // 맨 아래(최신) 도로시 답 끝에만 깜빡이는 ▼(다음 말을 기다려요). 답을 쓰는 중엔 숨긴다.
+            blink={index === 0 && item.role === 'assistant' && t.pixel && skinPref.typing && !busy}
+          />
+        )}
+        extraData={`${flashId}|${typing?.id ?? ''}|${busy}|${skinPref.typing}`}
         // 창(최근 20개, 펼치면 30개씩)은 한 번에 다 그린다: 가상화가 화면 밖 줄을 비워 두는 일이 없게.
         initialNumToRender={Math.max(listData.length, 20)}
         maxToRenderPerBatch={Math.max(listData.length, 20)}
@@ -1819,10 +1902,11 @@ export default function Chat() {
         // 뒤집힌 목록의 머리(ListHeader) = 화면 맨 아래: 흘러나오는 답·생각 중·확인 카드·되돌리기.
         ListHeaderComponent={
           <View style={{ gap: 8 }}>
-            {streaming ? <StreamingBubble text={streaming} t={t} /> : null}
+            {streaming ? <StreamingBubble text={streaming} t={t} typing={skinPref.typing} onShown={onStreamShown} /> : null}
             {busy && (!streaming || status) ? (
               <View style={styles.statusRow}>
-                <ActivityIndicator size="small" />
+                {/* 도트: 캐릭터가 '생각 중' 얼굴로 기다린다(아니면 돌아가는 동그라미). */}
+                {t.pixel && skinPref.mascot !== 'none' ? <Mascot size={28} framed mood="think" /> : <ActivityIndicator size="small" />}
                 {status ? <Text style={{ color: t.subtext, fontSize: 13 }}>{status}</Text> : null}
               </View>
             ) : null}
@@ -1865,7 +1949,7 @@ export default function Chat() {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Mascot size={96} />
+            <Mascot size={96} mood={isSleepyHour(new Date().getHours()) ? 'sleepy' : 'idle'} />
             <Text style={[styles.emptyTitle, { color: t.text, fontFamily: t.font }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext, fontFamily: t.bodyFont }]}>무엇을 도와드릴까요?</Text>
             <Text style={{ color: t.subtext, textAlign: 'center', fontSize: 13, lineHeight: 19, fontFamily: t.bodyFont }}>나에 대해 이야기해 주시면 기억해 두고, 할 일은 알림으로 챙겨 드려요.</Text>

@@ -12,6 +12,7 @@ import { VoiceLauncher } from '../components/VoiceLauncher';
 import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
+import { XpWatcher } from '../components/XpWatcher';
 import { AppStartJobs } from '../components/AppStartJobs';
 import { SyncRunner } from '../components/SyncRunner';
 import { ANavigator } from '../layouts/a/ANavigator';
@@ -87,6 +88,8 @@ export default function RootLayout() {
           <SyncRunner />
           {/* 화면 구성은 빌드 때 정해진다(src/lib/layout.ts의 LAYOUT). A = 대화가 홈 + 왼쪽 서랍(본앱 기본), B = 오늘 피드 + 아래 고정 입력창, C = 업무별 공간(도로시 v2). */}
           {LAYOUT === 'c' ? <CNavigator /> : LAYOUT === 'b' ? <BNavigator /> : <ANavigator />}
+          {/* 할 일·회신을 끝내면 효과음, 레벨이 오르면 위쪽에 LEVEL UP 배너(화면 위에 겹쳐 그림). */}
+          <XpWatcher />
         </StoreProvider>
     </SafeAreaProvider>
   );

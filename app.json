@@ -145,6 +145,7 @@
       [
         "react-native-android-widget",
         {
+          "fonts": ["./assets/fonts/Galmuri11.ttf", "./assets/fonts/Galmuri11-Bold.ttf"],
           "widgets": [
             {
               "name": "Today",

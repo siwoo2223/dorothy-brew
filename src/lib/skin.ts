@@ -21,11 +21,16 @@ AsyncStorage.getItem(KEY)
   })
   .catch(() => {});
 
-export function setSkinPref(next: Partial<SkinPref>) {
+/** 바꾸고 바로 화면에 반영. 돌려주는 Promise는 저장이 끝난 때(홈 위젯은 저장된 값을 읽으니 그다음에 다시 그린다). */
+export function setSkinPref(next: Partial<SkinPref>): Promise<void> {
   pref = { ...pref, ...next };
   emit();
-  AsyncStorage.setItem(KEY, JSON.stringify(pref)).catch(() => {});
+  return AsyncStorage.setItem(KEY, JSON.stringify(pref)).catch(() => {});
 }
+
+/** 훅 밖(효과음 등)에서 지금 설정을 읽는다. */
+export const getSkinPref = (): SkinPref => pref;
+export const SKIN_KEY = KEY;
 
 const subscribe = (l: () => void) => {
   listeners.add(l);

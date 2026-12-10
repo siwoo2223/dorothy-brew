@@ -7,7 +7,9 @@ import { companyFinance } from './lib/homeSummary';
 import { CalendarWidget } from './widgets/CalendarWidget';
 import { CompanyWidget } from './widgets/CompanyWidget';
 import { FxWidget } from './widgets/FxWidget';
-import { TodayWidget } from './widgets/TodayWidget';
+import { isSleepyHour, parseSkinPref } from './lib/skins';
+import { xpFrom, xpLine, type XpInput } from './lib/xp';
+import { TodayWidget, type TodayLook } from './widgets/TodayWidget';
 import { CALENDAR_CACHE_KEY, calendarLinesFrom, companyLinesFrom, todayLinesFrom, type CalendarCache, type TodayData } from './widgets/lines';
 
 export type WidgetName = 'Today' | 'Company' | 'Fx' | 'Calendar';
@@ -36,6 +38,31 @@ async function todayLines(): Promise<string[]> {
     });
   } catch {
     return ['도로시를 한 번 열어주세요'];
+  }
+}
+
+/**
+ * '오늘' 위젯 모양: 고른 화면 스타일·캐릭터(dorothy.skin)와 업무 레벨 줄. 할 일·회신은 앱이 넘겨준 최신 값(today)을,
+ * 없으면 저장소 값을 쓴다. 문서(견적·인보이스)는 늘 저장소에서. 표정: 늦은 밤 졸림, 오늘 경험치를 얻었으면 해냈어요.
+ */
+async function todayLook(today?: TodayData): Promise<TodayLook | undefined> {
+  try {
+    const [skinRaw, tasksRaw, followRaw, docsRaw] = await Promise.all([
+      AsyncStorage.getItem('dorothy.skin'),
+      today ? null : AsyncStorage.getItem('dorothy.tasks'),
+      today ? null : AsyncStorage.getItem('dorothy.followups'),
+      AsyncStorage.getItem('dorothy.documents'),
+    ]);
+    const pref = parseSkinPref(skinRaw);
+    const info = xpFrom({
+      tasks: ((today ? today.tasks : parse(tasksRaw)) ?? []) as XpInput['tasks'],
+      followups: ((today ? today.followups : parse(followRaw)) ?? []) as XpInput['followups'],
+      documents: (parse(docsRaw) ?? []) as XpInput['documents'],
+    });
+    const mood = isSleepyHour(new Date().getHours()) ? 'sleepy' : info.today > 0 ? 'happy' : 'idle';
+    return { pref, mood, xp: xpLine(info, 6) };
+  } catch {
+    return undefined;
   }
 }
 
@@ -96,7 +123,8 @@ export async function renderWidgetByName(name: WidgetName, today?: TodayData): P
   if (name === 'Company') return <CompanyWidget lines={await companyLines()} />;
   if (name === 'Fx') return <FxWidget {...(await fxData())} />;
   if (name === 'Calendar') return <CalendarWidget {...(await calendarLines())} />;
-  return <TodayWidget lines={today ? todayLinesFrom(today) : await todayLines()} />;
+  const [lines, look] = await Promise.all([today ? todayLinesFrom(today) : todayLines(), todayLook(today)]);
+  return <TodayWidget lines={lines} look={look} />;
 }
 
 const NAMES: WidgetName[] = ['Today', 'Company', 'Fx', 'Calendar'];

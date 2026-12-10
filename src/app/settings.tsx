@@ -1,10 +1,7 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { ReactNode, useState } from 'react';
 import { Alert, LayoutAnimation, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, UIManager, View } from 'react-native';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
@@ -40,14 +37,47 @@ import { VoiceMatchCard } from '../components/VoiceMatchCard';
 import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
 import { CostCard } from '../components/CostCard';
-import { SkinCard } from '../components/SkinCard';
+import { EffectsCard, LevelCard, ProfileHeader, SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
 import { checkApiKey } from '../lib/assistant';
 import { apiKeyShapeProblem, cleanApiKey, maskApiKey } from '../lib/apiKeyShape';
 import { useTheme } from '../lib/theme';
 
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
 const HOURS = [6, 7, 8, 9];
+
+// 펼쳐 둔 묶음을 기억한다(다시 열면 그대로). 앱을 열 때 한 번 읽어 둔다 — 읽기 전엔 기본값.
+const OPEN_KEY = 'dorothy.settingsOpen';
+let openMemo: Record<string, boolean> = {};
+AsyncStorage.getItem(OPEN_KEY)
+  .then((raw) => {
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === 'object') openMemo = v as Record<string, boolean>;
+  })
+  .catch(() => {});
+const rememberOpen = (title: string, open: boolean) => {
+  openMemo = { ...openMemo, [title]: open };
+  AsyncStorage.setItem(OPEN_KEY, JSON.stringify(openMemo)).catch(() => {});
+};
+
+/** 선택 칩(브리핑 시각·모델): 도트 스타일이면 네모 + 굵은 테두리 + 도트 글꼴. */
+function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="radio"
+      accessibilityState={{ selected: active }}
+      style={[styles.hour, { borderColor: active ? t.accent : t.border, backgroundColor: active ? t.accent : 'transparent' }, t.pixel && { borderRadius: 0, borderWidth: 2, borderColor: active ? t.accent : t.edge }]}
+    >
+      <Text style={{ color: active ? t.accentText : t.text, fontFamily: t.bodyFont }}>{label}</Text>
+    </Pressable>
+  );
+}
 
 export default function Settings() {
   const t = useTheme();
@@ -91,26 +121,29 @@ export default function Settings() {
 
   return (
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ProfileHeader name={state.profile.name} />
       <UpdateCard />
       <SetupCard />
 
-      <Section icon="🙂" title="나에 대해" defaultOpen>
+      <Section icon="🙂" title="나에 대해" hint="이름 · 소개" defaultOpen>
         {loaded && (
           // Re-mount when the stored profile changes (e.g. after an import) so the form never saves stale text over it.
           <ProfileCard key={`${state.profile.name}|${state.profile.about}`} />
         )}
       </Section>
 
-      <Section icon="🎨" title="화면 꾸미기">
+      <Section icon="🎨" title="화면 꾸미기" hint="스타일 · 캐릭터 · 효과음 · 레벨">
         <SkinCard />
+        <EffectsCard />
+        <LevelCard />
       </Section>
 
       {/* 컴퓨터에서 처음 열면(회사 연결 없음) 펼쳐 둔다: 폰에서 설정을 가져오는 게 첫 할 일. */}
-      <Section icon="💻" title="폰 ↔ 컴퓨터" defaultOpen={!state.companyToken}>
+      <Section icon="💻" title="폰 ↔ 컴퓨터" hint="설정·기록 맞추기" defaultOpen={!state.companyToken}>
         <SyncCard />
       </Section>
 
-      <Section icon="🧠" title="도로시 두뇌">
+      <Section icon="🧠" title="도로시 두뇌" hint="API 키 · 모델 · 비용">
         <Card>
           <Title>Claude API 키</Title>
           <Body muted>{state.apiKey ? `저장됨 (${maskApiKey(state.apiKey)}) — 콘솔(platform.claude.com → API Keys)의 키 끝 4자리와 같은지 비교해 보세요.` : '아직 없어요. Anthropic 콘솔에서 발급받을 수 있어요.'}</Body>
@@ -125,14 +158,14 @@ export default function Settings() {
         <ServerBrainCard />
       </Section>
 
-      <Section icon="🎙️" title="음성">
+      <Section icon="🎙️" title="음성" hint="목소리 · 받아쓰기">
         <VoiceCard />
         <VoicePickerCard />
         <ElevenLabsCard />
         <VoiceMatchCard />
       </Section>
 
-      <Section icon="📱" title="내 폰 연결 (메시지·통화·녹음)">
+      <Section icon="📱" title="내 폰 연결" hint="메시지 · 통화 · 녹음">
         <InboxCard />
         <KeywordAlertCard />
         <TodoWatchCard />
@@ -142,7 +175,7 @@ export default function Settings() {
         <RecordingBackupCard />
       </Section>
 
-      <Section icon="🏢" title="회사·구글">
+      <Section icon="🏢" title="회사·구글" hint="구글 · 스킬 · 백업 · PC">
         <GoogleCard />
         <Card>
           <Title>🧩 스킬 (Leo-Brain)</Title>
@@ -164,28 +197,19 @@ export default function Settings() {
         <WeeklyReportCard />
       </Section>
 
-      <Section icon="🔔" title="알림·자동 챙김">
+      <Section icon="🔔" title="알림·자동 챙김" hint="브리핑 · 먼저 챙기기">
         <Card>
           <Title>☀️ 아침 브리핑 알림</Title>
           <Body muted>
             매일 정해진 시간에 알려 드려요. 알림 한 시간 전부터 브리핑을 미리 만들어 두면(휴대폰이 허용할 때) 알림에 오늘 먼저 할 일이 보여요. 도로시에게 &quot;브리핑 7시 반에&quot;라고 해도 바뀌어요.
           </Body>
           {state.briefingHour != null && !HOURS.includes(state.briefingHour) && (
-            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>지금: 매일 {briefTimeLabel(state.briefingHour)}</Text>
+            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700', fontFamily: t.font }}>지금: 매일 {briefTimeLabel(state.briefingHour)}</Text>
           )}
           <View style={styles.hours}>
-            {[null, ...HOURS].map((h) => {
-              const active = state.briefingHour === h;
-              return (
-                <Pressable
-                  key={String(h)}
-                  onPress={() => setBriefing(h)}
-                  style={[styles.hour, { borderColor: active ? t.accent : t.border, backgroundColor: active ? t.accent : 'transparent' }]}
-                >
-                  <Text style={{ color: active ? t.accentText : t.text }}>{h === null ? '끄기' : `${h}시`}</Text>
-                </Pressable>
-              );
-            })}
+            {[null, ...HOURS].map((h) => (
+              <Chip key={String(h)} label={h === null ? '끄기' : `${h}시`} active={state.briefingHour === h} onPress={() => setBriefing(h)} />
+            ))}
           </View>
         </Card>
         <ProactiveCard />
@@ -194,7 +218,7 @@ export default function Settings() {
         <LocationCard />
       </Section>
 
-      <Section icon="📂" title="데이터">
+      <Section icon="📂" title="데이터" hint="가져오기 · 내 기록">
         <ImportCard />
         <Card>
           <Title>내 데이터</Title>
@@ -218,20 +242,34 @@ export default function Settings() {
   );
 }
 
-/** A collapsible category: tap the header to show/hide its cards. Collapsed by default keeps the
- * settings screen short; the most-used group ("나에 대해") starts open. */
-function Section({ icon, title, defaultOpen = false, children }: { icon: string; title: string; defaultOpen?: boolean; children: ReactNode }) {
+/**
+ * A collapsible category: tap the header to show/hide its cards. Collapsed by default keeps the
+ * settings screen short; the most-used group ("나에 대해") starts open. 펼침 여부는 기억한다(openMemo).
+ * hint = 접혀 있을 때 안에 뭐가 있는지 한 줄. 도트 스타일이면 머리 아래에 도트 선 + 도트 글꼴.
+ */
+function Section({ icon, title, hint, defaultOpen = false, children }: { icon: string; title: string; hint?: string; defaultOpen?: boolean; children: ReactNode }) {
   const t = useTheme();
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(() => openMemo[title] ?? defaultOpen);
   return (
     <View>
       <Pressable
-        onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setOpen((o) => !o); }}
-        style={styles.section}
+        onPress={() => {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setOpen((o) => {
+            rememberOpen(title, !o);
+            return !o;
+          });
+        }}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        style={[styles.section, t.pixel && { borderBottomWidth: 2, borderColor: open ? t.accent : t.border }]}
       >
         <Text style={styles.sectionIcon}>{icon}</Text>
-        <Text style={[styles.sectionText, { color: t.subtext, flex: 1 }]}>{title}</Text>
-        <Text style={{ color: t.subtext, fontSize: 14 }}>{open ? '▾' : '▸'}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.sectionText, { color: open ? t.text : t.subtext, fontFamily: t.font }, t.pixel && { letterSpacing: 0 }]}>{title}</Text>
+          {hint && !open ? <Text style={{ color: t.subtext, fontSize: 11, marginTop: 1, fontFamily: t.bodyFont, opacity: 0.8 }}>{hint}</Text> : null}
+        </View>
+        <Text style={{ color: open ? t.accent : t.subtext, fontSize: 14, fontFamily: t.font }}>{t.pixel ? (open ? '▼' : '▶') : open ? '▾' : '▸'}</Text>
       </Pressable>
       {open && <View style={styles.sectionBody}>{children}</View>}
     </View>
@@ -261,18 +299,9 @@ function ModelCard() {
     <Card>
       <Title>도로시의 두뇌 (모델)</Title>
       <View style={styles.hours}>
-        {MODEL_OPTIONS.map((o) => {
-          const active = state.model === o.value;
-          return (
-            <Pressable
-              key={o.value}
-              onPress={() => actions.setModel(o.value)}
-              style={[styles.hour, { borderColor: active ? t.accent : t.border, backgroundColor: active ? t.accent : 'transparent' }]}
-            >
-              <Text style={{ color: active ? t.accentText : t.text }}>{o.label}</Text>
-            </Pressable>
-          );
-        })}
+        {MODEL_OPTIONS.map((o) => (
+          <Chip key={o.value} label={o.label} active={state.model === o.value} onPress={() => actions.setModel(o.value)} />
+        ))}
       </View>
       <Body muted>{current.note}</Body>
       {state.model === 'haiku' && (
@@ -340,7 +369,7 @@ function ProfileCard() {
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12 },
-  section: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 18, marginBottom: 2, paddingHorizontal: 6, paddingVertical: 6 },
+  section: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14, marginBottom: 2, paddingHorizontal: 6, paddingVertical: 8, minHeight: 44 },
   sectionIcon: { fontSize: 16 },
   sectionText: { fontSize: 13, fontWeight: '800', letterSpacing: 0.6 },
   sectionBody: { gap: 12 },
