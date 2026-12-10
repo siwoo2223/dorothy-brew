@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { OriginalQuote } from '../components/OriginalQuote';
 import { Mascot } from '../components/pixel';
 import { Card } from '../components/ui';
 import { logActivity } from '../lib/activityLog';
@@ -161,27 +162,23 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
  */
 function DraftItem({ d, children }: { d: DraftApproval; children: ReactNode }) {
   const t = useTheme();
-  const [open, setOpen] = useState(false);
   const title = `${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
-  const long = d.original.split('\n').length > 2 || d.original.length > 90;
   return (
     <Card style={{ gap: 8, padding: 14 }}>
       <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', lineHeight: 21, fontFamily: t.font }}>{title}</Text>
-      <Pressable
-        onPress={() => long && setOpen((v) => !v)}
-        disabled={!long}
-        accessibilityRole={long ? 'button' : undefined}
-        accessibilityLabel={long ? `${d.originalLabel} ${open ? '접기' : '펼치기'}` : undefined}
-        style={[styles.quote, { borderColor: t.border, backgroundColor: t.bg }]}
-      >
-        <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700', fontFamily: t.font }}>
-          {d.originalLabel}
-          {long ? (open ? ' ▲' : ' ▼') : ''}
-        </Text>
-        <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 19, fontFamily: t.bodyFont }} numberOfLines={open ? undefined : 2}>
-          {d.original || '원문 없음'}
-        </Text>
-      </Pressable>
+      <OriginalQuote
+        quote={d.original}
+        label={d.originalLabel}
+        target={
+          d.original || d.nudge
+            ? undefined
+            : d.draft.kind === 'gmail'
+              ? { kind: 'gmail', to: d.draft.to, threadId: d.draft.threadId }
+              : d.draft.kind === 'kakao'
+                ? { kind: 'kakao', room: d.draft.room }
+                : undefined
+        }
+      />
       <Text style={{ color: t.text, fontSize: 14, lineHeight: 20, fontFamily: t.bodyFont }} numberOfLines={4}>
         {d.preview}
       </Text>
@@ -215,6 +212,5 @@ const styles = StyleSheet.create({
   groupHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
   groupTitle: { fontSize: 13, fontWeight: '800' },
   acts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  quote: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, gap: 2 },
   act: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 9, minHeight: 40, justifyContent: 'center' },
 });

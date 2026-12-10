@@ -1449,6 +1449,7 @@ export default function Chat() {
         onCancel={cancelPrepared(item.id, d)}
         shareVia={d.kind === 'kakao' && (!d.app || d.app === '카카오톡') ? 'kakao' : 'system'}
         onShared={sharedPrepared(item.id, d)}
+        quote={d.quote}
       />
     ));
     return extras ? [extras, ...cards] : cards;
