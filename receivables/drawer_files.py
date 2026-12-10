@@ -56,7 +56,8 @@ DOWNLOAD_FROM_RIGHT, DOWNLOAD_FROM_BOTTOM = 40, 31  # 아래 막대의 ↓
 CHECK_ABOVE_NAME = 54  # 카드 이름 첫 줄에서 위로 이만큼 = 선택 동그라미
 
 EXPIRE_RE = re.compile(r"유\s*효\s*기\s*간\D*(\d{4})\s*[-.]\s*(\d{1,2})\s*[-.]\s*(\d{1,2})")
-RESULT_RE = re.compile(r"완료\D*(\d+)\D+실패\D*(\d+)")
+# "저장 완료: 2개 / 실패: 0개". OCR 이 "실패"를 빠뜨리기도 해서("저장 완료: 20개 / : 0개") / 뒤 숫자를 실패 수로 본다.
+RESULT_RE = re.compile(r"완료\s*:?\s*(\d+)\s*개?\s*/[^\d]*?(\d+)")
 SIZE_RE = re.compile(r"([0-9SOoIl|]+(?:[.,][0-9SOoIl|]+)?)\s*([KMG]?B)\b", re.I)
 DRIVE_ROOT = Path(r"G:\내 드라이브")
 PHOTOS_ON = os.getenv("KF_NIGHT_DRAWER_PHOTOS", "1").strip() not in ("0", "false", "끔", "")
@@ -392,6 +393,11 @@ def _close_result(before: set[int], log) -> tuple[int, int] | None:
                 return res
             if "중입니다" in text or "bytes" in text:
                 last_progress = time.time()  # 아직 받는 중 - 닫지 않는다
+            elif "저장 결과" in text or "폴더 열기" in text:
+                # 결과 창인데 숫자를 못 읽음 - 그대로 두면 다음 방에서 서랍을 앞으로 못 가져와 멈추므로 닫는다
+                win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+                log(f"📎 서랍: '저장 결과' 창 글자를 읽지 못해 그냥 닫았습니다: {text[:60]}")
+                return None
     log("📎 서랍: '저장 결과' 창을 읽지 못했습니다(진행 창이 1분 넘게 안 보이거나 30분이 지남).")
     return None
 
@@ -542,7 +548,7 @@ def _download_selected(drawer: int, guard, log, index: "DriveIndex", folders: li
     dup, kept = remove_duplicates(files_before, _snapshot(folders), index)
     log(f"📎 서랍 사진·동영상: {n}개 골라 받음 → 새로 남김 {len(kept)}, 이미 있어 지움 {dup}"
         + (f", 실패 {res[1]}" if res and res[1] else "") + ("" if res else " (결과 창 못 읽음)"))
-    return len(kept), (res[1] if res else n), res is not None
+    return len(kept), (res[1] if res else max(0, n - len(kept) - dup)), res is not None
 
 
 def room_files(drawer: int, today: dt.date, guard, log, room: str = "", index: DriveIndex | None = None,
@@ -608,6 +614,13 @@ def room_files(drawer: int, today: dt.date, guard, log, room: str = "", index: D
             if c.expires:
                 night["ledger"][ledger_key(room, c)] = c.expires.isoformat()
     return len(kept), failed
+
+
+def is_all_row(room: str, members: int = 0) -> bool:
+    """서랍 목록 맨 위 '전체'(모든 방 합친 것) 줄인지. 이름 바로잡기가 '(이름 확인 필요)'를 붙이거나
+    OCR 이 '전제'처럼 읽어도 걸러지게 한다."""
+    base = re.sub(r"\s*\(이름 확인 필요\)\s*$", "", room or "").replace(" ", "")
+    return base in ("전체", "전제", "전채") or (len(base) == 2 and base[0] == "전" and not members)
 
 
 DRAWER_OPEN_ROOM = os.getenv("KF_DRAWER_OPEN_ROOM", "KF - KINGS FOOD")  # 열린 방 창이 없을 때 서랍을 열려고 여는 방
@@ -718,7 +731,7 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
             if row.room in seen or row.room in d["done"]:
                 continue
             seen.add(row.room)
-            if row.room.replace(" ", "") in ("전체", "전제") or is_ad_room(row) or not (t + 4 < row.top < b - 20):
+            if is_all_row(row.room, row.members) or is_ad_room(row) or not (t + 4 < row.top < b - 20):
                 continue
             if time_up():
                 state.save()
