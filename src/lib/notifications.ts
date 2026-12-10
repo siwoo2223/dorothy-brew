@@ -86,11 +86,12 @@ export async function scheduleReminder(
   title: string,
   body: string,
   at: Date,
-  opts: { taskId?: string; channel?: ChannelKind } = {},
+  opts: { taskId?: string; channel?: ChannelKind; url?: string } = {},
 ): Promise<string | undefined> {
   if (Platform.OS === 'web' || !validReminderDate(at) || at.getTime() <= Date.now()) return undefined;
   if (!(await ensureNotificationPermission())) return undefined;
-  const task = opts.taskId ? { data: { taskId: opts.taskId, url: '/tasks' }, categoryIdentifier: TASK_CATEGORY } : {};
+  // url: 누르면 열 화면(할 일 알림이 아닌 예약 알림 — 예: 약속 전 브리핑 /chat?meet=…).
+  const task = opts.taskId ? { data: { taskId: opts.taskId, url: '/tasks' }, categoryIdentifier: TASK_CATEGORY } : opts.url ? { data: { url: opts.url } } : {};
   return Notifications.scheduleNotificationAsync({
     content: { title, body, ...task },
     trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: CHANNELS[opts.channel ?? 'todo'] },

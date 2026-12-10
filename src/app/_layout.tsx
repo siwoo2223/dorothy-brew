@@ -12,6 +12,7 @@ import { VoiceLauncher } from '../components/VoiceLauncher';
 import { FollowupSync } from '../components/FollowupSync';
 import { TaskReconciler } from '../components/TaskReconciler';
 import { WidgetSync } from '../components/WidgetSync';
+import { MeetingBriefSync } from '../components/MeetingBriefSync';
 import { XpWatcher } from '../components/XpWatcher';
 import { AppStartJobs } from '../components/AppStartJobs';
 import { SyncRunner } from '../components/SyncRunner';
@@ -82,6 +83,8 @@ export default function RootLayout() {
           <FollowupSync />
           <TaskReconciler />
           <WidgetSync />
+          {/* 캘린더 약속 N분 전: 그 사람과 열린 일(회신·받을 것·미수·지난 통화)을 알림으로. */}
+          <MeetingBriefSync />
           {/* 앱을 열 때 통화 녹음·백업·통화 기록·업데이트 확인(30분에 한 번). */}
           <AppStartJobs />
           {/* 폰 ↔ 컴퓨터 동기화(회사 서버 연결 시에만): 열 때·돌아올 때 받아 맞추고, 바뀌면 30초 모아 올린다. */}
