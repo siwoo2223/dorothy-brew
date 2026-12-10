@@ -10,6 +10,7 @@
  */
 import { companyCall } from './company';
 import { logEvent } from './serverLog';
+import { matchRoom } from './roomMatch';
 
 export type OfficeAgent = {
   online: boolean;
@@ -76,6 +77,14 @@ export function pickRoom(rooms: OfficeRoom[], name: string): { exact: OfficeRoom
   if (same.length) return { exact: null, candidates: same.slice(0, 8) };
   const k = key(want);
   const candidates = k ? rooms.filter((r) => key(`${r.room} ${r.who}`).includes(k) || (key(r.room).length > 1 && k.includes(key(r.room)))) : [];
+  // #241: 이름 일부로도 못 찾으면, 글자 하나 잘못 읽은 이름(끌통 ↔ 빨통)도 가까운 후보로 보여 준다.
+  if (!candidates.length && k) {
+    const near = matchRoom(rooms.map((r) => r.room), want, 8).candidates;
+    for (const n of near) {
+      const r = rooms.find((x) => x.room === n);
+      if (r && !candidates.includes(r)) candidates.push(r);
+    }
+  }
   return { exact: null, candidates: candidates.slice(0, 8) };
 }
 
