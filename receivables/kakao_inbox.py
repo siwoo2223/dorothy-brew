@@ -197,7 +197,10 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
                 row.time_label = re.sub(r"\s+", " ", s.text.strip())
             else:
                 n = badge_count(s.text)
-                if n is not None and not row.unread:
+                same_line = abs((s.y + s.h / 2) - (g[0].y + g[0].h / 2)) < line_h * 0.6
+                if n is not None and same_line and not row.members:
+                    row.members = n  # 이름 줄 끝에서 떼어 낸 숫자는 인원수(안 읽음 숫자는 이름 아래 줄) - 2026-12-10
+                elif n is not None and not row.unread:
                     row.unread = n
         rows.append(row)
     return rows

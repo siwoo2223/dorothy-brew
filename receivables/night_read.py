@@ -17,6 +17,9 @@
   raw/카카오톡/_전체/<방>.txt 로 남긴다. 광고방(is_ad_room)은 열지 않는다. 한 방씩 logs/night_backfill.json 에
   기억해서 06:00 이나 PC 사용으로 멈추면 다음 밤에 이어서 하고, 목록 끝까지 가면 끝(finished)으로 둔다.
   KF_NIGHT_BACKFILL=0 이면 끔.
+
+서랍 파일 받기(2026-12-10, receivables/drawer_files.py): 어제 방 읽기 다음, 전체 방 백업 전에 한 밤에 한 번.
+  Leo 가 Ctrl+J 로 열어 둔 '채팅방 서랍' 창에서 방마다 유효기간이 남은 안 받은 파일을 받는다. KF_NIGHT_DRAWER=0 이면 끔.
 - PC 를 쓰기 시작하면(마우스·키보드) 바로 멈추고, 다음에 이어서 한다(이미 저장한 방은 다시 적지 않음).
 - 카톡 첫 방에서 저장 창이 안 뜨면(Ctrl+S 가 안 먹는 버전) 방을 더 열지 않고 멈춘다(괜히 읽음 처리만 되지 않게).
 - 바로 해 보기: 전체읽기.bat (또는 python agent.py --night-read-now [YYYY-MM-DD])
@@ -253,6 +256,8 @@ class NightReader:
         self.backfill_on = os.getenv("KF_NIGHT_BACKFILL", "1").strip() not in ("0", "false", "끔", "")
         self.state = NightState()
         self.backfill = BackfillState()
+        self.drawer_on = os.getenv("KF_NIGHT_DRAWER", "1").strip() not in ("0", "false", "끔", "")
+        self.drawer = None  # DrawerState - 처음 쓸 때 읽는다
 
     def in_window(self) -> bool:
         return self.enabled and self.start <= self.now().time() < self.end
@@ -271,8 +276,36 @@ class NightReader:
             return
         if day is not None:
             self.run(day)
+        elif self.drawer_due():
+            self.run_drawer()
         elif self.backfill_due():
             self.run_backfill()
+
+    # ── 서랍 파일 받기(2026-12-10) - 파일 유효기간이 약 2주라 전체 방 백업보다 먼저 ──
+    _drawer_failed = False
+
+    def drawer_due(self) -> bool:
+        if not (self.drawer_on and self.in_window()) or self._drawer_failed:
+            return False
+        from .drawer_files import DrawerState
+        if self.drawer is None:
+            self.drawer = DrawerState()
+        return not self.drawer.night(self.now().date())["finished"]
+
+    def run_drawer(self, tick: Callable[[], int] | None = None) -> None:
+        from . import drawer_files
+        if tick is None:
+            from .user_activity import last_input_tick as tick
+        guard = Guard(tick)
+        try:
+            drawer_files.run(self.now().date(), self.drawer, guard, self.log,
+                             time_up=lambda: not self.in_window(), is_ad_room=is_ad_room)
+        except Stopped:
+            self.log("📎 PC 를 쓰기 시작해서 서랍 파일 받기를 멈췄습니다(다음에 이어서 합니다).")
+        except Exception as exc:
+            self._drawer_failed = True
+            self.log(f"📎 서랍 파일 받기 실패: {type(exc).__name__}: {exc}")
+        self.drawer.save()
 
     def backfill_due(self) -> bool:
         return self.backfill_on and self.in_window() and not self.backfill.data["finished"] and not self._backfill_failed
