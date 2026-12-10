@@ -187,7 +187,11 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
   // 4) Haiku 한 번: 방 분류 + 걸린 것만 초안. 실패하면(throw) 아무것도 적지 않고 다음 실행에 다시.
   const pendingStyle = await peekIncomingStyle().catch(() => null);
   const style = pendingStyle?.guide || String(asMap<unknown>(await readJson('dorothy.styleProfile', {})).guide ?? '');
-  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now });
+  // 상대가 만날·통화할 시간을 물은 방이 있으면 캘린더 빈 시간을 같이 준다(못 읽으면 평소대로).
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { slotsForDraft }: typeof import('./freeSlotsStore') = require('./freeSlotsStore');
+  const slots = await slotsForDraft(top.flatMap((r) => r.recent.slice(-3).map((m) => String(m.text))), now).catch(() => '');
+  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now, slots });
   const answer = w.parseDraftJson(await ctx.ask(prompt.system, prompt.user, 1400));
 
   const replyRooms: { r: w.WaitingRoom; gist: string; draft: string }[] = [];

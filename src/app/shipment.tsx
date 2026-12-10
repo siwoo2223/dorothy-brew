@@ -1,6 +1,6 @@
-import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useCallback, useLayoutEffect, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View, Pressable } from 'react-native';
 
 import { Body, Card } from '../components/ui';
 import { ImageBlock } from '../components/ImageBlock';
@@ -93,6 +93,12 @@ export default function ShipmentDetail() {
       <Card>
         <Text style={{ color: t.text, fontSize: 20, fontWeight: '800' }}>{no || '화물'}</Text>
         {line('고객', p.customer)}
+        {/* 이 고객의 미수·다른 화물·회신·통화를 한 화면에. */}
+        {p.customer ? (
+          <Pressable onPress={() => router.navigate({ pathname: '/customer', params: { name: p.customer! } })} hitSlop={6} style={{ marginLeft: 72 }}>
+            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>거래처 한 장 ›</Text>
+          </Pressable>
+        ) : null}
         {line('항차', p.voyage)}
         {line('상태', p.status ? `${p.status}${p.days ? ` · ${p.days}일째` : ''}` : undefined)}
         {line('품목', p.items)}

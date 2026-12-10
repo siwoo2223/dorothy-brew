@@ -7,7 +7,7 @@ test('screenHref: each screen maps to its route', () => {
   assert.deepEqual(screenHref({ screen: 'camera' }), { pathname: '/camera' });
   assert.deepEqual(screenHref({ screen: 'receivables' }), { pathname: '/receivables' });
   assert.deepEqual(screenHref({ screen: 'Today' }), { pathname: '/today' });
-  for (const s of SCREEN_NAMES) if (s !== 'shipment') assert.ok(screenHref({ screen: s }), s);
+  for (const s of SCREEN_NAMES) if (s !== 'shipment' && s !== 'customer') assert.ok(screenHref({ screen: s }), s);
 });
 
 test('screenHref: shipment needs a code; shipments filter by voyage/status', () => {
@@ -18,6 +18,12 @@ test('screenHref: shipment needs a code; shipments filter by voyage/status', () 
     params: { code: 'DRY17', status: '', filter: '', title: 'DRY17 화물' },
   });
   assert.deepEqual(screenHref({ screen: 'shipments' }), { pathname: '/shipments' });
+});
+
+test('screenHref: customer needs a name (kept as typed, not upper-cased)', () => {
+  assert.equal(screenHref({ screen: 'customer' }), null);
+  assert.deepEqual(screenHref({ screen: 'customer', code: ' 미소치킨 ' }), { pathname: '/customer', params: { name: '미소치킨' } });
+  assert.deepEqual(screenHref({ screen: 'customer', code: 'abc Trading' }), { pathname: '/customer', params: { name: 'abc Trading' } });
 });
 
 test('screenHref: unknown screens are rejected', () => {

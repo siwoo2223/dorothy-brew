@@ -35,6 +35,7 @@ export default function Approvals() {
     [state.chat, state.followups, state.todoCandidates, state.memoryQueue],
   );
 
+  const openCustomer = (name: string) => router.navigate({ pathname: '/customer', params: { name } });
   const openDraft = (d: DraftApproval) => router.navigate({ pathname: '/chat', params: { turn: d.turnId } });
   const dropDraft = (d: DraftApproval) => {
     actions.setChatDraftStatus(d.turnId, d.draft.id, 'cancelled');
@@ -81,6 +82,7 @@ export default function Approvals() {
             <DraftItem key={d.key} d={d}>
               <Act label="대화에서 보내기" primary onPress={() => openDraft(d)} />
               <Act label="안 보냄" onPress={() => dropDraft(d)} />
+              {d.who ? <Act label="거래처" onPress={() => openCustomer(d.who)} /> : null}
             </DraftItem>
           ))}
         </Group>
@@ -92,6 +94,7 @@ export default function Approvals() {
             <Item key={l.key} title={`${l.who} · ${l.what}`} sub={`${mdhm(l.dueAt)}까지였어요`} tone="danger">
               <Act label="재촉 초안 쓰기" primary onPress={() => nudge(l)} />
               <Act label="받았어요" onPress={() => actions.completeFollowup(l.id)} />
+              <Act label="거래처" onPress={() => openCustomer(l.who)} />
             </Item>
           ))}
         </Group>
