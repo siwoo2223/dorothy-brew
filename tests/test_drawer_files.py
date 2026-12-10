@@ -47,6 +47,8 @@ def test_parse_save_result():
     assert parse_save_result("저장 결과 파일 저장이 완료되었습니다. 저장 완료 : 2개 / 실패 : 0개 폴더 열기") == (2, 0)
     assert parse_save_result("저장 완료 : 5개 / 실패 : 1개") == (5, 1)
     assert parse_save_result("폴더 열기") is None
+    # 2026-12-10 실제 OCR: '실패' 글자를 빠뜨림
+    assert parse_save_result("저장 결과 파일 저장이 완료되었습니다. 저장 완료: 20개 / : 0개 폴더 열기") == (20, 0)
 
 
 def test_find_text_tab():
@@ -180,3 +182,11 @@ def test_measure_shift():
     assert measure_shift(a, b) == 130
     assert measure_shift(a, a) == 0
     assert measure_shift(a, rng.integers(0, 255, size=(380, 50)).astype(np.int16)) is None
+
+
+def test_is_all_row():
+    from receivables.drawer_files import is_all_row
+    assert is_all_row("전체") and is_all_row("전제 (이름 확인 필요)") and is_all_row("전 체")
+    assert is_all_row("전채", 0)
+    assert not is_all_row("전기", 5)  # 사람 수가 있으면 진짜 방
+    assert not is_all_row("KF - KINGS FOOD", 8)
