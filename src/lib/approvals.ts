@@ -1,0 +1,78 @@
+/**
+ * 결재함: 도로시가 준비해 두고 사장님 결정을 기다리는 것들을 한곳에(순수 계산 — 화면은 app/approvals.tsx).
+ *
+ * - 보낼 초안: 도로시가 먼저 써 둔 답장·재촉(48시간 안, 아직 보내지도 취소하지도 않은 것). 보내기는 대화 화면의 확인 카드에서만.
+ * - 기한 지난 받을 것: 상대가 아직 안 준 것 — 재촉할지, 이미 받았는지.
+ * - 할 일 후보: 메시지·통화·메일에서 찾은, 등록 전 할 일.
+ * - 확인할 기억: 도로시가 알아낸 사실 — 맞으면 기억에 넣는다.
+ * 서랍의 '확인 기다리는 것'(layouts/a/logic.waitingItems)과 같은 규칙으로 고른다(초안 기한·정리된 회신 빼기).
+ */
+import type { AppState } from './store';
+import type { ChatDraft } from './types';
+import { sameName } from './waiting';
+
+export const DRAFT_TTL_MS = 48 * 3600_000;
+
+export type DraftApproval = { kind: 'draft'; key: string; turnId: string; draft: ChatDraft; who: string; preview: string; nudge: boolean; createdAt: number };
+export type LateApproval = { kind: 'late'; key: string; id: string; who: string; what: string; dueAt: number };
+export type CandApproval = { kind: 'cand'; key: string; id: string; title: string; who: string; dueAt?: string; from: string };
+export type MemApproval = { kind: 'mem'; key: string; id: string; category: string; content: string };
+export type Approval = DraftApproval | LateApproval | CandApproval | MemApproval;
+
+export type ApprovalGroups = { drafts: DraftApproval[]; late: LateApproval[]; cands: CandApproval[]; mems: MemApproval[]; total: number };
+
+type S = Pick<AppState, 'chat' | 'followups' | 'todoCandidates' | 'memoryQueue'>;
+const arr = <T,>(v: T[] | undefined | null): T[] => (Array.isArray(v) ? v.filter((x) => x != null) : []);
+const t = (iso?: string) => (iso ? Date.parse(iso) : NaN);
+const clip = (s: string, n: number) => {
+  const v = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return v.length > n ? `${v.slice(0, n - 1)}…` : v;
+};
+
+export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
+  const followups = arr(s.followups);
+  const openAwaiting = followups.filter((f) => !f.done && f.direction === 'awaiting');
+
+  const drafts: DraftApproval[] = [];
+  const nudged: string[] = [];
+  for (const turn of arr(s.chat)) {
+    if (turn.role !== 'assistant' || !Array.isArray(turn.drafts)) continue;
+    const at = t(turn.createdAt);
+    if (!(now - at < DRAFT_TTL_MS)) continue;
+    for (const d of turn.drafts) {
+      if (!d || d.status || d.kind === 'brainNote') continue;
+      const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? d.to : '') || '').trim();
+      const nudge = !d.followupId;
+      if (d.followupId) {
+        // 사장님이 직접 답해 회신 대기가 이미 빠졌으면 더 기다리는 게 아니다.
+        if (followups.find((x) => x.id === d.followupId)?.done) continue;
+      } else if (who && !openAwaiting.some((f) => sameName(f.who, who))) continue; // 재촉할 것을 이미 받음
+      if (nudge && who) nudged.push(who);
+      const body = d.kind === 'gmail' ? `${d.subject} — ${d.body}` : d.kind === 'kakao' ? d.text : '';
+      drafts.push({ kind: 'draft', key: `d-${turn.id}-${d.id}`, turnId: turn.id, draft: d, who, preview: clip(body, 90), nudge, createdAt: at });
+    }
+  }
+  drafts.sort((a, b) => a.createdAt - b.createdAt); // 오래 기다린 것부터
+
+  const late: LateApproval[] = openAwaiting
+    .filter((f) => Number.isFinite(t(f.dueAt)) && t(f.dueAt) <= now && !nudged.some((w) => sameName(w, f.who)))
+    .map((f) => ({ kind: 'late' as const, key: `aw-${f.id}`, id: f.id, who: f.who, what: f.what, dueAt: t(f.dueAt) }))
+    .sort((a, b) => a.dueAt - b.dueAt);
+
+  const cands: CandApproval[] = arr(s.todoCandidates).map((c) => ({
+    kind: 'cand' as const,
+    key: `c-${c.id}`,
+    id: c.id,
+    title: c.title,
+    who: c.who,
+    dueAt: c.dueAt,
+    from: [c.source === 'call' ? '통화' : c.source === 'mail' ? '메일' : c.source === 'meeting' ? '회의' : '', c.room].filter(Boolean).join(' · '),
+  }));
+
+  const mems: MemApproval[] = arr(s.memoryQueue).map((m) => ({ kind: 'mem' as const, key: `m-${m.id}`, id: m.id, category: m.category || '기타', content: m.content }));
+
+  return { drafts, late, cands, mems, total: drafts.length + late.length + cands.length + mems.length };
+}
+
+/** 기한 지난 받을 것을 재촉할 때 도로시에게 부탁할 말(입력칸에 넣기만 — 보내기는 사장님이). */
+export const nudgeAsk = (who: string, what: string) => `${who}에게 ${what} 아직 못 받았어. 정중하게 재촉하는 메시지 초안 써 줘.`;

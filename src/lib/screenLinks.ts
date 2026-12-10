@@ -21,6 +21,7 @@ export const SCREENS = {
   logs: '/logs',
   pc: '/pc',
   skills: '/skills',
+  approvals: '/approvals',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -82,6 +83,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   logs: '기록 검색',
   pc: 'PC 원격 조작',
   skills: '스킬',
+  approvals: '결재함',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */

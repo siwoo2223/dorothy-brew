@@ -219,6 +219,15 @@ export function ADrawerHost() {
               }}
             >
               <SectionHead t={t} title="확인 기다리는 것" count={items.length} />
+              {/* 결재함: 초안·후보·기억을 한 화면에서 바로 승인·보류. */}
+              {items.length ? (
+                <Row t={t} onPress={() => go('/approvals')}>
+                  <Text style={[styles.rowText, { color: t.accent, fontWeight: '800' }]} numberOfLines={1}>
+                    📋 결재함에서 한 번에 처리
+                  </Text>
+                  <Text style={[styles.value, { color: t.accent }]}>›</Text>
+                </Row>
+              ) : null}
               {items.length ? (
                 items.map((it) => (
                   <Row key={it.key} t={t} onPress={() => openItem(it)}>

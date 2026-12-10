@@ -56,6 +56,7 @@ import { BlinkCursor, Mascot, PixelFrame } from '../components/pixel';
 import { getSkinPref, useSkinPref } from '../lib/skin';
 import { isSleepyHour, moodForReply } from '../lib/skins';
 import { playSfx } from '../lib/sfx';
+import { takeMeetingBrief } from '../lib/meetingBriefStore';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { RichMessage } from '../components/RichMessage';
 
@@ -514,7 +515,7 @@ export default function Chat() {
     return () => clearTimeout(tm);
   }, [loaded, lastTurnId, toEnd]);
   const router = useRouter();
-  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; turn?: string }>();
+  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; turn?: string; meet?: string }>();
   // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
   // router.setParams가 오류를 낸다. 아래 링크 파라미터 처리는 내비게이터가 준비된 뒤에만 한다.
   const navReady = useNavReady();
@@ -853,6 +854,18 @@ export default function Chat() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.call, loaded, navReady]);
+
+  // ?meet=<일정 id>: 약속 전 브리핑 알림을 눌렀다 — 저장해 둔 브리핑 자료와 함께 도로시에게 정리를 부탁한다.
+  useEffect(() => {
+    if (!params.meet || !loaded || !navReady) return;
+    const id = params.meet;
+    router.setParams({ meet: undefined });
+    (async () => {
+      const brief = await takeMeetingBrief(id).catch(() => null);
+      if (brief) sendRef.current(brief.ask, false, brief.extra);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.meet, loaded, navReady]);
 
   // Opened with ?weekly=1 (the weekly-report notification or the settings button): generate the
   // weekly business review and post it into the chat.

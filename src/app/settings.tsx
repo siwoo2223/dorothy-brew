@@ -37,6 +37,7 @@ import { VoiceMatchCard } from '../components/VoiceMatchCard';
 import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
 import { CostCard } from '../components/CostCard';
+import { MeetingBriefCard } from '../components/MeetingBriefCard';
 import { EffectsCard, LevelCard, ProfileHeader, SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
@@ -197,7 +198,7 @@ export default function Settings() {
         <WeeklyReportCard />
       </Section>
 
-      <Section icon="🔔" title="알림·자동 챙김" hint="브리핑 · 먼저 챙기기">
+      <Section icon="🔔" title="알림·자동 챙김" hint="아침 브리핑 · 약속 전 브리핑 · 먼저 챙기기">
         <Card>
           <Title>☀️ 아침 브리핑 알림</Title>
           <Body muted>
@@ -212,6 +213,7 @@ export default function Settings() {
             ))}
           </View>
         </Card>
+        <MeetingBriefCard />
         <ProactiveCard />
         <SelfProfileCard />
         <StyleLearnCard />
