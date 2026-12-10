@@ -172,10 +172,11 @@ export const STUCK_DAYS = 7;
  * One page of shipments for a status, optionally only stuck-7day+ or unpaid. The server filters these
  * (so paging and total are right); an older server ignores the params, and then this page is refined here.
  */
-export async function shipmentsPage(opts: { status?: string; code?: string; filter?: 'stuck' | 'unpaid'; page?: number }): Promise<ShipmentsPage> {
+export async function shipmentsPage(opts: { status?: string; code?: string; q?: string; filter?: 'stuck' | 'unpaid'; page?: number }): Promise<ShipmentsPage> {
   const text = await company.fetchCompanyShipments({
     status: opts.status,
     code: opts.code,
+    q: opts.q, // 고객 이름 등으로 찾기(거래처 한 장)
     page: opts.page,
     unpaid: opts.filter === 'unpaid',
     stuckDays: opts.filter === 'stuck' ? STUCK_DAYS : undefined,

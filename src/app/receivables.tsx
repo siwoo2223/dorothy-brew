@@ -209,6 +209,11 @@ export default function ReceivablesScreen() {
                       </View>
                       <Text style={{ color: t.accent, fontSize: 14 }}>{open === c.customerId ? '˄' : '˅'}</Text>
                     </Pressable>
+                    {open === c.customerId && c.name ? (
+                      <Pressable onPress={() => router.navigate({ pathname: '/customer', params: { name: c.name } })} hitSlop={6} style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
+                        <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700' }}>거래처 한 장 (화물·회신·통화까지) ›</Text>
+                      </Pressable>
+                    ) : null}
                     {open === c.customerId && (
                       <CustomerDetail
                         c={c}

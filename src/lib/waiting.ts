@@ -349,7 +349,10 @@ export type DraftAnswer = {
 
 const KINDS = new Set(['reply', 'ad', 'info', 'personal', 'skip']);
 
-export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup[]; style: string; now: number }): { system: string; user: string } {
+export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup[]; style: string; now: number; slots?: string }): { system: string; user: string } {
+  const slotRule = input.slots?.trim()
+    ? '\n약속 잡기: 상대가 만날·통화할 시간을 물으면 <사장님_빈_시간>에서 2~3개만 골라 제안하는 답장을 씁니다(그 밖의 시간은 지어내지 않음, "편하신 시간 골라주시면 맞출게요"처럼 확정은 상대·사장님 몫으로).'
+    : '';
   const system =
     '당신은 개인 비서 "도로시"입니다. 사장님(한국→필리핀 해상 물류 회사 대표) 대신 짧은 답장 초안을 씁니다. ' +
     '아래 <rooms>는 상대가 마지막으로 말했는데 사장님 답이 아직 확인되지 않은 대화방, <nudges>는 사장님이 상대에게 요청했는데 아직 받지 못한 것입니다. ' +
@@ -359,8 +362,9 @@ export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup
     'reply일 때만 gist(상대가 원하는 것, 한국어 25자 이내)와 draft(사장님이 그 방에 보낼 답장)를 쓰고, 나머지는 gist·draft를 빈 문자열로 둡니다.\n' +
     'nudges의 각 항목에는 draft(정중하게 한 번 재촉하는 1~2문장)를 씁니다.\n' +
     '초안 규칙: <사장님_말투>가 있으면 그 말투를 따르고, 없으면 짧고 정중한 존댓말. 상대가 쓴 언어로(영어·타갈로그면 영어). 1~3문장. ' +
-    '날짜·금액·운임·ETA·수량 같은 사실은 메시지에 있는 것만 쓰고, 모르는 것은 "확인하고 바로 말씀드릴게요"처럼 답합니다(지어내거나 약속하지 않음). 서명·과한 이모지 없이.\n' +
-    '출력은 JSON 하나만: {"rooms":[{"id":"R1","kind":"reply","gist":"...","draft":"..."}],"nudges":[{"id":"N1","draft":"..."}]}';
+    '날짜·금액·운임·ETA·수량 같은 사실은 메시지에 있는 것만 쓰고, 모르는 것은 "확인하고 바로 말씀드릴게요"처럼 답합니다(지어내거나 약속하지 않음). 서명·과한 이모지 없이.' +
+    slotRule +
+    '\n출력은 JSON 하나만: {"rooms":[{"id":"R1","kind":"reply","gist":"...","draft":"..."}],"nudges":[{"id":"N1","draft":"..."}]}';
   const roomBlock = input.rooms
     .map((r, i) => {
       const head = `[R${i + 1}] ${r.app} · ${r.room} (${r.group ? '단체방(추정)' : '개인/미상'}) · 마지막 말 ${mdHm(r.lastAt)}, ${waitedFor(r.lastAt, input.now)} 답 없음`;
@@ -376,6 +380,7 @@ export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup
     .join('\n');
   const user = [
     input.style.trim() ? `<사장님_말투>\n${input.style.trim().slice(0, 1200)}\n</사장님_말투>` : '',
+    input.slots?.trim() ? `<사장님_빈_시간>\n${input.slots.trim()}\n</사장님_빈_시간>` : '',
     input.rooms.length ? `<rooms>\n${roomBlock}\n</rooms>` : '<rooms>\n(없음)\n</rooms>',
     input.nudges.length ? `<nudges>\n${nudgeBlock}\n</nudges>` : '<nudges>\n(없음)\n</nudges>',
   ]

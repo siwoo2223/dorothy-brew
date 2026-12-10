@@ -22,6 +22,7 @@ export const SCREENS = {
   pc: '/pc',
   skills: '/skills',
   approvals: '/approvals',
+  customer: '/customer',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -35,7 +36,7 @@ export const isScreenName = (s: unknown): s is ScreenName => typeof s === 'strin
 const clean = (v: unknown, n = 60) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 
 /**
- * 화면 요청 → expo-router 주소. 모르는 화면이면 null. shipment는 조회번호(code)가 있어야 하고,
+ * 화면 요청 → expo-router 주소. 모르는 화면이면 null. shipment는 조회번호(code)가, customer는 거래처 이름(code)이 있어야 하고,
  * shipments는 항차 코드(code)·상태(status)로 거를 수 있다.
  */
 export function screenHref(req: ScreenReq): ScreenHref | null {
@@ -44,6 +45,8 @@ export function screenHref(req: ScreenReq): ScreenHref | null {
   const code = clean(req.code);
   const status = clean(req.status, 20);
   if (screen === 'shipment') return code ? { pathname: SCREENS.shipment, params: { no: code } } : null;
+  // 거래처 한 장: code = 거래처(사람) 이름. 이름 없이는 열 수 없다.
+  if (screen === 'customer') return code ? { pathname: SCREENS.customer, params: { name: code } } : null;
   if (screen === 'shipments' && (code || status)) {
     const voyage = code.toUpperCase();
     const title = [voyage, status].filter(Boolean).join(' · ') + ' 화물';
@@ -67,7 +70,7 @@ export function parseAppLink(url: string): ScreenReq | null {
     } catch {
       val = v;
     }
-    if (k === 'code' || k === 'no') req.code = val;
+    if (k === 'code' || k === 'no' || k === 'name') req.code = val; // name = 거래처 한 장
     else if (k === 'status') req.status = val;
   }
   return screenHref(req) ? req : null;
@@ -84,6 +87,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   pc: 'PC 원격 조작',
   skills: '스킬',
   approvals: '결재함',
+  customer: '거래처 한 장',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */

@@ -168,6 +168,7 @@ export function ANavigator() {
         <Tabs.Screen name="meetings" options={{ title: '회의 기록' }} />
         <Tabs.Screen name="watches" options={{ title: '예약·감시' }} />
         <Tabs.Screen name="approvals" options={{ title: '결재함' }} />
+        <Tabs.Screen name="customer" options={{ title: '거래처' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
         <Tabs.Screen name="c-cargo" options={{ title: '화물' }} />

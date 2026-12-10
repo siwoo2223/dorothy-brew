@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { Alert } from 'react-native';
 
 import { describeError, quickHaiku } from './assistant';
+import { slotsForDraft } from './freeSlotsStore';
 import { getCalls, getMessages, inboxStatus, type InboxMessage } from './inbox';
 import { manilaDayKey } from './manilaTime';
 import { useStore, type AppState } from './store';
@@ -68,7 +69,9 @@ export async function followupDraftTurn(f: Followup, state: AppState, now = Date
     room = roomFor(f, msgs, now);
     if (!room) throw new Error(`이 폰에 ${f.who} 방의 최근 메시지가 없어서 무엇에 답할지 몰라요. 방을 열어 직접 답하거나, 무슨 답을 할지 도로시에게 말해 주세요.`);
   }
-  const prompt = w.buildDraftPrompt({ rooms: room ? [room] : [], nudges: room ? [] : [f], style: state.styleProfile?.guide ?? '', now });
+  // 상대가 "언제 시간 되세요?"라고 물었으면 캘린더 빈 시간을 같이 준다(못 읽으면 평소대로).
+  const slots = room ? await slotsForDraft(room.recent.slice(-3).map((m) => String(m.text)), now) : '';
+  const prompt = w.buildDraftPrompt({ rooms: room ? [room] : [], nudges: room ? [] : [f], style: state.styleProfile?.guide ?? '', now, slots });
   const text = await quickHaiku(state, prompt.system, prompt.user, 700);
   if (!text.trim()) throw new Error('초안을 받지 못했어요. 잠시 뒤 다시 눌러 주세요.');
   return draftTurn(f, w.parseDraftJson(text), room, now);
