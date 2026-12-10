@@ -124,6 +124,13 @@ class ChatRow:
     top: float = 0.0  # 화면에서 방 이름 줄의 위치(밤 전체 읽기 때 방을 누르는 데 쓴다, 사이트에는 안 보냄)
     left: float = 0.0
     height: float = 0.0
+    members: int = 0  # 단체방 인원수(방 이름 옆 회색 숫자). 1:1 방이나 못 읽으면 0 - 2026-12-10 광고방(600명+) 거르기
+
+
+def room_members(text: str) -> int:
+    """채팅 목록 방 이름 줄 끝의 인원수('기나글로벌 15' → 15). 없으면 0."""
+    m = re.search(r"\s(\d{1,5})$", clean_name(text))
+    return int(m.group(1)) if m else 0
 
 
 def _clean_room(text: str) -> str:
@@ -183,7 +190,8 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
         if not room or is_time_label(room):
             continue
         preview = " ".join(ln.text.strip() for ln in g[1:]).strip()
-        row = ChatRow(room=room, preview=preview, top=g[0].y, left=g[0].x, height=g[0].h)
+        row = ChatRow(room=room, preview=preview, top=g[0].y, left=g[0].x, height=g[0].h,
+                      members=room_members(g[0].text))
         for s in sorted((s for s in side if top <= s.y + s.h / 2 <= bottom), key=lambda s: s.y):
             if not row.time_label and is_time_label(s.text):
                 row.time_label = re.sub(r"\s+", " ", s.text.strip())
