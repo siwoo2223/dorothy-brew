@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useMemo, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { OriginalQuote } from '../components/OriginalQuote';
 import { Mascot } from '../components/pixel';
 import { Card } from '../components/ui';
 import { logActivity } from '../lib/activityLog';
@@ -78,11 +79,11 @@ export default function Approvals() {
       {g.drafts.length ? (
         <Group title="✉️ 보낼 초안" count={g.drafts.length}>
           {g.drafts.map((d) => (
-            <Item key={d.key} title={`${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`} sub={`${ago(d.createdAt)} · "${d.preview}"`}>
+            <DraftItem key={d.key} d={d}>
               <Act label="대화에서 보내기" primary onPress={() => openDraft(d)} />
               <Act label="안 보냄" onPress={() => dropDraft(d)} />
               {d.who ? <Act label="거래처" onPress={() => openCustomer(d.who)} /> : null}
-            </Item>
+            </DraftItem>
           ))}
         </Group>
       ) : null}
@@ -153,6 +154,38 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
           {sub}
         </Text>
       ) : null}
+      <View style={styles.acts}>{children}</View>
+    </Card>
+  );
+}
+
+/**
+ * 2026-12-10 #224 - 보낼 초안 카드: 제목 → 회색 상대 원문(누르면 접기/펼치기, 없으면 '원문 없음') → 도로시 답장 문구 → 버튼.
+ * 상대가 무슨 말을 했는지 보고 승인하게.
+ */
+function DraftItem({ d, children }: { d: DraftApproval; children: ReactNode }) {
+  const t = useTheme();
+  const title = `${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
+  return (
+    <Card style={{ gap: 8, padding: 14 }}>
+      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', lineHeight: 21, fontFamily: t.font }}>{title}</Text>
+      <OriginalQuote
+        quote={d.original}
+        label={d.originalLabel}
+        target={
+          d.original || d.nudge
+            ? undefined
+            : d.draft.kind === 'gmail'
+              ? { kind: 'gmail', to: d.draft.to, threadId: d.draft.threadId }
+              : d.draft.kind === 'kakao'
+                ? { kind: 'kakao', room: d.draft.room }
+                : undefined
+        }
+      />
+      <Text style={{ color: t.text, fontSize: 14, lineHeight: 20, fontFamily: t.bodyFont }} numberOfLines={4}>
+        {d.preview}
+      </Text>
+      <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>{ago(d.createdAt)} 준비</Text>
       <View style={styles.acts}>{children}</View>
     </Card>
   );

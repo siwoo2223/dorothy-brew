@@ -20,6 +20,7 @@ import type { ChannelKind } from './notifications';
 import { alertLine, alertText, buildTriageRefs, toAlerts, type TriageAlert } from './srcLink';
 import type { AppState } from './store';
 import type { Followup } from './types';
+import { isExcludedRoom, isMediaOnly } from './waiting';
 import * as costMeter from './costMeter';
 
 export const PROACTIVE_TASK = 'dorothy-proactive';
@@ -528,11 +529,14 @@ async function runProactiveCheck(): Promise<void> {
 
   // ── 챙김(triage): 새로 온 것 중 꼭 알릴 것만 골라 알린다. ──
   let alerts: TriageAlert[] = [];
-  if (freshMessages.length || freshMail.length || missed.length || companyBlock) {
+  // #222: 광고 전용 방(이름 표기·사장님 제외 목록)과 사진·프로필만 온 글은 챙김 요약에 넣지 않는다(본 것으로는 적는다).
+  const adRooms = await readJson<unknown>('dorothy.adRooms', []).then((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []));
+  const triageMsgs = freshMessages.filter((m) => !isExcludedRoom(String(m.conversation || m.sender || ''), adRooms) && !isMediaOnly(m.text));
+  if (triageMsgs.length || freshMail.length || missed.length || companyBlock) {
     // 방·메일·부재중마다 짧은 표시([m1]·[e1]·[c1])를 붙여, 고른 줄을 누르면 그 원본이 열리게 한다(srcLink).
-    const refs = buildTriageRefs({ messages: freshMessages, mails: freshMail, calls: missed, multiAccount: mailAccountCount > 1 });
+    const refs = buildTriageRefs({ messages: triageMsgs, mails: freshMail, calls: missed, multiAccount: mailAccountCount > 1 });
     const blob = [
-      freshMessages.length ? `<messages>\n${inbox.formatMessages(freshMessages, 8000, undefined, refs.rooms)}\n</messages>` : '',
+      triageMsgs.length ? `<messages>\n${inbox.formatMessages(triageMsgs, 8000, undefined, refs.rooms)}\n</messages>` : '',
       missed.length ? `<missed_calls>\n${inbox.formatCalls(missed, refs.calls)}\n</missed_calls>` : '',
       freshMail.length
         ? `<unread_mail>\n${freshMail.map((m, i) => `- ${refs.mails[i] ? `[${refs.mails[i]}] ` : ''}${m.from}: ${m.subject} — ${m.snippet}`).join('\n')}\n</unread_mail>`

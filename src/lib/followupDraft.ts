@@ -56,7 +56,8 @@ export function draftTurn(f: Followup, answer: w.DraftAnswer, room: w.WaitingRoo
   if (!a || a.kind !== 'reply' || !a.draft.trim()) {
     throw new Error(`${f.who} 방은 도로시가 보기엔 지금 답할 말이 없어 보여요(안내·잡담일 수 있어요). 방을 열어 직접 확인해 주세요.`);
   }
-  const card: ChatDraft = { id, kind: 'kakao', room: room?.room || f.who, text: a.draft.trim(), app: room?.app, who: f.who, followupId: f.id };
+  const quote = room ? w.quoteOf(room.recent, room.group) : '';
+  const card: ChatDraft = { id, kind: 'kakao', room: room?.room || f.who, text: a.draft.trim(), app: room?.app, who: f.who, followupId: f.id, ...(quote ? { quote } : {}) };
   return { role: 'assistant', text: `${f.who}님께 보낼 답장 초안이에요${a.gist ? ` (${a.gist})` : ''}. 확인하고 보내기를 눌러 주세요.`, drafts: [card] };
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
+import { OriginalQuote } from './OriginalQuote';
 import { Input } from './ui';
 import { otpBlocked, type PendingAction } from '../lib/assistant';
 import { callScript } from '../lib/aiCall';
@@ -39,6 +40,7 @@ export function SendConfirmCard({
   onCancel,
   shareVia = 'system',
   onShared,
+  quote,
 }: {
   action: PendingAction;
   /** Sends the (possibly edited) action. Throws with a Korean message when it could not be sent. */
@@ -48,6 +50,8 @@ export function SendConfirmCard({
   shareVia?: 'kakao' | 'system';
   /** 공유 화면을 연 뒤(보내기는 거기서 사장님이 누름). */
   onShared?: (a: PendingAction) => void;
+  /** #229: 초안에 저장해 둔 상대 원문(없으면 이 폰 기록·메일에서 찾아 본다). */
+  quote?: string;
 }) {
   const t = useTheme();
   const isMail = action.kind === 'gmail';
@@ -177,6 +181,20 @@ export function SendConfirmCard({
             <Text selectable style={[styles.value, { color: t.text }]}>{subject || '(제목 없음)'}</Text>
           )}
         </>
+      )}
+      {isOutgoing && (
+        <View style={{ marginTop: 8 }}>
+          <OriginalQuote
+            quote={quote}
+            target={
+              action.kind === 'gmail'
+                ? { kind: 'gmail', to: action.to, threadId: action.threadId }
+                : action.kind === 'kakao' || action.kind === 'kakaoPc'
+                  ? { kind: action.kind, room: action.room }
+                  : undefined
+            }
+          />
+        </View>
       )}
       <Text style={[styles.label, { color: t.subtext }]}>{isRates ? '바뀌는 값 (이전 → 새)' : isAiCall ? '통화 목적' : isBrief ? '통화 전에 볼 것 (이 폰 기록에서)' : '내용'}</Text>
       {editing ? (
