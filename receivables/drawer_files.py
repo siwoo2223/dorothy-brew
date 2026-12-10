@@ -441,7 +441,8 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
     for _page in range(MAX_ROOM_PAGES):
         guard.check()
         lines, (l, t, r, b) = _ocr(lst)
-        rows = parse_chat_list(lines, l, r - l)
+        from .room_names import fix_rows, known_rooms
+        rows = fix_rows(parse_chat_list(lines, l, r - l), known_rooms())
         names = [x.room for x in rows]
         if not rows or names == prev:
             d["finished"] = True

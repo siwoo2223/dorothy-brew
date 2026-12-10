@@ -508,8 +508,9 @@ class InboxWatcher:
     def __init__(self, api, log: Callable[[str], None], state_path: Path, brain_dir: Path | None,
                  reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
                  now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = "",
-                 source: str = "kakao"):
+                 source: str = "kakao", names=None):
         self.api = api
+        self.names = names  # room_names.KnownRooms - OCR 방 이름을 정확한 이름으로(2026-12-10 '조선지간'→'조선치킨')
         self.source = source  # 사이트에 '잘 읽고 있음' 알릴 때 이름(kakao|viber)
         self.last_ping: dt.datetime | None = None
         self.label = label
@@ -533,6 +534,12 @@ class InboxWatcher:
             return 0
         if rows is None:
             return 0
+        if self.names is not None:
+            for r in rows:
+                old = r.room
+                r.room = self.names.correct(old)[0]
+                if old != r.room and old in self.state.rooms and r.room not in self.state.rooms:
+                    self.state.rooms[r.room] = self.state.rooms.pop(old)  # 이름만 고친 방을 새 방으로 보지 않게
         self.warned = False
         first = not self.state.ready
         new, handled = self.state.diff_all(rows)
