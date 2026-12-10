@@ -472,6 +472,9 @@ def _kakao_open_and_save(drv, row, tried: set[str], log, on_text: Callable[[str,
         log(f"🌙 카톡 '{row.room}' 방이 열리지 않아 건너뜁니다.")
         return False
     title = win32gui.GetWindowText(chat).strip() or row.room
+    if win32gui.GetWindowText(chat).strip():
+        from .room_names import known_rooms
+        known_rooms().learn(title)  # 창 제목은 정확한 방 이름 - 정답 목록에 더함
     try:
         if title in tried:
             return False
