@@ -37,6 +37,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from .kakao_inbox import is_folder_row  # 조용한 채팅방 폴더 줄(Leo 2026-12-11: 필요 없음)
+
 if TYPE_CHECKING:
     from .kakao_inbox import ChatRow
 
@@ -149,13 +151,6 @@ def past_recent(rows, page: int) -> bool:
     (첫 쪽은 맨 위 고정 방이 예전 날짜일 수 있어서 한 쪽 더 본다)"""
     timed = [r for r in rows if r.time_label]
     return bool(timed) and not recent_label(timed[-1].time_label) and page > 0
-
-
-def is_folder_row(row: ChatRow) -> bool:
-    """카톡 채팅 목록의 '조용한 채팅방' 같은 묶음(폴더) 줄인지. 누르면 방이 아니라 방 목록이 열려 Ctrl+S 가 안 된다.
-    2026-12-11 밤: 첫 줄이 '조용한 채팅방'(미리보기 '4개의 채팅방')이라 전체 백업이 통째로 멈춤."""
-    name = (row.room or "").replace(" ", "")
-    return name.startswith("조용한채팅방") or bool(re.fullmatch(r"\s*\d+\s*개의\s*채팅방\s*", row.preview or ""))
 
 
 def is_ad_room(row: ChatRow) -> bool:

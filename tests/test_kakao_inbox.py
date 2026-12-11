@@ -251,3 +251,23 @@ def test_same_room_ocr_noise_not_reported_again():
     assert st.diff([ChatRow("KF - 최유미 (세부)", "안녕하세으~ 저 20kg예약할계으.", "어제", 7)]) == []
     c = ChatRow("KF - 최유미 (세부)", "내일 오후 2시에 보내드릴게요", "오후 3:10", 8)
     assert st.diff([c]) == [c]
+
+
+def test_watcher_skips_quiet_folder_row(tmp_path):
+    """Leo 2026-12-11: '조용한 채팅방은 필요가 없어' - 폴더 줄은 사이트에 안 올린다(OCR '재팅방'도)."""
+    posted = []
+
+    class Api:
+        def inbox(self, items):
+            posted.extend(items)
+
+        def inbox_ping(self, source):
+            pass
+
+    rows = [ChatRow("방", "질문?", "오전 9:00", 0)]
+    w = InboxWatcher(Api(), lambda m: None, tmp_path / "s.json", None, reader=lambda b, l: rows,
+                     now=lambda: dt.datetime(2026, 12, 7, 9, 0))
+    w.check(False)
+    rows = [ChatRow("조용한 재팅방", "4개의 채팅방", "오전 9:03", 3), ChatRow("방", "새 질문?", "오전 9:03", 1)]
+    assert w.check(False) == 1
+    assert [p["room"] for p in posted] == ["방"]

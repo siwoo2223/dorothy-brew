@@ -151,4 +151,5 @@ def test_is_folder_row():
     from receivables.night_read import is_folder_row
     assert is_folder_row(ChatRow(room="조용한 채팅방", preview="4개의 채팅방"))
     assert is_folder_row(ChatRow(room="조용한 채팅빙", preview="12개의 채팅방"))  # 이름 OCR 이 틀려도
+    assert is_folder_row(ChatRow(room="조용한 재팅방", preview=""))  # 낮 OCR 에서 실제로 나온 이름
     assert not is_folder_row(ChatRow(room="KF - KINGS FOOD", preview="네 채팅방 만들었어요"))
