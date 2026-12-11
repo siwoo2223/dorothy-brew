@@ -93,7 +93,7 @@ export async function runDunningCheck(opts: { force?: boolean; now?: number } = 
       });
     }
     dunned[String(p.customer.customerId)] = now;
-    return { id: `d-${stamp}-dun${i}`, kind: 'kakao', room: p.room, text: dunningText(p), app: p.app, who: p.room };
+    return { id: `d-${stamp}-dun${i}`, kind: 'kakao', room: p.room, text: dunningText(p), app: p.app, who: p.room, cat: 'dunning' };
   });
   if (owed.length) await pushIncoming('followups', owed);
   const lines = picks.map((p) => `- ${p.customer.name} · ${p.amounts} · 가장 오래된 건 ${p.customer.oldestDays}일`);

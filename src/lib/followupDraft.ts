@@ -48,8 +48,8 @@ export function draftTurn(f: Followup, answer: w.DraftAnswer, room: w.WaitingRoo
     let card: ChatDraft;
     if (f.via?.kind === 'gmail') {
       const subject = f.via.subject ? (/^re:/i.test(f.via.subject) ? f.via.subject : `Re: ${f.via.subject}`) : f.what;
-      card = { id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who };
-    } else card = { id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who };
+      card = { id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who, cat: 'nudge' };
+    } else card = { id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who, cat: 'nudge' };
     return { role: 'assistant', text: `${f.who}님께 "${thing}" 재촉 초안이에요. 확인하고 보내기를 눌러 주세요.`, drafts: [card] };
   }
   const a = answer.rooms.find((x) => x.id === 'R1');
@@ -57,7 +57,7 @@ export function draftTurn(f: Followup, answer: w.DraftAnswer, room: w.WaitingRoo
     throw new Error(`${f.who} 방은 도로시가 보기엔 지금 답할 말이 없어 보여요(안내·잡담일 수 있어요). 방을 열어 직접 확인해 주세요.`);
   }
   const quote = room ? w.quoteOf(room.recent, room.group) : '';
-  const card: ChatDraft = { id, kind: 'kakao', room: room?.room || f.who, text: a.draft.trim(), app: room?.app, who: f.who, followupId: f.id, ...(quote ? { quote } : {}) };
+  const card: ChatDraft = { id, kind: 'kakao', room: room?.room || f.who, text: a.draft.trim(), app: room?.app, who: f.who, followupId: f.id, cat: 'reply', ...(quote ? { quote } : {}) };
   return { role: 'assistant', text: `${f.who}님께 보낼 답장 초안이에요${a.gist ? ` (${a.gist})` : ''}. 확인하고 보내기를 눌러 주세요.`, drafts: [card] };
 }
 

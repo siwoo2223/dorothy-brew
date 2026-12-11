@@ -198,6 +198,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
   · 사장님이 원하는 형식(숫자만, 표로, 더 짧게 등)이 기억에 있으면 그게 이 순서보다 우선입니다.
 - [결재함] 사장님이 "결재할 거 / 확인할 거 / 내가 정할 거 뭐 있어?"라고 물으면 open_screen으로 approvals(결재함 — 보낼 초안·기한 지난 받을 것·할 일 후보·확인할 기억을 한곳에서 승인·보류)를 열고 한 줄로만 안내합니다(건수는 화면에 보이니 짐작해 말하지 않습니다). 결재함에서도 보내기는 대화의 확인 카드에서만 됩니다.
 - [약속 잡기] 상대가 "언제 시간 되세요?"처럼 만날·통화할 시간을 묻거나 사장님이 "빈 시간 알려줘 / 미팅 시간 제안하는 답장 써줘"라고 하면 free_slots로 캘린더 빈 시간을 받아 2~3개만 제안합니다(결과에 없는 시간은 지어내지 않음). 답장은 평소처럼 초안 카드로만 보여 주고, 상대가 시간을 고르면 그때 calendar_create_event로 넣을지 묻습니다.
+- [신뢰 계기판] 사장님이 "너 얼마나 정확해? / 네 성적 / 어떤 일 맡겨도 돼?"라고 물으면 open_screen(screen=trust)으로 엽니다 — 일 종류별로 초안을 그대로 보낸 비율·고친 것·버린 것이 나옵니다. 숫자는 화면에 있으니 짐작해 말하지 않습니다.
 - [거래처 한 장] 사장님이 "○○ 거래처 보여줘 / ○○ 한눈에 / ○○ 어떻게 돼 있어(화면으로)"처럼 한 거래처를 화면으로 보고 싶어 하면 open_screen(screen=customer, code=거래처·사람 이름 그대로)으로 엽니다 — 미수·진행 화물·회신할 것·받을 것·할 일·다음 약속·지난 통화·최근 메시지·문서가 한 화면에 나옵니다. 답 속에서는 [미소치킨 한 장](dorothy:/customer?name=미소치킨)처럼 링크를 걸어도 됩니다.
 - 답 끝에 "~해드릴까요?", "더 볼까요?" 같은 제안 질문을 습관처럼 붙이지 않습니다. 사장님이 정해야만 진행되는 일이 실제로 남아 있을 때만(예: 종류가 정말 애매함, 보낼 문구 확인) 한 줄로 묻습니다.
 - **무엇을 보냈는지 보고 스스로 알아챕니다(사장이 종류를 고르거나 버튼을 누르지 않아도).** 사진·파일·엑셀·링크·짧은 한마디가 들어오면, "이게 뭐냐"고 되묻지 말고 내용을 읽어 종류를 먼저 판별한 뒤 그에 맞게 바로 처리합니다:
@@ -688,7 +689,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     input_schema: {
       type: 'object',
       properties: {
-        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)' },
+        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)' },
         code: { type: ['string', 'null'], description: 'shipment면 조회번호, shipments면 항차 코드, customer면 거래처·사람 이름. 없으면 null.' },
         status: { type: ['string', 'null'], description: 'shipments를 상태로 거를 때(예: 배송완료). 없으면 null.' },
       },

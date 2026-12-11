@@ -203,6 +203,8 @@ export type ChatDraft = (
   who?: string;
   followupId?: string;
   status?: 'sent' | 'cancelled';
+  /** 신뢰 계기판의 일 종류(답장·재촉·미수 독촉). 예전 초안엔 없음 → trust.draftCat이 짐작. */
+  cat?: 'reply' | 'nudge' | 'dunning' | 'chat';
   /** 2026-12-10 #224 - 답장 초안이면 상대가 보낸 원래 메시지(최근 몇 줄). 결재함 카드에 답장 위에 회색으로 보여 준다. 예전 초안엔 없음. */
   quote?: string;
 };

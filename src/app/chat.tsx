@@ -98,6 +98,7 @@ import { useStore } from '../lib/store';
 import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
 import { logActivity } from '../lib/activityLog';
+import { recordChatSend, recordDraftDropped, recordDraftSent } from '../lib/trustLog';
 import { maskNote, maskSecrets } from '../lib/secretMask';
 import { takeCapNotice, turnCost, usd } from '../lib/costMeter';
 import { useTheme, type Theme } from '../lib/theme';
@@ -1394,11 +1395,17 @@ export default function Chat() {
     const to = a.kind === 'gmail' ? a.to : a.kind === 'kakao' || a.kind === 'kakaoPc' ? a.room : a.kind === 'aiCall' ? a.to : undefined;
     logActivity({ kind, what, to, turnId }).catch(() => {});
   };
+  /** 신뢰 계기판: 메시지·메일 확인 카드의 글(메일은 제목+본문). 다른 종류(전화·회사 자료 등)는 세지 않는다. */
+  const msgText = (a: PendingAction): string | null =>
+    a.kind === 'gmail' ? `${a.subject}\n${a.body}` : a.kind === 'kakao' || a.kind === 'kakaoPc' ? a.text : null;
   /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
   const confirmSend = async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
     logSent(a);
+    const orig = pending.find((x) => x.id === a.id);
+    const [before, after] = [orig ? msgText(orig) : null, msgText(a)];
+    if (before != null && after != null) recordChatSend(a.id, 'chat', before, after).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
     actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
     stickToEnd();
@@ -1416,6 +1423,7 @@ export default function Chat() {
     if (!res.ok) throw new Error(res.message);
     logSent(a, turnId);
     actions.setChatDraftStatus(turnId, d.id, 'sent');
+    recordDraftSent(turnId, d, msgText(a) ?? '').catch(() => {});
     const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
     const own = open.find((f) => f.id === d.followupId);
     if (own) actions.completeFollowup(own.id);
@@ -1425,12 +1433,15 @@ export default function Chat() {
   const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
     tap();
     actions.setChatDraftStatus(turnId, d.id, 'cancelled');
+    recordDraftDropped(turnId, d).catch(() => {});
     logActivity({ kind: 'cancelled', what: `안 보냄 — ${pendingLabel(a)}`, turnId }).catch(() => {});
     actions.appendChat({ role: 'assistant', text: `✋ 보내지 않았어요 (${a.kind === 'kakao' ? d.who || a.room : pendingLabel(a)})` });
   };
   /** 바로 답장이 안 돼 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
   const sharedPrepared = (turnId: string, d: ChatDraft) => () => {
     actions.setChatDraftStatus(turnId, d.id, 'sent');
+    // 공유 화면에서 고쳤는지는 알 수 없어 초안 그대로 보낸 것으로 센다.
+    recordDraftSent(turnId, d, d.kind === 'gmail' ? `${d.subject}\n${d.body}` : d.kind === 'kakao' ? d.text : '').catch(() => {});
     actions.appendChat({ role: 'assistant', text: '📤 공유 화면을 열었어요 — 방을 고르고 전송을 눌러 주세요.' });
   };
   /**
@@ -1459,6 +1470,8 @@ export default function Chat() {
     const company = a.kind === 'companyWrite';
     const pcAct = a.kind === 'pcAction';
     logActivity({ kind: 'cancelled', what: `${a.kind === 'call' ? '전화 안 함' : company ? '안 바꿈' : pcAct ? '실행 안 함' : '안 보냄'} — ${pendingLabel(a)}` }).catch(() => {});
+    const dropped = msgText(a);
+    if (dropped != null) recordChatSend(a.id, 'chat', dropped, null).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
     actions.appendChat({
       role: 'assistant',

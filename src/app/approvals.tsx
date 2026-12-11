@@ -9,6 +9,7 @@ import { logActivity } from '../lib/activityLog';
 import { approvalGroups, nudgeAsk, type CandApproval, type DraftApproval, type LateApproval, type MemApproval } from '../lib/approvals';
 import { handOffToChat } from '../lib/draftHandoff';
 import { useStore } from '../lib/store';
+import { recordDraftDropped } from '../lib/trustLog';
 import { useTheme } from '../lib/theme';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -39,6 +40,7 @@ export default function Approvals() {
   const openDraft = (d: DraftApproval) => router.navigate({ pathname: '/chat', params: { turn: d.turnId } });
   const dropDraft = (d: DraftApproval) => {
     actions.setChatDraftStatus(d.turnId, d.draft.id, 'cancelled');
+    recordDraftDropped(d.turnId, d.draft).catch(() => {});
     logActivity({ kind: 'cancelled', what: `안 보냄 — ${d.who || '초안'} (결재함)`, turnId: d.turnId }).catch(() => {});
   };
   const nudge = (l: LateApproval) => {
@@ -73,6 +75,9 @@ export default function Approvals() {
           <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 19, fontFamily: t.bodyFont }}>
             {g.total ? '도로시가 준비해 둔 것이에요. 보내는 건 늘 사장님이 대화의 확인 카드에서 눌러야 나가요.' : '도로시가 준비한 초안·후보·기억을 모두 처리했어요.'}
           </Text>
+          <Pressable onPress={() => router.navigate('/trust')} accessibilityRole="link" hitSlop={8}>
+            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '700', marginTop: 4, fontFamily: t.bodyFont }}>🛡️ 도로시 초안 성적 보기 ›</Text>
+          </Pressable>
         </View>
       </View>
 
