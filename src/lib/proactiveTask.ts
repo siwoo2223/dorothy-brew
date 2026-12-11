@@ -118,6 +118,8 @@ export async function runBackgroundJobs(): Promise<void> {
       const watches: typeof import('./watches') = require('./watches');
       await watches.pullDorothyEvents({ force: true });
     });
+    // 가격 감시(#245 ③): 사장님이 등록한 페이지를 약 3시간마다 다시 읽어, 내려가면 대화 글 + 알림. 읽기만 한다.
+    await step('priceWatch', backgroundPriceWatch);
   } finally {
     await costMeter.flushMeterNow().catch(() => {});
     // 회사 서버 기록장: 실행마다 요약 한 줄(실패한 단계는 logError가 따로 한 줄씩) → 쌓인 기록 보내기.
@@ -126,6 +128,21 @@ export async function runBackgroundJobs(): Promise<void> {
     logEvent('bg.run', failed.length ? 'warn' : 'info', `백그라운드 실행 끝 ${secs}초 · ${failed.length ? `실패 ${failed.length}단계: ${failed.join(', ')}` : '모두 정상'}`, { secs, failed });
     await flushServerLog().catch(() => {});
   }
+}
+
+/** 가격 감시(#245 ③): 내려간 것만 대화 글 + 알림(밤에는 대화 글만). 예약·결제는 하지 않는다. */
+async function backgroundPriceWatch(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pw: typeof import('./priceWatch') = require('./priceWatch');
+  if (!(await pw.readPriceWatches()).length) return;
+  await pw.checkPriceWatches(async (w, note) => {
+    const turnId = `pw-${Date.now().toString(36)}`;
+    const text =
+      `💸 **가격이 내려갔어요 — ${w.label}**\n${note}\n[페이지 열기](${w.url})\n\n` +
+      '예약·구매를 맡기시려면 대화에서 "이거 예약 진행해줘"라고 말씀해 주세요. 결제 전에 반드시 확인 카드를 드리고, 사장님이 누르기 전엔 아무것도 하지 않아요.';
+    await pushIncomingChat({ id: turnId, role: 'assistant', text, createdAt: new Date().toISOString() });
+    if (!isQuiet()) await notifyNow('daily', `💸 가격 내려감: ${w.label}`.slice(0, 80), note, `/chat?turn=${turnId}`);
+  });
 }
 
 /**

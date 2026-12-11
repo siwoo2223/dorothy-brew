@@ -30,6 +30,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     items: [
       { icon: '☀️', label: '오늘', href: '/today' },
       { icon: '💬', label: '대화', href: '/chat' },
+      { icon: '🔭', label: '둘러보기', href: '/explore' },
     ],
   },
   {
@@ -52,6 +53,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { icon: '📔', label: '여행 일지', href: '/journal' },
       { icon: '📄', label: '내 견적·인보이스', href: '/documents' },
       { icon: '🧾', label: '내 지출', href: '/expenses' },
+      { icon: '🔌', label: '앱·서비스 연결', href: '/connections' },
       { icon: '⚙️', label: '설정', href: '/settings' },
     ],
   },

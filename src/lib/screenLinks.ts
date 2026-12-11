@@ -21,6 +21,8 @@ export const SCREENS = {
   logs: '/logs',
   pc: '/pc',
   skills: '/skills',
+  explore: '/explore',
+  connections: '/connections',
   approvals: '/approvals',
   customer: '/customer',
 } as const;
@@ -86,6 +88,8 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   logs: '기록 검색',
   pc: 'PC 원격 조작',
   skills: '스킬',
+  explore: '둘러보기',
+  connections: '앱·서비스 연결',
   approvals: '결재함',
   customer: '거래처 한 장',
 };
