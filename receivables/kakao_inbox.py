@@ -127,6 +127,14 @@ class ChatRow:
     members: int = 0  # 단체방 인원수(방 이름 옆 회색 숫자). 1:1 방이나 못 읽으면 0 - 2026-12-10 광고방(600명+) 거르기
 
 
+def is_folder_row(row: ChatRow) -> bool:
+    """카톡 채팅 목록의 '조용한 채팅방' 묶음(폴더) 줄인지. 방이 아니라 폴더라 열어도 Ctrl+S 가 안 된다.
+    Leo 2026-12-11: "조용한 채팅방은 필요가 없어" - 새 메시지 알림·대화 백업 모두에서 뺀다.
+    OCR 이 '조용한 재팅방'처럼 읽기도 해서 '조용한'+'~팅방' 으로 본다."""
+    name = (row.room or "").replace(" ", "")
+    return bool(re.match(r"조용한.{0,2}팅방", name)) or bool(re.fullmatch(r"\s*\d+\s*개의\s*[채재]팅방\s*", row.preview or ""))
+
+
 def room_members(text: str) -> int:
     """채팅 목록 방 이름 줄 끝의 인원수('기나글로벌 15' → 15). 없으면 0."""
     m = re.search(r"\s(\d{1,5})$", clean_name(text))
@@ -541,6 +549,7 @@ class InboxWatcher:
                 if old != r.room and old in self.state.rooms and r.room not in self.state.rooms:
                     self.state.rooms[r.room] = self.state.rooms.pop(old)  # 이름만 고친 방을 새 방으로 보지 않게
         self.warned = False
+        rows = [r for r in rows if not is_folder_row(r)]  # 조용한 채팅방은 필요 없음(Leo 2026-12-11)
         first = not self.state.ready
         new, handled = self.state.diff_all(rows)
         self.state.save(self.state_path)
