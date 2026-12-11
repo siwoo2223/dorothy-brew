@@ -9,7 +9,7 @@ import { Body, Card, Title } from './ui';
 /** 설정 → 알림·자동 챙김: 미수 자동 독촉 켜기·며칠 지난 미수부터·지금 확인. */
 export function DunningCard() {
   const t = useTheme();
-  const [on, setOn] = useState(true);
+  const [on, setOn] = useState(false);
   const [minDays, setMinDays] = useState(30);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);

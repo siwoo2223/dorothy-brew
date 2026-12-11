@@ -56,7 +56,7 @@ test('문구: 금액·일수 그대로, 한국어/영어', () => {
 });
 
 test('설정: 깨진 값은 기본값', () => {
-  assert.deepEqual(parseDunningSettings(null), { on: true, minDays: 30 });
+  assert.deepEqual(parseDunningSettings(null), { on: false, minDays: 30 });
   assert.deepEqual(parseDunningSettings({ on: false, minDays: 15 }), { on: false, minDays: 15 });
-  assert.deepEqual(parseDunningSettings({ on: 'yes', minDays: 7 }), { on: true, minDays: 30 });
+  assert.deepEqual(parseDunningSettings({ on: 'yes', minDays: 7 }), { on: false, minDays: 30 });
 });

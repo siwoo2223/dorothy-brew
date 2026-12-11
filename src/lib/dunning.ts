@@ -11,7 +11,7 @@ import { sameName } from './waiting';
 
 export type DunningSettings = { on: boolean; minDays: number };
 export const DUNNING_DAY_OPTIONS = [15, 30, 60] as const;
-export const DEFAULT_DUNNING: DunningSettings = { on: true, minDays: 30 };
+export const DEFAULT_DUNNING: DunningSettings = { on: false, minDays: 30 };
 export const DUNNING_COOLDOWN_MS = 7 * 86_400_000;
 export const DUNNING_MAX = 3;
 
