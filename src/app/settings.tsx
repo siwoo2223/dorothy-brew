@@ -38,6 +38,7 @@ import { VoiceMatchCard } from '../components/VoiceMatchCard';
 import { briefTimeLabel } from '../lib/briefItems';
 import { DevRequestCard } from '../components/DevRequestCard';
 import { CostCard } from '../components/CostCard';
+import { DunningCard } from '../components/DunningCard';
 import { MeetingBriefCard } from '../components/MeetingBriefCard';
 import { EffectsCard, LevelCard, ProfileHeader, SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
@@ -217,6 +218,7 @@ export default function Settings() {
           </View>
         </Card>
         <MeetingBriefCard />
+        <DunningCard />
         <ProactiveCard />
         <SelfProfileCard />
         <StyleLearnCard />
