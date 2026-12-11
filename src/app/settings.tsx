@@ -184,6 +184,7 @@ export default function Settings() {
           <Title>🧩 스킬 (Leo-Brain)</Title>
           <Body muted>위키 _스킬 폴더의 업무 지침서예요. 도로시가 필요할 때 꺼내 읽어요. 스킬마다 켜고 끌 수 있어요.</Body>
           <Button label="🧩 스킬 보기" variant="ghost" onPress={() => router.navigate('/skills')} />
+          <Button label="🔌 앱·서비스 연결" variant="ghost" onPress={() => router.navigate('/connections')} />
         </Card>
         <BackupCard />
         <SheetsCard />
