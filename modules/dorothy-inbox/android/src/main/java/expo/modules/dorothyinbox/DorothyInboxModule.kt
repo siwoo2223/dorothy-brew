@@ -75,6 +75,28 @@ class DorothyInboxModule : Module() {
     // (GCash/Maya) that refuse to run while accessibility is on can be opened.
     Function("disableReplyWatch") { DorothyReplyListener.disableNow() }
 
+    // --- 휴대폰 화면 대신 조작 (#252): read another app's screen; one action per owner-approved card ---
+    Function("isPhoneControlEnabled") {
+      val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+      val me = ComponentName(context, DorothyPhoneControl::class.java)
+      enabled.split(":").any { ComponentName.unflattenFromString(it) == me }
+    }
+    Function("isPhoneControlRunning") { DorothyPhoneControl.isRunning() }
+    Function("openPhoneControlSettings") {
+      context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    Function("disablePhoneControl") { DorothyPhoneControl.disableNow() }
+    Function("phoneBlockedReason") { pkg: String, read: Boolean -> DorothyPhoneControl.blockedReason(pkg, read) }
+    // The actions wait for the other app (bring it to front, act, read the result, come back), so they
+    // run off the JS thread as AsyncFunctions. Node ids come from the dump whose `seq` is passed back.
+    AsyncFunction("phoneDumpScreen") { pkg: String? -> DorothyPhoneControl.dumpScreen(pkg) }
+    AsyncFunction("phoneClick") { seq: Int, nodeId: Int -> DorothyPhoneControl.clickNode(seq, nodeId) }
+    AsyncFunction("phoneSetText") { seq: Int, nodeId: Int, text: String -> DorothyPhoneControl.setNodeText(seq, nodeId, text) }
+    AsyncFunction("phoneScroll") { seq: Int, nodeId: Int, direction: String -> DorothyPhoneControl.scrollNode(seq, nodeId, direction) }
+    AsyncFunction("phoneBack") { DorothyPhoneControl.goBack() }
+    AsyncFunction("phoneHome") { DorothyPhoneControl.goHome() }
+    AsyncFunction("phoneLaunchApp") { pkg: String -> DorothyPhoneControl.launchApp(pkg) }
+
     // --- Send a reply straight into a messenger chat via its notification quick-reply action ---
     AsyncFunction("repliableRooms") { maxAgeMs: Double ->
       NotificationReplier.repliableRooms(maxAgeMs.toLong())

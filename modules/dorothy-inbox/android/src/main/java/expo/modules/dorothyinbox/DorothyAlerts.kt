@@ -64,16 +64,16 @@ object DorothyAlerts {
     }
   }
 
-  /** Tells the owner the reply watcher turned itself off for a wallet app; a tap opens the switch. */
-  fun accessibilityOff(context: Context, appName: String) {
+  /** Tells the owner an accessibility feature (default: the reply watcher) turned itself off for a wallet app; a tap opens the switch. */
+  fun accessibilityOff(context: Context, appName: String, feature: String = "카톡 답장 자동 감지", notifId: Int = ID_ACCESSIBILITY_OFF) {
     try {
       ensureChannel(context, CH_STATUS, "도로시 상태", "도로시 기능이 꺼지거나 켜질 때 알려 줍니다.", NotificationManager.IMPORTANCE_DEFAULT)
       val settings = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      val pi = PendingIntent.getActivity(context, ID_ACCESSIBILITY_OFF, settings, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-      val big = "$appName 쓰시라고 카톡 답장 자동 감지(접근성)를 껐어요. $appName 화면이 막혔다면 한 번 닫고 다시 열어 주세요.\n\n다 쓰시면 여기를 눌러 ‘도로시’를 다시 켜 주세요."
+      val pi = PendingIntent.getActivity(context, notifId, settings, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+      val big = "$appName 쓰시라고 $feature(접근성)를 껐어요. $appName 화면이 막혔다면 한 번 닫고 다시 열어 주세요.\n\n다 쓰시면 여기를 눌러 ‘도로시’를 다시 켜 주세요."
       val n = NotificationCompat.Builder(context, CH_STATUS)
         .setSmallIcon(context.applicationInfo.icon)
-        .setContentTitle("🏦 $appName 쓰시라고 답장 감지를 껐어요")
+        .setContentTitle("🏦 $appName 쓰시라고 $feature 기능을 껐어요")
         .setContentText("다 쓰시면 여기를 눌러 다시 켜 주세요.")
         .setStyle(NotificationCompat.BigTextStyle().bigText(big))
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -81,7 +81,7 @@ object DorothyAlerts {
         .setAutoCancel(true)
         .setContentIntent(pi)
         .build()
-      NotificationManagerCompat.from(context).notify(ID_ACCESSIBILITY_OFF, n)
+      NotificationManagerCompat.from(context).notify(notifId, n)
     } catch (t: Throwable) {
       Log.w("DorothyInbox", "accessibility-off notice", t)
     }

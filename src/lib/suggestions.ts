@@ -106,7 +106,7 @@ export function buildSuggestions(
   }
 
   // 5) 늘 할 수 있는 일(도구 안내) — 남는 칸만
-  if (d.aiCallOn) push({ id: 'tool:call', icon: '📞', title: '전화 대신 걸기', why: '필리핀 업무 번호 · 확인 카드 뒤 발신', prompt: '대신 전화 걸어줘: (어디에, 무엇을 물을지 적어 주세요)', kind: 'tool' });
+  if (d.aiCallOn) push({ id: 'tool:call', icon: '📞', title: '전화 대신 걸기', why: '필리핀·한국 번호 · 확인 카드 뒤 발신', prompt: '대신 전화 걸어줘: (어디에, 무엇을 물을지 적어 주세요)', kind: 'tool' });
   if (d.pcOn) push({ id: 'tool:shop', icon: '🛒', title: '쇼핑·예약 대신 하기', why: '사무실 PC 브라우저 · 단계마다 확인 카드', prompt: '사무실 PC로 이거 주문(또는 예약)해줘: (사이트·상품·수량 적어 주세요). 결제 전에 꼭 확인받아.', kind: 'tool' });
   push({ id: 'tool:price', icon: '💸', title: '가격 내려가면 알림', why: '숙소·항공·상품 페이지', prompt: '이 페이지 가격 내려가면 알려줘: (주소를 붙여 주세요)', kind: 'tool' });
   push({ id: 'tool:meet', icon: '📅', title: '대화방에서 약속 잡기', why: '내 캘린더 빈 시간으로 후보 제안', prompt: '(방 이름) 방에 다음 주 약속 후보 3개 보내줘. 내 캘린더 빈 시간으로 잡고, 보내기 전에 확인받아.', kind: 'tool' });

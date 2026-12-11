@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="dorothy_reply_desc">카카오톡 등에서 내가 보낸 답장을 알아내 회신 대기 목록을 자동으로 정리합니다. 메시지 내용은 저장하지 않고, 메신저 앱에서만 동작합니다. GCash·Maya를 열면 스스로 꺼집니다.</string>
+  <string name="dorothy_phone_control_desc">도로시가 사장님 대신 다른 앱 화면을 읽고, 누르기·글 넣기·넘기기·앱 열기를 합니다. 무엇을 할지 대화의 확인 카드에 먼저 보여 드리고, 사장님이 [실행]을 눌러야만 한 동작씩 합니다. 은행·결제·지갑·OTP 앱과 비밀번호 칸은 읽지도 누르지도 않습니다. GCash·Maya를 열면 스스로 꺼집니다.</string>
 </resources>

@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'rea
 import { OriginalQuote } from './OriginalQuote';
 import { Input } from './ui';
 import { otpBlocked, type PendingAction } from '../lib/assistant';
-import { callScript } from '../lib/aiCall';
+import { callScript, countryOfE164 } from '../lib/aiCall';
 import { redactForPublic } from '../lib/devRequestLogic';
 import { shareToKakao } from '../lib/inbox';
 import { OTP_REFUSAL } from '../lib/otp';
@@ -26,6 +26,7 @@ export function pendingLabel(a: PendingAction): string {
   if (a.kind === 'aiCall') return `대신 전화 · ${a.to} — 걸지 않음`;
   if (a.kind === 'kakaoPc') return `사무실 PC 카톡 · ${a.room}`;
   if (a.kind === 'pcAction') return `PC 조작 · ${a.text} — 실행 안 함`;
+  if (a.kind === 'phoneAction') return `휴대폰 조작 · ${a.text} — 실행 안 함`;
   if (a.kind === 'companyWrite') return `회사 자료 ${a.mode === 'undo' ? '되돌리기' : '변경'} · ${a.text} — ${a.mode === 'undo' ? '되돌리지 않음' : '적용 안 함'}`;
   return `카톡 · ${a.room}`;
 }
@@ -161,7 +162,7 @@ export function SendConfirmCard({
           : action.kind === 'brainLesson' ? `Leo-Brain · wiki/교훈/ 새 노트 + _규칙모음(${action.lesson.section})`
           : action.kind === 'brainNote' ? `Leo-Brain · ${noteTarget(action.note)}`
           : action.kind === 'call' ? action.label
-            : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not })}`
+            : action.kind === 'aiCall' ? `${action.to}\n${callScript({ goal: action.text, may_say: action.may_say, must_not: action.must_not, country: action.country ?? countryOfE164(action.to) })}`
               : action.kind === 'kakaoPc' ? `${action.room}\n🖥️ 사무실 PC 카카오톡(그 PC에 로그인된 계정)으로 보냄 · ${action.agentNote}`
                 : action.kind === 'kakao' ? action.room : '';
   // 실패하면 공유창으로라도 보낼 수 있게(메일은 앱 안에서 다시 시도).

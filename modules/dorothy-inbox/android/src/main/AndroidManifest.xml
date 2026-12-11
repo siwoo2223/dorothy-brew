@@ -19,6 +19,11 @@
     <package android:name="com.microsoft.teams" />
     <package android:name="com.samsung.android.messaging" />
     <package android:name="com.google.android.apps.messaging" />
+    <!-- 휴대폰 화면 대신 조작: open the app the owner names (any app with a launcher icon). -->
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
   </queries>
 
   <application>
@@ -45,6 +50,20 @@
       <meta-data
         android:name="android.accessibilityservice"
         android:resource="@xml/dorothy_reply_config" />
+    </service>
+
+    <!-- 휴대폰 화면 대신 조작 (#252): reads another app's screen and does ONE action only after the owner taps [실행] on a confirm card. Off until the owner grants accessibility access. Banking/payment/OTP apps are refused. -->
+    <service
+      android:name="expo.modules.dorothyinbox.DorothyPhoneControl"
+      android:exported="true"
+      android:label="도로시 화면 대신 조작"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/dorothy_phone_control_config" />
     </service>
   </application>
 </manifest>
