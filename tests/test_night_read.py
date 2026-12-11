@@ -144,3 +144,11 @@ def test_is_ad_room():
     assert not is_ad_room(ChatRow(room="KF - 우리우리(세부)", members=0))
     assert not is_ad_room(ChatRow(room="KF - 우리우리(세부)", members=1500))  # 인원수를 잘못 읽어도 거래처 방은 연다
     assert not is_ad_room(ChatRow(room="필리핀 교민 장터", members=599))
+
+
+def test_is_folder_row():
+    from receivables.kakao_inbox import ChatRow
+    from receivables.night_read import is_folder_row
+    assert is_folder_row(ChatRow(room="조용한 채팅방", preview="4개의 채팅방"))
+    assert is_folder_row(ChatRow(room="조용한 채팅빙", preview="12개의 채팅방"))  # 이름 OCR 이 틀려도
+    assert not is_folder_row(ChatRow(room="KF - KINGS FOOD", preview="네 채팅방 만들었어요"))

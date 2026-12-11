@@ -151,6 +151,13 @@ def past_recent(rows, page: int) -> bool:
     return bool(timed) and not recent_label(timed[-1].time_label) and page > 0
 
 
+def is_folder_row(row: ChatRow) -> bool:
+    """카톡 채팅 목록의 '조용한 채팅방' 같은 묶음(폴더) 줄인지. 누르면 방이 아니라 방 목록이 열려 Ctrl+S 가 안 된다.
+    2026-12-11 밤: 첫 줄이 '조용한 채팅방'(미리보기 '4개의 채팅방')이라 전체 백업이 통째로 멈춤."""
+    name = (row.room or "").replace(" ", "")
+    return name.startswith("조용한채팅방") or bool(re.fullmatch(r"\s*\d+\s*개의\s*채팅방\s*", row.preview or ""))
+
+
 def is_ad_room(row: ChatRow) -> bool:
     """전체 방 백업에서 열지 않을 광고방인지. row.members 는 방 이름 옆 인원수(1:1 방이나 못 읽으면 0)."""
     # Leo 2026-12-10: 600명 이상 단톡방은 광고방. 거래처 방('KF -' 로 시작)은 인원수를 잘못 읽어도 항상 연다
@@ -431,8 +438,8 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
             for r in rows:
                 if not r.time_label or not recent_label(r.time_label):
                     continue  # 맨 위 고정 방은 예전 날짜여도 다음 줄들은 볼 수 있다
-                if r.room in opened:
-                    continue  # 목록을 내리면 앞 쪽의 방이 다시 보인다
+                if r.room in opened or is_folder_row(r):
+                    continue  # 목록을 내리면 앞 쪽의 방이 다시 보인다 / 조용한 채팅방 묶음은 방이 아님
                 opened.add(r.room)
                 guard.check()
                 title = _kakao_open_and_save(drv, r, tried_titles, log,
@@ -568,6 +575,8 @@ def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callab
                 if r.room in seen or r.room in tried:
                     continue
                 seen.add(r.room)
+                if is_folder_row(r):
+                    continue
                 if is_ad_room(r):
                     if r.room not in b["ads"]:
                         b["ads"].append(r.room)
