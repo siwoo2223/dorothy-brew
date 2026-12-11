@@ -481,7 +481,7 @@ def room_photos(drawer: int, guard, log, room: str, index: "DriveIndex", night: 
         _scroll(pane, 10)  # 맨 위(최신)로
     time.sleep(0.8)
     kept_total, failed_total, picked, batch = 0, 0, 0, 0
-    all_read = True  # 결과 창을 모두 읽었을 때만 개수를 기억(못 읽었으면 다음 밤에 다시)
+    all_read = True  # 결과 창을 모두 읽었는지(로그용)
     seen: set[tuple[int, int]] = set()  # (칸, 내용 위치 y) - 내린 만큼 더해 같은 썸네일을 다시 세지 않음
     offset = 0
     prev = None
@@ -527,8 +527,11 @@ def room_photos(drawer: int, guard, log, room: str, index: "DriveIndex", night: 
     if batch:
         k, f, ok = _download_selected(drawer, guard, log, index, folders, batch)
         kept_total, failed_total, all_read = kept_total + k, failed_total + f, all_read and ok
-    if all_read:
-        counts[room] = count
+    # 결과 창을 못 읽었어도 개수는 기억한다. 2026-12-11 첫 밤: 못 읽은 방은 대개 오래돼 유효기간이 지난 사진뿐이라,
+    # 기억하지 않으면 밤마다 같은 방에서 최대 200장을 다시 골라 몇 분씩 버린다.
+    if not all_read:
+        log(f"📎 서랍 '{room}': 결과 창을 다 읽지 못했지만 사진 수 {count}개를 기억합니다(다음 밤엔 늘어난 것만).")
+    counts[room] = count
     return kept_total, failed_total
 
 
