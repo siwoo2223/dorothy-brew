@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 
 import { setCompanyConfig } from '../src/lib/company';
-import { cjTrackingUrl, normalizeParcelNo, parcelText, shortTime, trackParcel, type ParcelResult } from '../src/lib/parcel';
+import { carrierCode, cjTrackingUrl, normalizeParcelNo, parcelText, shortTime, trackParcel, type ParcelResult } from '../src/lib/parcel';
 
 const NO = '000000000000';
 const URL_NO = `https://trace.cjlogistics.com/next/tracking.html?wblNo=${NO}`;
@@ -36,11 +36,13 @@ const okResult: ParcelResult = {
 
 /* ── 순수 함수 ── */
 
-test('normalizeParcelNo strips hyphens/spaces and enforces 10–12 digits', () => {
+test('normalizeParcelNo strips hyphens/spaces and enforces 10–14 digits', () => {
   assert.equal(normalizeParcelNo('0000-0000-0000'), NO);
   assert.equal(normalizeParcelNo(' 0000 0000 00 '), '0000000000');
   assert.equal(normalizeParcelNo('000000000'), null);
-  assert.equal(normalizeParcelNo('0000000000000'), null);
+  assert.equal(normalizeParcelNo('0000000000000'), '0000000000000');
+  assert.equal(normalizeParcelNo('00000000000000'), '00000000000000');
+  assert.equal(normalizeParcelNo('000000000000000'), null);
   assert.equal(normalizeParcelNo('00000O000000'), null);
   assert.equal(normalizeParcelNo(''), null);
   assert.equal(normalizeParcelNo(undefined), null);
@@ -83,13 +85,43 @@ test('parcelText: bad number tells Dorothy to ask the owner again', () => {
   assert.match(t, /조회하지 않았음/);
 });
 
-test('parcelText: failure keeps the server reason, official link and 1588-1255', () => {
+test('parcelText: failure keeps the server reason, official link and the carrier phone', () => {
   const msg = `조회 결과를 가져오지 못했어요(응답 시간 초과(12초)). 공식 배송조회: ${URL_NO} · 고객센터 1588-1255`;
   const t = parcelText({ ok: false, error: 'timeout', message: msg, url: URL_NO, no: NO }, NO);
   assert.ok(t.startsWith(msg));
   assert.match(t, /짐작해서 말하지 말고/);
-  const t2 = parcelText({ ok: false, error: 'parse' }, NO);
+  // 서버 글이 없을 때: 택배사를 알면 그 고객센터, 모르면 번호를 지어내지 않고 택배사를 묻게.
+  const t2 = parcelText({ ok: false, error: 'parse', carrier_code: 'cj' }, NO);
   assert.ok(t2.includes(URL_NO) && t2.includes('1588-1255'));
+  const t3 = parcelText({ ok: false, error: 'parse', carrier_code: 'hanjin' }, NO);
+  assert.match(t3, /한진택배 고객센터 1588-0011/);
+  const t4 = parcelText({ ok: false, error: 'no_events' }, NO);
+  assert.ok(!/1588/.test(t4));
+  assert.match(t4, /어느 택배사인지/);
+});
+
+test('parcelText: auto failure lists the server candidates; auto success says it was found', () => {
+  const t = parcelText(
+    { ok: false, error: 'no_events', message: '조회 결과가 없어요.', candidates: [{ carrier_code: 'lotte', carrier: '롯데택배', phone: '1588-2121', url: 'https://example.test/lotte' }] },
+    NO,
+  );
+  assert.match(t, /- 롯데택배 · 고객센터 1588-2121 · https:\/\/example\.test\/lotte/);
+  assert.match(t, /사장님께 여쭤본/);
+  const ok = parcelText({ ...okResult, carrier: '한진택배', carrier_code: 'hanjin', auto: true, url: 'https://example.test/hj' }, NO);
+  assert.match(ok, /한진택배\(자동으로 찾음\) 송장/);
+  assert.match(ok, /https:\/\/example\.test\/hj/);
+});
+
+test('carrierCode: codes, Korean names, and auto', () => {
+  assert.equal(carrierCode('hanjin'), 'hanjin');
+  assert.equal(carrierCode('한진'), 'hanjin');
+  assert.equal(carrierCode('롯데택배'), 'lotte');
+  assert.equal(carrierCode('로젠'), 'logen');
+  assert.equal(carrierCode('우체국'), 'epost');
+  assert.equal(carrierCode('CJ'), 'cj');
+  assert.equal(carrierCode(null), 'auto');
+  assert.equal(carrierCode('auto'), 'auto');
+  assert.equal(carrierCode('fedex'), 'auto');
 });
 
 /* ── 서버 요청 ── */
@@ -100,7 +132,10 @@ test('trackParcel calls dorothy_parcel.php with the token header and normalized 
   assert.equal(r.ok, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, 'GET');
-  assert.equal(calls[0].url, `https://example.test/backend/api/dorothy_parcel.php?action=track&carrier=cj&no=${NO}`);
+  assert.equal(calls[0].url, `https://example.test/backend/api/dorothy_parcel.php?action=track&carrier=auto&no=${NO}`);
+  stubFetch({ status: 200, body: okResult });
+  await trackParcel(NO, '한진');
+  assert.match(calls[0].url, /carrier=hanjin&/);
   assert.equal(calls[0].headers['X-Dorothy-Token'], 'test-token');
   assert.ok(!calls[0].url.includes('test-token'));
 });
@@ -121,7 +156,11 @@ test('trackParcel passes server failures through unchanged', async () => {
 
 test('trackParcel turns a company-server outage into the same failure shape', async () => {
   stubFetch('throw');
-  const r = await trackParcel(NO);
+  const ra = await trackParcel(NO);
+  assert.equal(ra.ok, false);
+  assert.equal(ra.url, undefined);
+  assert.ok(!/1588/.test(ra.message ?? ''), 'auto: no guessed phone');
+  const r = await trackParcel(NO, 'cj');
   assert.equal(r.ok, false);
   assert.equal(r.error, 'server');
   assert.equal(r.url, cjTrackingUrl(NO));
@@ -129,6 +168,6 @@ test('trackParcel turns a company-server outage into the same failure shape', as
   assert.match(r.message ?? '', /1588-1255/);
 
   stubFetch({ status: 404, body: '<html>Not Found</html>' });
-  const r2 = await trackParcel(NO);
+  const r2 = await trackParcel(NO, 'cj');
   assert.match(r2.message ?? '', /dorothy_parcel\.php.*배포되지 않았어요/);
 });

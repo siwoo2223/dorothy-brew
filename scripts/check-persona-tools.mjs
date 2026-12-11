@@ -47,8 +47,8 @@ const params = new Set([...src.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s*:\s
 // company DB column names given as examples to company_aggregate (txn_date, txn_type, customer_id)
 // and company_pattern's "owner was guessed" fields (who_guessed, app_note), and the company ledger table
 // name given to company_rows when looking up a transaction to edit/delete (acct_transactions).
-// add_watch's kind values (voyage_dates, shipment_status, carrier_sailing) are enum values, not tools.
-const ALLOWED = new Set(['voyage_dates', 'shipment_status', 'carrier_sailing', 'tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action', 'txn_date', 'txn_type', 'customer_id', 'who_guessed', 'app_note', 'acct_transactions']);
+// add_watch's kind values (voyage_dates, shipment_status, carrier_sailing) and phone_action's open_app are enum values, not tools.
+const ALLOWED = new Set(['open_app', 'voyage_dates', 'shipment_status', 'carrier_sailing', 'tracking_no', 'weight_kg', 'has_more', 'newer_than', 'dir_action', 'txn_date', 'txn_type', 'customer_id', 'who_guessed', 'app_note', 'acct_transactions']);
 // Tools other work lanes add (they land when those branches merge). Mentioned in PERSONA on purpose.
 const PENDING = new Set([]);
 

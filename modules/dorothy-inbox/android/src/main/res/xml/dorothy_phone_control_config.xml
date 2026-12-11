@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  "휴대폰 화면 대신 조작" (DorothyPhoneControl). Listens only for window changes (which app is in front,
+  and wallet apps opening so it can switch itself off) to save battery; screens are read only when the
+  owner asks Dorothy to look, and nothing is pressed or typed until the owner taps [실행] on a confirm card.
+  Banking, payment, wallet, OTP and authenticator apps are refused in code (DorothyPhoneControl.BLOCKED).
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:notificationTimeout="200"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/dorothy_phone_control_desc" />

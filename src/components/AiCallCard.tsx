@@ -48,7 +48,7 @@ export function AiCallCard() {
     }
     Alert.alert(
       '대신 전화를 켤까요? (시범)',
-      '필리핀 업무 번호에 AI가 영어로 전화해 정보를 묻고 받아 적어요. 통화마다 [전화 걸기]를 눌러야만 걸려요.\n\n· Twilio(필리핀 번호 월 사용료+분당 요금)와 ElevenLabs 계정·요금이 들어요.\n· AI라고 밝히고 받아 적는다고 말해요(필리핀은 녹음에 모든 당사자 동의 필요로 읽힘).\n· 상대가 끊거나 안 받을 수 있어요.',
+      '필리핀 업무 번호(영어)·한국 번호(한국어)에 AI가 전화해 정보를 묻고 받아 적어요. 한국 대표번호(1588 등)는 해외에서 걸리지 않아요. 통화마다 [전화 걸기]를 눌러야만 걸려요.\n\n· Twilio(필리핀 번호 월 사용료+분당 요금)와 ElevenLabs 계정·요금이 들어요.\n· AI라고 밝히고 받아 적는다고 말해요(필리핀은 녹음에 모든 당사자 동의 필요로 읽힘).\n· 상대가 끊거나 안 받을 수 있어요.',
       [
         { text: '취소', style: 'cancel' },
         { text: '켜기', onPress: () => setAiCallEnabled(true).then(() => setOn(true)) },
@@ -83,7 +83,7 @@ export function AiCallCard() {
       </View>
       <Body muted>
         {on
-          ? '켜져 있어요. 통화마다 확인 카드의 [전화 걸기]를 눌러야만 걸려요. 필리핀 업무 번호·마닐라 업무시간(월~토 09~18시)·하루 5통만.'
+          ? '켜져 있어요. 통화마다 확인 카드의 [전화 걸기]를 눌러야만 걸려요. 필리핀 번호는 마닐라 업무시간(월~토 09~18시), 한국 번호는 한국 업무시간(월~금 09~18시)·하루 5통만.'
           : '꺼져 있어요(기본). 꺼져 있으면 도로시는 대신 전화를 걸 수 없어요. 지금처럼 전화 앱만 띄워 드려요.'}
       </Body>
       {on && companyOk && (
@@ -92,6 +92,7 @@ export function AiCallCard() {
             <>
               <Body>
                 서버 설정 있음(키 끝 {status.key_hint}) · 오늘 {status.today}/{status.day_max}통 · {status.hours}
+                {status.countries?.length ? ` · 걸 수 있는 나라: ${status.countries.map((c) => (c === 'KR' ? '한국' : c === 'PH' ? '필리핀' : c)).join('·')}` : ''}
               </Body>
               <Button
                 label="서버 설정 지우기"
