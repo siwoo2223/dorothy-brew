@@ -6,11 +6,12 @@
  * - 고쳐서 보냄: 원래 초안과 보낸 글의 닮은 정도(similarity)가 0.95 미만. 띄어쓰기·문장 부호·이모지만 다른 건 그대로로 본다.
  * - 묵힘: 결재 기한(48시간)이 지나도록 보내지도 버리지도 않은 초안 — 쓸모없었다는 신호라 따로 센다.
  * - 위임 준비: 최근 30일 표본 20건 이상, 그대로 보냄 90% 이상, 버림+묵힘 10% 이하면 '맡길 준비됨'.
+ * - 대신 보냄(auto): 맡긴 일이라 도로시가 직접 보낸 것. 사장님이 보지 않았으니 성적(표본·비율)에는 넣지 않고 따로 센다.
  */
 import type { ChatDraft, ChatTurn } from './types';
 
 export type DraftCat = 'reply' | 'nudge' | 'dunning' | 'chat';
-export type Outcome = 'asis' | 'edited' | 'dropped' | 'expired';
+export type Outcome = 'asis' | 'edited' | 'dropped' | 'expired' | 'auto';
 export type TrustEntry = {
   /** turnId:draftId 또는 chat:actionId — 같은 초안을 두 번 세지 않게. */
   key: string;
@@ -94,7 +95,20 @@ export function mergeLog(log: readonly TrustEntry[], add: readonly TrustEntry[])
   return [...byKey.values()].sort((a, b) => a.at - b.at).slice(-LOG_MAX);
 }
 
-export type CatStat = { cat: DraftCat; n: number; asis: number; edited: number; dropped: number; expired: number; asisRate: number; wasteRate: number; ready: boolean };
+export type CatStat = {
+  cat: DraftCat;
+  /** 사장님이 본 표본(대신 보냄 제외). */
+  n: number;
+  asis: number;
+  edited: number;
+  dropped: number;
+  expired: number;
+  /** 맡긴 일이라 도로시가 대신 보낸 수(성적엔 안 들어감). */
+  auto: number;
+  asisRate: number;
+  wasteRate: number;
+  ready: boolean;
+};
 
 /** 최근 days일 종류별 성적. 표본이 없는 종류는 빼고, 많은 순. */
 export function trustStats(log: readonly TrustEntry[], now: number, days = 30): CatStat[] {
@@ -102,15 +116,16 @@ export function trustStats(log: readonly TrustEntry[], now: number, days = 30): 
   const by = new Map<DraftCat, CatStat>();
   for (const e of log) {
     if (!e || e.at < since) continue;
-    const s = by.get(e.cat) ?? { cat: e.cat, n: 0, asis: 0, edited: 0, dropped: 0, expired: 0, asisRate: 0, wasteRate: 0, ready: false };
-    s.n++;
+    const s = by.get(e.cat) ?? { cat: e.cat, n: 0, asis: 0, edited: 0, dropped: 0, expired: 0, auto: 0, asisRate: 0, wasteRate: 0, ready: false };
+    if (!(e.outcome in s)) continue;
     s[e.outcome]++;
+    if (e.outcome !== 'auto') s.n++;
     by.set(e.cat, s);
   }
   return [...by.values()]
     .map((s) => {
-      const asisRate = s.asis / s.n;
-      const wasteRate = (s.dropped + s.expired) / s.n;
+      const asisRate = s.n ? s.asis / s.n : 0;
+      const wasteRate = s.n ? (s.dropped + s.expired) / s.n : 0;
       return { ...s, asisRate, wasteRate, ready: s.n >= READY_MIN && asisRate >= READY_ASIS && wasteRate <= READY_WASTE };
     })
     .sort((a, b) => b.n - a.n);

@@ -41,6 +41,16 @@ export function recordDraftDropped(turnId: string, d: ChatDraft): Promise<void> 
   return append([{ key: `${turnId}:${d.id}`, at: Date.now(), cat: draftCat(d), outcome: 'dropped' }]);
 }
 
+/** 맡긴 일이라 도로시가 대신 보냈다(성적엔 안 들어가고 따로 센다). 보낸 글은 가려서 짧게. */
+export function recordAutoSent(key: string, cat: DraftCat, text: string): Promise<void> {
+  return append([{ key, at: Date.now(), cat, outcome: 'auto', after: String(text ?? '').slice(0, 300) }]);
+}
+
+/** 대신 보낸 초안 key(turnId:draftId) — 앱이 그 카드를 '보냄'으로 닫는 데 쓴다. */
+export async function autoSentKeys(): Promise<Set<string>> {
+  return new Set((await readTrustLog()).filter((e) => e.outcome === 'auto').map((e) => e.key));
+}
+
 /** 대화 중에 도로시가 쓴 메시지·메일(확인 카드). */
 export function recordChatSend(actionId: string, cat: DraftCat, before: string, after: string | null): Promise<void> {
   const key = `chat:${actionId}`;

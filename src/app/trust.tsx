@@ -1,13 +1,15 @@
 // 신뢰 계기판(/trust): 도로시가 쓴 초안이 최근 30일 동안 어떻게 됐는지 일 종류별로 — 맡겨도 되는지 숫자로 본다.
 // 계산은 lib/trust.ts, 기록은 lib/trustLog.ts. 화면을 열 때 결재 기한이 지난 초안을 '묵힘'으로 쓸어 담는다.
 import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Mascot } from '../components/pixel';
 import { Card } from '../components/ui';
+import { canDelegate, DAILY_CAP, DELEGABLE, GATE_DAYS, type Delegation } from '../lib/delegation';
+import { readDelegation, setDelegationMode } from '../lib/delegationTask';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
-import { CAT_LABEL, pct, READY_ASIS, READY_MIN, trustStats, verdict, type CatStat, type TrustEntry } from '../lib/trust';
+import { CAT_LABEL, pct, READY_ASIS, READY_MIN, trustStats, verdict, type CatStat, type DraftCat, type TrustEntry } from '../lib/trust';
 import { sweepTrustLog } from '../lib/trustLog';
 
 export default function TrustScreen() {
@@ -15,6 +17,17 @@ export default function TrustScreen() {
   const { state, loaded } = useStore();
   const [log, setLog] = useState<TrustEntry[] | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [modes, setModes] = useState<Delegation>({});
+
+  useEffect(() => {
+    let alive = true;
+    readDelegation()
+      .then((m) => alive && setModes(m))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!loaded) return;
@@ -32,6 +45,23 @@ export default function TrustScreen() {
   }, [loaded, state.chat]);
 
   const stats = useMemo(() => (log ? trustStats(log, now) : []), [log, now]);
+  // 맡기기 스위치는 맡긴 뒤와 같은 기준(60일)으로 본다 — 켤 때와 백그라운드가 보낼 때 기준이 같아야 해서.
+  const gate = useMemo(() => (log ? trustStats(log, now, GATE_DAYS) : []), [log, now]);
+  const toggle = (cat: DraftCat, on: boolean) => {
+    const apply = () =>
+      setDelegationMode(cat, on ? 'auto' : 'ask')
+        .then(setModes)
+        .catch(() => {});
+    if (!on) return void apply();
+    Alert.alert(
+      `${CAT_LABEL[cat]}을(를) 도로시에게 맡길까요?`,
+      `결재함에 올라온 ${CAT_LABEL[cat]} 초안을 30분 뒤 도로시가 카톡 답장으로 직접 보내요.\n\n· 30분 안에 [안 보냄]을 누르면 안 나가요\n· 금액·규칙집에 걸린 상대·사장님 확인 표시가 있는 글은 늘 사장님께\n· 네 건 중 한 건은 표본으로 사장님께\n· 마닐라 8~20시, 하루 최대 ${DAILY_CAP}건\n· 성적이 떨어지면 저절로 멈춰요`,
+      [
+        { text: '취소', style: 'cancel' },
+        { text: '맡기기', onPress: apply },
+      ],
+    );
+  };
   const edits = useMemo(() => (log ?? []).filter((e) => e.outcome === 'edited' && e.before && e.after).slice(-8).reverse(), [log]);
   const total = stats.reduce((n, s) => n + s.n, 0);
   const ready = stats.filter((s) => s.ready);
@@ -52,7 +82,7 @@ export default function TrustScreen() {
       </View>
 
       {stats.map((s) => (
-        <StatCard key={s.cat} s={s} />
+        <StatCard key={s.cat} s={s} mode={modes[s.cat]} gate={gate.find((g) => g.cat === s.cat)} onToggle={(on) => toggle(s.cat, on)} />
       ))}
 
       {log != null && !total ? (
@@ -85,8 +115,11 @@ export default function TrustScreen() {
   );
 }
 
-function StatCard({ s }: { s: CatStat }) {
+function StatCard({ s, mode, gate, onToggle }: { s: CatStat; mode?: 'ask' | 'auto'; gate?: CatStat; onToggle: (on: boolean) => void }) {
   const t = useTheme();
+  const on = mode === 'auto';
+  const can = canDelegate(s.cat, gate);
+  const delegable = DELEGABLE.includes(s.cat);
   const parts: { n: number; color: string; label: string }[] = [
     { n: s.asis, color: t.accent, label: '그대로' },
     { n: s.edited, color: t.warn, label: '고침' },
@@ -113,6 +146,22 @@ function StatCard({ s }: { s: CatStat }) {
         {s.ready ? '✅ ' : ''}
         {verdict(s)}
       </Text>
+      {s.auto ? <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>🤖 대신 보냄 {s.auto}건(성적엔 안 넣음)</Text> : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border, paddingTop: 10 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: t.text, fontSize: 14, fontWeight: '700', fontFamily: t.font }}>도로시에게 맡기기</Text>
+          <Text style={{ color: on && !can.ok ? t.warn : t.subtext, fontSize: 12, lineHeight: 17, fontFamily: t.bodyFont }}>
+            {on
+              ? can.ok
+                ? '켜짐 — 30분 안에 안 막으면 도로시가 보내요'
+                : '켜져 있지만 성적이 내려가 잠시 멈췄어요 — 다시 오르면 이어가요'
+              : can.ok
+                ? '켜면 결재함 초안을 30분 뒤 도로시가 보내요'
+                : can.why}
+          </Text>
+        </View>
+        {delegable ? <Switch value={on} disabled={!on && !can.ok} onValueChange={onToggle} /> : null}
+      </View>
     </Card>
   );
 }

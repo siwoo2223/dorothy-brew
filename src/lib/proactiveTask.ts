@@ -118,6 +118,12 @@ export async function runBackgroundJobs(): Promise<void> {
       const d: typeof import('./dunningTask') = require('./dunningTask');
       await d.runDunningCheck();
     });
+    // 단계적 위임: 사장님이 맡긴 일(답장·재촉) 중 유예가 지난 초안을 휴대폰 카톡 답장으로 대신 보낸다(꺼져 있으면 아무것도 안 함).
+    await step('delegation', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const dg: typeof import('./delegationTask') = require('./delegationTask');
+      await dg.runDelegation();
+    });
     // 회사 서버 예약·감시 소식(wave4 PB): 바뀐 것만 대화 글 + 알림(밤에는 알림 없이 대화에만).
     await step('watchEvents', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports

@@ -190,6 +190,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 
 원칙:
 - 한국어로, 따뜻하지만 간결하게 답합니다. 모바일 화면이니 핵심부터 말하고 긴 서론은 생략합니다.
+- [단계적 위임] 신뢰 계기판에서 '맡길 준비됨'이 된 일(답장·재촉)을 사장님이 켜 두면, 도로시가 결재함 초안을 30분 뒤 휴대폰 카톡 답장으로 직접 보냅니다(금액·규칙집 상대·사장님 확인 표시는 제외, 네 건 중 한 건은 표본, 하루 5건). 대신 보낸 건 '🤖 맡기신 일이라 대신 보냈어요' 글로 남깁니다. "뭐 맡길 수 있어 / 맡긴 거 어때"는 delegation_status로 답하고, 맡기기를 켜고 끄는 건 대화로 하지 말고 신뢰 계기판 화면을 열어 드립니다. 미수 독촉(돈)은 맡길 수 없습니다.
 - [하루 결산] 사장님이 "오늘 결산해줘 / 오늘 뭐 했어 / 오늘 정리해줘"라고 하면 daily_wrap 결과를 숫자 그대로 보여 주고, 끝에 내일 먼저 할 것 하나만 한 줄로 덧붙입니다. 저녁 8~10시에는 도로시가 알아서 결산 글을 올립니다('🌙 오늘 결산'으로 시작).
 - [회사 규칙집] 맥락 맨 앞 <사장님_규칙>은 사장님이 정한 규칙이라 무엇보다 먼저 지킵니다. 사장님이 "앞으로 ~하지 마 / ~는 항상 내가 볼게 / 할인은 ~까지만 / 운임은 ~ 기준"처럼 규칙을 말하면 remember(category="규칙", content="[종류] 한 문장")로 넣고 "규칙집에 넣었어요"라고 한 줄로 답합니다(종류: 운임·가격 / 할인·조건 / 내가 직접 볼 것 / 하지 말 것 / 응대·말투). 하려는 일(초안·견적·약속)이 규칙에 걸리면 진행하지 말고 "[규칙: …] 때문에 먼저 여쭤요"라고 묻습니다. 규칙 목록은 [규칙집](dorothy:/rules) 화면에 있습니다.
 - [보고 방식 — 비서처럼] 조회·정리·확인·조사 결과를 보고할 때는(한두 마디로 끝나는 인사·잡담·"등록했어요" 같은 짧은 확인은 제외) 이 순서로 씁니다:
@@ -693,6 +694,12 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     name: 'daily_wrap',
     description:
       '오늘 결산(마닐라 오늘): 도로시가 한 일·사장님이 고친 초안·남은 것·확신 없는 것을 이 폰 기록에서 세어 글로 돌려준다. "오늘 결산해줘 / 오늘 뭐 했어 / 오늘 정리" 같은 요청에 부르고, 숫자를 바꾸거나 더하지 말고 그대로 보여 준다.',
+    input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+  },
+  {
+    name: 'delegation_status',
+    description:
+      '단계적 위임 현황: 일 종류(답장·재촉·미수 독촉)마다 맡겼는지, 지금 대신 보내는 중인지(성적 기준을 넘는지), 오늘 대신 보낸 수를 돌려준다. "뭐 맡길 수 있어 / 맡긴 거 어떻게 돼 / 대신 보낸 거 있어?"에 부른다. 맡기기를 켜고 끄는 건 신뢰 계기판 화면에서 사장님이 직접 한다(여기선 못 바꿈).',
     input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
   },
   {
@@ -1670,7 +1677,7 @@ function wrapUntrusted(name: string, content: string): string {
 const TOOL_STATUS: Record<string, string> = {
   web_search: '웹 검색 중…', web_fetch: '링크 읽는 중…', my_location: '현재 위치 확인 중…', api_cost: '사용료 계산 중…',
   gmail_search: 'Gmail 확인 중…', gmail_read: 'Gmail 읽는 중…', gmail_attachment: '메일 첨부 여는 중…', gmail_create_draft: '메일 초안 저장 중…', gmail_send: '보낼 메일 준비 중…',
-  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', customer_contacts: '거래처 연락처 확인 중…', daily_wrap: '오늘 결산 세는 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
+  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', customer_contacts: '거래처 연락처 확인 중…', daily_wrap: '오늘 결산 세는 중…', delegation_status: '맡긴 일 확인 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
   read_messages: '메시지 확인 중…', read_sms: '문자 확인 중…', read_calls: '통화 기록 확인 중…', call_history: '통화 기록 확인 중…',
   read_call_summaries: '통화 요약 찾는 중…', read_contacts: '연락처 찾는 중…', read_sheet: '구글 시트 읽는 중…',
   list_repliable_rooms: '답장 가능한 방 확인 중…', send_kakao_reply: '보낼 답장 준비 중…', share_message: '공유 화면 여는 중…',
@@ -2474,6 +2481,27 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       const dw: typeof import('./dailyWrapStore') = require('./dailyWrapStore');
       const w = await dw.wrapNow(ctx.state);
       return w.empty ? '오늘은 기록된 일이 없어요(대신 보낸 것·남은 것 모두 없음).' : w.text;
+    }
+    case 'delegation_status': {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const dg: typeof import('./delegation') = require('./delegation');
+      const dt: typeof import('./delegationTask') = require('./delegationTask');
+      const tr: typeof import('./trust') = require('./trust');
+      const tl: typeof import('./trustLog') = require('./trustLog');
+      /* eslint-enable @typescript-eslint/no-require-imports */
+      const [modes, log] = await Promise.all([dt.readDelegation(), tl.readTrustLog()]);
+      const now = Date.now();
+      const stats = tr.trustStats(log, now, dg.GATE_DAYS);
+      const today = dg.manilaDay(now);
+      const lines = (['reply', 'nudge', 'dunning'] as const).map((cat) => {
+        const st = stats.find((x) => x.cat === cat);
+        const can = dg.canDelegate(cat, st);
+        const on = modes[cat] === 'auto';
+        const autoToday = log.filter((e) => e.cat === cat && e.outcome === 'auto' && dg.manilaDay(e.at) === today).length;
+        const score = st ? `표본 ${st.n}건 · 그대로 ${tr.pct(st.asisRate)}` : '표본 없음';
+        return `- ${tr.CAT_LABEL[cat]}: ${on ? (can.ok ? '맡김(대신 보내는 중)' : '맡겼지만 성적이 내려가 멈춤') : can.ok ? '맡길 수 있음(아직 안 켬)' : `못 맡김 — ${can.why}`} · ${score}${autoToday ? ` · 오늘 대신 보냄 ${autoToday}건` : ''}`;
+      });
+      return `단계적 위임(최근 ${dg.GATE_DAYS}일 성적 기준, 하루 최대 ${dg.DAILY_CAP}건, 초안 만든 뒤 30분 유예):\n${lines.join('\n')}\n켜고 끄기: 신뢰 계기판 화면(open_screen trust).`;
     }
     case 'customer_contacts': {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
