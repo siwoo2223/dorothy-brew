@@ -34,6 +34,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from dataclasses import dataclass
@@ -690,6 +691,23 @@ def open_drawer(guard, log) -> int | None:
     return None
 
 
+MIN_FREE_GB = float(os.getenv("KF_MIN_FREE_GB", "3") or 3)
+
+
+def disk_low(paths: list[Path], min_gb: float = MIN_FREE_GB, usage=shutil.disk_usage) -> str | None:
+    """받을 곳(카톡 받은 파일 폴더·C 드라이브) 중 남은 공간이 min_gb 보다 적은 곳이 있으면 그 설명을, 없으면 None.
+    2026-12-12: 밤사이 사진 1,800장을 받으면서 카톡 캐시가 2GB 넘게 늘어 C 드라이브가 0.3GB까지 줄었다.
+    꽉 차면 발송도우미·구글 드라이브·카톡이 함께 멈추므로 그 전에 서랍 받기를 멈춘다."""
+    for path in paths:
+        try:
+            free = usage(str(path)).free / 1024 ** 3
+        except OSError:
+            continue
+        if free < min_gb:
+            return f"{path.anchor or path} 남은 공간 {free:.1f}GB"
+    return None
+
+
 def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bool], is_ad_room) -> None:
     """서랍 왼쪽 목록을 위에서부터 끝까지, 방마다 room_files."""
     if sys.platform != "win32":
@@ -737,6 +755,11 @@ def run(today: dt.date, state: DrawerState, guard, log, time_up: Callable[[], bo
             if is_all_row(row.room, row.members) or is_ad_room(row) or not (t + 4 < row.top < b - 20):
                 continue
             if time_up():
+                state.save()
+                return
+            low = disk_low(folders + [Path(os.getenv("SystemDrive", "C:") + "\\")])
+            if low:
+                log(f"📎 서랍: 저장 공간이 부족해 파일 받기를 멈춥니다({low}, 기준 {MIN_FREE_GB:g}GB). 공간을 비우면 다음 밤에 이어서 받습니다.")
                 state.save()
                 return
             _front(drawer)

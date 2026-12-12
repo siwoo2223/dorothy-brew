@@ -190,3 +190,21 @@ def test_is_all_row():
     assert is_all_row("전채", 0)
     assert not is_all_row("전기", 5)  # 사람 수가 있으면 진짜 방
     assert not is_all_row("KF - KINGS FOOD", 8)
+
+
+def test_disk_low_stops_under_threshold():
+    from collections import namedtuple
+    from pathlib import Path
+
+    from receivables.drawer_files import disk_low
+    U = namedtuple("U", "total used free")
+    gb = 1024 ** 3
+    frees = {"C:\\": 0.8 * gb, "G:\\x": 50 * gb}
+    usage = lambda p: U(0, 0, frees[p])
+    assert disk_low([Path("G:\\x")], 3, usage) is None
+    msg = disk_low([Path("G:\\x"), Path("C:\\")], 3, usage)
+    assert msg and "0.8GB" in msg
+
+    def broken(p):
+        raise OSError("드라이브 없음")
+    assert disk_low([Path("Z:\\")], 3, broken) is None  # 못 재면 막지 않는다
