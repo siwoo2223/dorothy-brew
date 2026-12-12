@@ -389,7 +389,7 @@ export type DraftAnswer = {
 
 const KINDS = new Set(['reply', 'ad', 'info', 'personal', 'skip']);
 
-export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup[]; style: string; now: number; slots?: string }): { system: string; user: string } {
+export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup[]; style: string; now: number; slots?: string; rules?: string }): { system: string; user: string } {
   const slotRule = input.slots?.trim()
     ? '\n약속 잡기: 상대가 만날·통화할 시간을 물으면 <사장님_빈_시간>에서 2~3개만 골라 제안하는 답장을 씁니다(그 밖의 시간은 지어내지 않음, "편하신 시간 골라주시면 맞출게요"처럼 확정은 상대·사장님 몫으로).'
     : '';
@@ -404,6 +404,9 @@ export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup
     '초안 규칙: <사장님_말투>가 있으면 그 말투를 따르고, 없으면 짧고 정중한 존댓말. 상대가 쓴 언어로(영어·타갈로그면 영어). 1~3문장. ' +
     '날짜·금액·운임·ETA·수량 같은 사실은 메시지에 있는 것만 쓰고, 모르는 것은 "확인하고 바로 말씀드릴게요"처럼 답합니다(지어내거나 약속하지 않음). 서명·과한 이모지 없이.' +
     slotRule +
+    (input.rules?.trim()
+      ? "\n사장님 규칙: <사장님_규칙>을 어기는 초안은 쓰지 않습니다. '내가 직접 볼 것'에 걸리는 방은 draft를 빈 문자열로 두고 gist를 '사장님 확인 필요: (규칙 요지)'로 씁니다."
+      : '') +
     '\n출력은 JSON 하나만: {"rooms":[{"id":"R1","kind":"reply","gist":"...","draft":"..."}],"nudges":[{"id":"N1","draft":"..."}]}';
   const roomBlock = input.rooms
     .map((r, i) => {
@@ -420,6 +423,7 @@ export function buildDraftPrompt(input: { rooms: WaitingRoom[]; nudges: Followup
     .join('\n');
   const user = [
     input.style.trim() ? `<사장님_말투>\n${input.style.trim().slice(0, 1200)}\n</사장님_말투>` : '',
+    input.rules?.trim() ? input.rules.trim() : '',
     input.slots?.trim() ? `<사장님_빈_시간>\n${input.slots.trim()}\n</사장님_빈_시간>` : '',
     input.rooms.length ? `<rooms>\n${roomBlock}\n</rooms>` : '<rooms>\n(없음)\n</rooms>',
     input.nudges.length ? `<nudges>\n${nudgeBlock}\n</nudges>` : '<nudges>\n(없음)\n</nudges>',

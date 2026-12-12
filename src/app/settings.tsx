@@ -179,7 +179,16 @@ export default function Settings() {
         <RecordingBackupCard />
       </Section>
 
-      <Section icon="🏢" title="회사·구글" hint="구글 · 스킬 · 백업 · PC">
+      <Section icon="🏢" title="회사·구글" hint="규칙집 · 거래처 연결 · 구글 · 스킬 · 백업 · PC">
+        <Card>
+          <Title>📜 회사 규칙집 · 🔗 거래처 연결</Title>
+          <Body muted>
+            규칙집: 운임·할인 기준, 사장님이 직접 볼 일, 하지 말 것 — 도로시가 무엇보다 먼저 지켜요. 거래처 연결: 거래처마다 보낼 카톡 방·메일을 확정해 두면 이름을
+            짐작하지 않아요.
+          </Body>
+          <Button label="📜 회사 규칙집" variant="ghost" onPress={() => router.navigate('/rules')} />
+          <Button label="🔗 거래처 연결" variant="ghost" onPress={() => router.navigate('/links')} />
+        </Card>
         <GoogleCard />
         <Card>
           <Title>🧩 스킬 (Leo-Brain)</Title>

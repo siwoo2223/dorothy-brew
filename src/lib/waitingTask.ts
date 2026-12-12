@@ -191,7 +191,12 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { slotsForDraft }: typeof import('./freeSlotsStore') = require('./freeSlotsStore');
   const slots = await slotsForDraft(top.flatMap((r) => r.recent.slice(-3).map((m) => String(m.text))), now).catch(() => '');
-  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now, slots });
+  // 회사 규칙집(기억 분류 '규칙'): 어기는 초안은 쓰지 않고, '내가 직접 볼 것'은 초안 없이 확인 필요로.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { rulesBlock, rulesFrom }: typeof import('./rules') = require('./rules');
+  const memories = await readJson<unknown>('dorothy.memories', []);
+  const rules = rulesBlock(rulesFrom(Array.isArray(memories) ? (memories as import('./types').Memory[]) : []));
+  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now, slots, rules });
   const answer = w.parseDraftJson(await ctx.ask(prompt.system, prompt.user, 1400));
 
   const replyRooms: { r: w.WaitingRoom; gist: string; draft: string }[] = [];

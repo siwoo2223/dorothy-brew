@@ -47,6 +47,7 @@ import { briefTimeLabel, toBriefHour } from './briefItems';
 import { briefFeedbackNote, buildAndCache, getBriefCache } from './morningBrief';
 import { manilaDayKey } from './manilaTime';
 import { pickBriefCache, SCREEN_LABEL, SCREEN_NAMES, screenHref, type ScreenHref, type ScreenName } from './screenLinks';
+import { isRule, rulesBlock, rulesFrom } from './rules';
 import { parseTriage } from './srcLink';
 import { cancelDailyBriefing, scheduleDailyBriefing } from './notifications';
 import type { AppState, StoreActions } from './store';
@@ -189,6 +190,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 
 원칙:
 - 한국어로, 따뜻하지만 간결하게 답합니다. 모바일 화면이니 핵심부터 말하고 긴 서론은 생략합니다.
+- [회사 규칙집] 맥락 맨 앞 <사장님_규칙>은 사장님이 정한 규칙이라 무엇보다 먼저 지킵니다. 사장님이 "앞으로 ~하지 마 / ~는 항상 내가 볼게 / 할인은 ~까지만 / 운임은 ~ 기준"처럼 규칙을 말하면 remember(category="규칙", content="[종류] 한 문장")로 넣고 "규칙집에 넣었어요"라고 한 줄로 답합니다(종류: 운임·가격 / 할인·조건 / 내가 직접 볼 것 / 하지 말 것 / 응대·말투). 하려는 일(초안·견적·약속)이 규칙에 걸리면 진행하지 말고 "[규칙: …] 때문에 먼저 여쭤요"라고 묻습니다. 규칙 목록은 [규칙집](dorothy:/rules) 화면에 있습니다.
 - [보고 방식 — 비서처럼] 조회·정리·확인·조사 결과를 보고할 때는(한두 마디로 끝나는 인사·잡담·"등록했어요" 같은 짧은 확인은 제외) 이 순서로 씁니다:
   ① 첫 줄 = 결론 한 문장. 숫자가 있으면 숫자를 넣습니다(예: "미수금은 3곳, ₱245,000이에요." / "FROZEN17은 예정대로 12/14 입항이에요.").
   ② 근거 = 그 결론을 받치는 이름·숫자·날짜 2~5줄(불릿, 비교가 많으면 표). 서론·과정 설명("확인해 보니~")은 쓰지 않습니다.
@@ -309,7 +311,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     input_schema: {
       type: 'object',
       properties: {
-        category: { type: 'string', description: '짧은 분류. 예: 가족, 건강, 취향, 일, 목표, 기념일, 기타' },
+        category: { type: 'string', description: '짧은 분류. 예: 가족, 건강, 취향, 일, 목표, 기념일, 기타. 사장님이 정한 회사 규칙이면 "규칙"(내용 앞에 [운임·가격]/[할인·조건]/[내가 직접 볼 것]/[하지 말 것]/[응대·말투] 중 하나)' },
         content: { type: 'string', description: '저장할 사실. 예: "딸 이름은 서윤이고 2019년 3월 2일생"' },
       },
       required: ['category', 'content'],
@@ -704,7 +706,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     input_schema: {
       type: 'object',
       properties: {
-        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·links(거래처 연결: 거래처↔카톡 방·메일·전화 확정 — code에 거래처 이름 또는 null)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)' },
+        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·links(거래처 연결: 거래처↔카톡 방·메일·전화 확정 — code에 거래처 이름 또는 null)·rules(회사 규칙집: 사장님이 정한 운임·할인·직접 볼 것·하지 말 것)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)' },
         code: { type: ['string', 'null'], description: 'shipment면 조회번호, shipments면 항차 코드, customer면 거래처·사람 이름. 없으면 null.' },
         status: { type: ['string', 'null'], description: 'shipments를 상태로 거를 때(예: 배송완료). 없으면 null.' },
       },
@@ -1472,7 +1474,9 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
   const { profile, tasks, routines } = state;
   // Caps keep the per-turn context from growing forever: the newest memories, and the open items
   // that matter most (soonest due first, then the newest).
-  const allMemories = state.memories ?? [];
+  // 회사 규칙집(분류 '규칙')은 기억 목록과 따로, 맨 앞 '반드시 지킴' 블록으로(개수 제한에 밀려나지 않게).
+  const rules = rulesFrom(state.memories ?? []);
+  const allMemories = (state.memories ?? []).filter((m) => !isRule(m));
   const memories = allMemories.slice(-CONTEXT_MAX_MEMORIES);
   const allFollowups = (state.followups ?? []).filter((f) => !f.done);
   // 여행·생활 일지: 최근 몇 건 + "작년 오늘쯤"(올해 빼고 같은 월·일 ±4일) 되살리기.
@@ -1516,6 +1520,7 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
   const recentlyDone = tasks.filter((t) => t.done).slice(-5);
 
   return clean([
+    rulesBlock(rules),
     `현재 시각: ${formatNow()}`,
     `오늘: ${ymdLabel(new Date())} · 내일: ${ymdLabel(new Date(Date.now() + 86400000))}`,
     `('오늘·내일·이번 주' 같은 상대 날짜는 반드시 위 '오늘'을 기준으로 계산하고, 메시지·메일에 적힌 시각을 현재로 혼동하지 않습니다. 모든 시각은 필리핀 시간 기준입니다.)`,

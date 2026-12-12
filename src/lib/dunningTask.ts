@@ -76,7 +76,13 @@ export async function runDunningCheck(opts: { force?: boolean; now?: number } = 
   ]);
   // 거래처 연결에서 확정한 방이 있으면 그 방으로(이름 짐작보다 먼저). 키는 customerLinkStore.LINKS_KEY와 같다.
   const links = parseLinks(await readJson<unknown>('dorothy.customerLinks', []));
-  const picks = pickDunning({ customers: recv.data.customers, messages, dunned, settings, now, links });
+  // 규칙집에 '○○ 독촉하지 마 / ○○ 미수는 내가 직접' 같은 규칙이 있으면 그 거래처는 건너뛴다.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { ruleBlocking, rulesFrom }: typeof import('./rules') = require('./rules');
+  const mems = await readJson<unknown>('dorothy.memories', []);
+  const rules = rulesFrom(Array.isArray(mems) ? (mems as import('./types').Memory[]) : []);
+  const allowed = recv.data.customers.filter((c) => !ruleBlocking(rules, [c.name, c.nameEn], /독촉|미수|입금|재촉/));
+  const picks = pickDunning({ customers: allowed, messages, dunned, settings, now, links });
   if (!picks.length) return 0;
 
   const stamp = now.toString(36);
