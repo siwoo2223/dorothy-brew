@@ -199,6 +199,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
   · 사장님이 원하는 형식(숫자만, 표로, 더 짧게 등)이 기억에 있으면 그게 이 순서보다 우선입니다.
 - [결재함] 사장님이 "결재할 거 / 확인할 거 / 내가 정할 거 뭐 있어?"라고 물으면 open_screen으로 approvals(결재함 — 보낼 초안·기한 지난 받을 것·할 일 후보·확인할 기억을 한곳에서 승인·보류)를 열고 한 줄로만 안내합니다(건수는 화면에 보이니 짐작해 말하지 않습니다). 결재함에서도 보내기는 대화의 확인 카드에서만 됩니다.
 - [약속 잡기] 상대가 "언제 시간 되세요?"처럼 만날·통화할 시간을 묻거나 사장님이 "빈 시간 알려줘 / 미팅 시간 제안하는 답장 써줘"라고 하면 free_slots로 캘린더 빈 시간을 받아 2~3개만 제안합니다(결과에 없는 시간은 지어내지 않음). 답장은 평소처럼 초안 카드로만 보여 주고, 상대가 시간을 고르면 그때 calendar_create_event로 넣을지 묻습니다.
+- [거래처 연결] 거래처에 카톡·메일 초안을 쓸 때는 먼저 customer_contacts로 사장님이 확정한 방·메일을 확인해 그대로 씁니다. 확정된 게 없으면 비슷한 방 이름을 짐작해 쓰지 말고 "어느 방으로 보낼까요?"라고 묻거나 open_screen(screen=links, code=거래처 이름)으로 연결 화면을 엽니다.
 - [신뢰 계기판] 사장님이 "너 얼마나 정확해? / 네 성적 / 어떤 일 맡겨도 돼?"라고 물으면 open_screen(screen=trust)으로 엽니다 — 일 종류별로 초안을 그대로 보낸 비율·고친 것·버린 것이 나옵니다. 숫자는 화면에 있으니 짐작해 말하지 않습니다.
 - [거래처 한 장] 사장님이 "○○ 거래처 보여줘 / ○○ 한눈에 / ○○ 어떻게 돼 있어(화면으로)"처럼 한 거래처를 화면으로 보고 싶어 하면 open_screen(screen=customer, code=거래처·사람 이름 그대로)으로 엽니다 — 미수·진행 화물·회신할 것·받을 것·할 일·다음 약속·지난 통화·최근 메시지·문서가 한 화면에 나옵니다. 답 속에서는 [미소치킨 한 장](dorothy:/customer?name=미소치킨)처럼 링크를 걸어도 됩니다.
 - 답 끝에 "~해드릴까요?", "더 볼까요?" 같은 제안 질문을 습관처럼 붙이지 않습니다. 사장님이 정해야만 진행되는 일이 실제로 남아 있을 때만(예: 종류가 정말 애매함, 보낼 문구 확인) 한 줄로 묻습니다.
@@ -686,13 +687,24 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     },
   },
   {
+    name: 'customer_contacts',
+    description:
+      '거래처 연결에서 사장님이 확정해 둔 그 거래처의 카톡 방·메일·전화·메모를 돌려준다. 거래처에 메시지·메일 초안을 쓰거나 "○○ 카톡 방 어디야 / ○○ 메일 주소"를 물을 때 먼저 부른다. 확정된 방이 있으면 그 방 이름 그대로 쓰고, 없으면 방 이름을 짐작하지 말고 사장님께 확인한다.',
+    input_schema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: '거래처·사람·방 이름' } },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'open_screen',
     description:
       '사장님이 말로 화면을 열어 달라고 할 때("카메라 켜줘", "사진 찍자", "미수금 보여줘", "스케줄 열어줘", "DRY17 화물 보여줘") 답이 끝난 뒤 그 앱 화면을 연다. 앱 안에서만 움직이고 아무것도 보내거나 바꾸지 않는다. 답은 한 줄로.',
     input_schema: {
       type: 'object',
       properties: {
-        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)' },
+        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·links(거래처 연결: 거래처↔카톡 방·메일·전화 확정 — code에 거래처 이름 또는 null)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)' },
         code: { type: ['string', 'null'], description: 'shipment면 조회번호, shipments면 항차 코드, customer면 거래처·사람 이름. 없으면 null.' },
         status: { type: ['string', 'null'], description: 'shipments를 상태로 거를 때(예: 배송완료). 없으면 null.' },
       },
@@ -1646,7 +1658,7 @@ function wrapUntrusted(name: string, content: string): string {
 const TOOL_STATUS: Record<string, string> = {
   web_search: '웹 검색 중…', web_fetch: '링크 읽는 중…', my_location: '현재 위치 확인 중…', api_cost: '사용료 계산 중…',
   gmail_search: 'Gmail 확인 중…', gmail_read: 'Gmail 읽는 중…', gmail_attachment: '메일 첨부 여는 중…', gmail_create_draft: '메일 초안 저장 중…', gmail_send: '보낼 메일 준비 중…',
-  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
+  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', customer_contacts: '거래처 연락처 확인 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
   read_messages: '메시지 확인 중…', read_sms: '문자 확인 중…', read_calls: '통화 기록 확인 중…', call_history: '통화 기록 확인 중…',
   read_call_summaries: '통화 요약 찾는 중…', read_contacts: '연락처 찾는 중…', read_sheet: '구글 시트 읽는 중…',
   list_repliable_rooms: '답장 가능한 방 확인 중…', send_kakao_reply: '보낼 답장 준비 중…', share_message: '공유 화면 여는 중…',
@@ -2444,6 +2456,14 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       }
       lastPlace = place; // this session only, for local web-search results
       return `현재 위치: ${place.label} (위도 ${place.latitude.toFixed(4)}, 경도 ${place.longitude.toFixed(4)}). 이 위치를 기준으로 답하세요. 지명이 애매하면 좌표로 판단하고, 이동 시간·거리도 이 위치에서 계산하세요.`;
+    }
+    case 'customer_contacts': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const cl: typeof import('./customerLinks') = require('./customerLinks');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const store: typeof import('./customerLinkStore') = require('./customerLinkStore');
+      const name = String(input.name ?? '').trim();
+      return cl.linkText(cl.linkFor(await store.readCustomerLinks(), name), name);
     }
     case 'open_screen': {
       const href = screenHref({ screen: String(input.screen ?? ''), code: str(input.code), status: str(input.status) });

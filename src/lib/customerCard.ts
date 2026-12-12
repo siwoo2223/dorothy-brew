@@ -6,6 +6,7 @@
 import { contactFromRecordingName } from './callTodoParse';
 import type { CustomerReceivable, Shipment } from './homeSummary';
 import type { Followup, SavedDoc, Task } from './types';
+import { roomKey } from './roomMatch';
 import { sameName } from './waiting';
 
 export type CardCall = { name: string; summary: string; at: string };
@@ -59,10 +60,13 @@ export function customerCard(input: {
   calls?: readonly CardCall[];
   messages?: readonly CardMessage[];
   events?: readonly CardEvent[];
+  /** 거래처 연결에서 확정한 카톡 방 이름들 — 이름이 달라도 그 방이면 이 거래처로 본다(정확히 같은 방만). */
+  aliases?: readonly string[];
   now: number;
 }): CustomerCard {
   const name = String(input.name ?? '').trim();
-  const is = (s: string | undefined) => !!s && sameName(s, name);
+  const alias = new Set(arr(input.aliases).map(roomKey).filter(Boolean));
+  const is = (s: string | undefined) => !!s && (sameName(s, name) || alias.has(roomKey(s)));
 
   const open = arr(input.followups).filter((f) => !f.done && (is(f.who) || is(f.via?.to)));
   const owe = open.filter((f) => f.direction !== 'awaiting');

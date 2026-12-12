@@ -4,6 +4,7 @@
 // 없으면 받을 것을 먼저 만든다(입금이 확인돼 사장님이 '받았어요'를 누르면 초안도 결재함에서 빠진다).
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { parseLinks } from './customerLinks';
 import { DEFAULT_DUNNING, dunningText, parseDunningSettings, pickDunning, type DunningSettings } from './dunning';
 import { logError } from './errorLog';
 import { pushIncoming, pushIncomingChat } from './incoming';
@@ -73,7 +74,9 @@ export async function runDunningCheck(opts: { force?: boolean; now?: number } = 
     readJson<Record<string, number>>(DUNNED, {}),
     readJson<Followup[]>('dorothy.followups', []),
   ]);
-  const picks = pickDunning({ customers: recv.data.customers, messages, dunned, settings, now });
+  // 거래처 연결에서 확정한 방이 있으면 그 방으로(이름 짐작보다 먼저). 키는 customerLinkStore.LINKS_KEY와 같다.
+  const links = parseLinks(await readJson<unknown>('dorothy.customerLinks', []));
+  const picks = pickDunning({ customers: recv.data.customers, messages, dunned, settings, now, links });
   if (!picks.length) return 0;
 
   const stamp = now.toString(36);

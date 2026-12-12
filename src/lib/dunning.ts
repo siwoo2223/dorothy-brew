@@ -2,11 +2,13 @@
  * 미수 자동 독촉: 오래된 미수가 있는 거래처마다 정중한 입금 요청 초안을 결재함에 올린다(순수 계산 — 실행은 dunningTask.ts).
  *
  * - 고르기: 가장 오래된 미수가 minDays(기본 30일) 이상, 최근 cooldown(7일) 안에 독촉 초안을 안 만든 곳,
- *   그리고 이 폰 카톡에서 그 거래처 방을 찾은 곳만(보낼 방이 없으면 초안이 쓸모없다). 오래된 순 최대 3곳.
+ *   그리고 보낼 카톡 방이 있는 곳만 — 거래처 연결에서 확정한 방이 먼저, 없으면 이 폰 카톡에서 이름이 비슷한 방. 오래된 순 최대 3곳.
  * - 문구: AI 없이 틀로 쓴다 — 금액·일수는 회사 서버 숫자 그대로(지어내지 않게). 상대가 한국어를 쓰면 한국어, 아니면 영어.
  * - 보내기는 늘 사장님이 대화의 확인 카드에서(초안만 만든다).
  */
+import { linkedRooms, type CustomerLink } from './customerLinks';
 import { money, type CustomerReceivable } from './homeSummary';
+import { roomKey } from './roomMatch';
 import { sameName } from './waiting';
 
 export type DunningSettings = { on: boolean; minDays: number };
@@ -36,6 +38,8 @@ export function pickDunning(input: {
   dunned: Readonly<Record<string, number>>;
   settings: DunningSettings;
   now: number;
+  /** 거래처 연결(확정한 방). 있으면 짐작보다 먼저. */
+  links?: readonly CustomerLink[];
 }): DunningPick[] {
   const { settings, now } = input;
   if (!settings.on) return [];
@@ -59,9 +63,17 @@ export function pickDunning(input: {
       .filter(([room]) => names.some((n) => sameName(room, n)))
       .map(([room, msgs]) => ({ room, msgs, people: new Set(msgs.map((m) => m.sender)).size, last: msgs[msgs.length - 1].time }))
       .sort((a, b) => a.people - b.people || b.last - a.last);
+    // 확정한 방이 있으면 그 방(메시지가 이 폰에 없어도) — 말투는 그 방 메시지가 있으면 그것으로, 없으면 거래처 이름으로.
+    const fixed = linkedRooms(input.links ?? [], { name: c.name, nameEn: c.nameEn, customerId: c.customerId })[0];
+    if (fixed) {
+      const msgs = [...rooms.entries()].find(([room]) => roomKey(room) === roomKey(fixed))?.[1] ?? [];
+      const korean = msgs.length ? msgs.slice(-6).some((m) => hangul(m.text)) : hangul(c.name);
+      out.push({ customer: c, room: fixed, app: KAKAO, korean, amounts: amountsOf(c) });
+      continue;
+    }
     const hit = hits[0];
     if (!hit) continue;
-    const korean = hit.msgs.slice(-6).some((m) => hangul(m.text)) || (!hit.msgs.length && hangul(c.name));
+    const korean = hit.msgs.slice(-6).some((m) => hangul(m.text));
     out.push({ customer: c, room: hit.room, app: KAKAO, korean, amounts: amountsOf(c) });
   }
   return out;

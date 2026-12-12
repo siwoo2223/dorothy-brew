@@ -7,6 +7,8 @@ import { Button, Card } from '../components/ui';
 import { callTimeOf } from '../lib/callStore';
 import * as company from '../lib/company';
 import { customerAsk, customerCard, type CardCall, type CardEvent, type CardMessage } from '../lib/customerCard';
+import { linkFor } from '../lib/customerLinks';
+import { useCustomerLinks } from '../lib/customerLinkStore';
 import { handOffToChat } from '../lib/draftHandoff';
 import * as google from '../lib/google';
 import { companyReceivables, shipmentsPage, type CustomerReceivable, type Shipment } from '../lib/homeSummary';
@@ -88,6 +90,8 @@ export default function CustomerScreen() {
     };
   }, [name]);
 
+  const links = useCustomerLinks();
+  const link = useMemo(() => linkFor(links, name), [links, name]);
   const card = useMemo(
     () =>
       // 다른 거래처로 바뀌어 아직 받아 오는 중이면 이전 거래처의 원격 기록은 섞지 않는다.
@@ -101,9 +105,10 @@ export default function CustomerScreen() {
         calls: loadedFor === name ? remote.calls : [],
         messages: loadedFor === name ? remote.messages : [],
         events: loadedFor === name ? remote.events : [],
+        aliases: link?.kakaoRooms ?? [],
         now,
       }),
-    [name, state.followups, state.tasks, state.documents, remote, loadedFor, now],
+    [name, state.followups, state.tasks, state.documents, remote, loadedFor, now, link],
   );
 
   if (!name) {
@@ -133,6 +138,13 @@ export default function CustomerScreen() {
       </View>
 
       {remote.companyNote ? <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>{remote.companyNote}</Text> : null}
+      <Pressable onPress={() => router.navigate({ pathname: '/links', params: { name } })} accessibilityRole="link" hitSlop={6}>
+        <Text style={{ color: link ? t.subtext : t.accent, fontSize: 13, fontFamily: t.bodyFont }} numberOfLines={2}>
+          {link
+            ? `🔗 ${[...link.kakaoRooms.map((r) => `💬 ${r}`), ...link.emails.map((e) => `✉️ ${e}`), ...link.phones.map((p) => `📞 ${p}`)].join(' · ') || '연결됨'}${link.note ? ` · ${link.note}` : ''} ›`
+            : '🔗 카톡 방·메일 연결하기 ›'}
+        </Text>
+      </Pressable>
       {!loading && card.empty ? <Text style={{ color: t.subtext, fontFamily: t.bodyFont }}>이 이름으로 찾은 기록이 없어요. 이름을 조금 다르게(회사 이름·영문) 불러 보세요.</Text> : null}
 
       {card.owed.length ? (
