@@ -55,8 +55,12 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
     for (const d of turn.drafts) {
       if (!d || d.status || d.kind === 'brainNote') continue;
       const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? d.to : '') || '').trim();
-      const nudge = !d.followupId;
-      if (d.followupId) {
+      // 화물 진행 안내는 받을 것과 상관없이 늘 보인다(먼저 알리는 글).
+      const notice = d.cat === 'notice';
+      const nudge = !d.followupId && !notice;
+      if (notice) {
+        // 받을 것·회신 대기와 무관
+      } else if (d.followupId) {
         // 사장님이 직접 답해 회신 대기가 이미 빠졌으면 더 기다리는 게 아니다.
         if (followups.find((x) => x.id === d.followupId)?.done) continue;
       } else if (who && !openAwaiting.some((f) => sameName(f.who, who))) continue; // 재촉할 것을 이미 받음
@@ -66,7 +70,7 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
       const owed = nudge ? openAwaiting.find((f) => sameName(f.who, who)) : undefined;
       const quote = String(d.quote ?? '').trim();
       const original = quote || (owed ? `${owed.what}${owed.dueNote ? ` (${owed.dueNote})` : ''}` : '');
-      const originalLabel = quote || !owed ? '상대 원문' : '받을 것';
+      const originalLabel = notice ? '화물 상태' : quote || !owed ? '상대 원문' : '받을 것';
       drafts.push({ kind: 'draft', key: `d-${turn.id}-${d.id}`, turnId: turn.id, draft: d, who, preview: clip(body, 160), nudge, createdAt: at, original, originalLabel });
     }
   }
