@@ -2,7 +2,7 @@
  * 신뢰 계기판: 도로시가 쓴 초안이 어떻게 됐는지(그대로 보냄 / 고쳐서 보냄 / 안 보냄 / 묵힘)를 일 종류별로 세어,
  * "이 일은 맡겨도 되나"를 감이 아니라 숫자로 보게 한다. 순수 계산 — 기록·읽기는 trustLog.ts, 화면은 app/trust.tsx.
  *
- * - 종류(cat): reply(답장) · nudge(재촉) · dunning(미수 독촉) · chat(대화 중에 쓴 메시지·메일).
+ * - 종류(cat): reply(답장) · nudge(재촉) · dunning(미수 독촉) · chat(대화 중에 쓴 메시지·메일) · notice(화물 진행 안내).
  * - 고쳐서 보냄: 원래 초안과 보낸 글의 닮은 정도(similarity)가 0.95 미만. 띄어쓰기·문장 부호·이모지만 다른 건 그대로로 본다.
  * - 묵힘: 결재 기한(48시간)이 지나도록 보내지도 버리지도 않은 초안 — 쓸모없었다는 신호라 따로 센다.
  * - 위임 준비: 최근 30일 표본 20건 이상, 그대로 보냄 90% 이상, 버림+묵힘 10% 이하면 '맡길 준비됨'.
@@ -10,7 +10,7 @@
  */
 import type { ChatDraft, ChatTurn } from './types';
 
-export type DraftCat = 'reply' | 'nudge' | 'dunning' | 'chat';
+export type DraftCat = 'reply' | 'nudge' | 'dunning' | 'chat' | 'notice';
 export type Outcome = 'asis' | 'edited' | 'dropped' | 'expired' | 'auto';
 export type TrustEntry = {
   /** turnId:draftId 또는 chat:actionId — 같은 초안을 두 번 세지 않게. */
@@ -25,7 +25,7 @@ export type TrustEntry = {
   after?: string;
 };
 
-export const CAT_LABEL: Record<DraftCat, string> = { reply: '답장', nudge: '재촉', dunning: '미수 독촉', chat: '대화 중 메시지' };
+export const CAT_LABEL: Record<DraftCat, string> = { reply: '답장', nudge: '재촉', dunning: '미수 독촉', chat: '대화 중 메시지', notice: '화물 진행 안내' };
 export const EDIT_THRESHOLD = 0.95;
 export const READY_MIN = 20;
 export const READY_ASIS = 0.9;

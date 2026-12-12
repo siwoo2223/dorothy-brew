@@ -41,6 +41,7 @@ import { CostCard } from '../components/CostCard';
 import { DailyWrapCard } from '../components/DailyWrapCard';
 import { DunningCard } from '../components/DunningCard';
 import { MeetingBriefCard } from '../components/MeetingBriefCard';
+import { ShipNoticeCard } from '../components/ShipNoticeCard';
 import { EffectsCard, LevelCard, ProfileHeader, SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
@@ -230,6 +231,7 @@ export default function Settings() {
         <MeetingBriefCard />
         <DailyWrapCard />
         <DunningCard />
+        <ShipNoticeCard />
         <ProactiveCard />
         <SelfProfileCard />
         <StyleLearnCard />

@@ -172,7 +172,7 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
  */
 function DraftItem({ d, note, children }: { d: DraftApproval; note?: string | null; children: ReactNode }) {
   const t = useTheme();
-  const title = `${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
+  const title = `${d.who || '받는 사람 모름'} ${d.draft.cat === 'notice' ? '진행 안내' : d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
   return (
     <Card style={{ gap: 8, padding: 14 }}>
       <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', lineHeight: 21, fontFamily: t.font }}>{title}</Text>

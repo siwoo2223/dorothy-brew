@@ -118,6 +118,12 @@ export async function runBackgroundJobs(): Promise<void> {
       const d: typeof import('./dunningTask') = require('./dunningTask');
       await d.runDunningCheck();
     });
+    // 화물 진행 안내: 3시간에 한 번(마닐라 월~토 9~18시) 상태가 바뀐 화물의 거래처에 안내 초안 → 결재함(꺼져 있으면 아무것도 안 함).
+    await step('shipNotice', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sn: typeof import('./shipNoticeTask') = require('./shipNoticeTask');
+      await sn.runShipNotice();
+    });
     // 단계적 위임: 사장님이 맡긴 일(답장·재촉) 중 유예가 지난 초안을 휴대폰 카톡 답장으로 대신 보낸다(꺼져 있으면 아무것도 안 함).
     await step('delegation', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
