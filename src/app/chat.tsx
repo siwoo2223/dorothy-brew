@@ -518,7 +518,7 @@ export default function Chat() {
     return () => clearTimeout(tm);
   }, [loaded, lastTurnId, toEnd]);
   const router = useRouter();
-  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; turn?: string; meet?: string }>();
+  const params = useLocalSearchParams<{ voice?: string; plan?: string; call?: string; weekly?: string; turn?: string; meet?: string; ask?: string }>();
   // 앱이 꺼져 있다가 링크(/chat?fill=…, ?voice=… 등)로 열리면 첫 effect가 루트 내비게이터보다 먼저 돌아
   // router.setParams가 오류를 낸다. 아래 링크 파라미터 처리는 내비게이터가 준비된 뒤에만 한다.
   const navReady = useNavReady();
@@ -839,6 +839,24 @@ export default function Chat() {
       return subscribeDraftHandoff(run);
     }, []),
   );
+
+  // ?ask=<질문>: 출항 스케줄 화면의 '도로시에게 검색'처럼, 사장님이 다른 화면에서 넣은 내용으로 만든 질문을
+  // 한 번만 보낸다. setParams로 지우는 건 비동기라, 지워지기 전에 loaded·navReady가 바뀌어 effect가 다시
+  // 돌면 같은 질문이 두 번 갈 수 있다 → 보낸 질문을 ref에 적어 두고, 파라미터가 비워진 뒤에야 잊는다
+  // (그래야 같은 검색을 나중에 다시 눌렀을 때는 다시 간다).
+  const askedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!params.ask) {
+      askedRef.current = null;
+      return;
+    }
+    if (!loaded || !navReady || askedRef.current === params.ask) return; // 저장소를 다 읽기 전엔 기다린다
+    const text = params.ask;
+    askedRef.current = text;
+    router.setParams({ ask: undefined });
+    sendRef.current(text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.ask, loaded, navReady]);
 
   // Opened with ?call=1 after a call recording was transcribed: summarize it and pull out tasks.
   useEffect(() => {
