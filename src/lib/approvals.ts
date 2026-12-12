@@ -55,8 +55,8 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
     for (const d of turn.drafts) {
       if (!d || d.status || d.kind === 'brainNote') continue;
       const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? d.to : '') || '').trim();
-      // 먼저 보내는 글(주문 전달 등)은 받을 것과 상관없이 늘 보인다.
-      const proactive = d.cat === 'order';
+      // 먼저 보내는 글(주문 전달·화물 진행 안내)은 받을 것과 상관없이 늘 보인다.
+      const proactive = d.cat === 'order' || d.cat === 'notice';
       const nudge = !d.followupId && !proactive;
       if (proactive) {
         // 받을 것·회신 대기와 무관
@@ -70,7 +70,7 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
       const owed = nudge ? openAwaiting.find((f) => sameName(f.who, who)) : undefined;
       const quote = String(d.quote ?? '').trim();
       const original = quote || (owed ? `${owed.what}${owed.dueNote ? ` (${owed.dueNote})` : ''}` : '');
-      const originalLabel = d.cat === 'order' ? '주문 원문' : quote || !owed ? '상대 원문' : '받을 것';
+      const originalLabel = d.cat === 'order' ? '주문 원문' : d.cat === 'notice' ? '화물 상태' : quote || !owed ? '상대 원문' : '받을 것';
       drafts.push({ kind: 'draft', key: `d-${turn.id}-${d.id}`, turnId: turn.id, draft: d, who, preview: clip(body, 160), nudge, createdAt: at, original, originalLabel });
     }
   }
