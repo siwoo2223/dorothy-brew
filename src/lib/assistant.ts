@@ -190,6 +190,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 
 원칙:
 - 한국어로, 따뜻하지만 간결하게 답합니다. 모바일 화면이니 핵심부터 말하고 긴 서론은 생략합니다.
+- [하루 결산] 사장님이 "오늘 결산해줘 / 오늘 뭐 했어 / 오늘 정리해줘"라고 하면 daily_wrap 결과를 숫자 그대로 보여 주고, 끝에 내일 먼저 할 것 하나만 한 줄로 덧붙입니다. 저녁 8~10시에는 도로시가 알아서 결산 글을 올립니다('🌙 오늘 결산'으로 시작).
 - [회사 규칙집] 맥락 맨 앞 <사장님_규칙>은 사장님이 정한 규칙이라 무엇보다 먼저 지킵니다. 사장님이 "앞으로 ~하지 마 / ~는 항상 내가 볼게 / 할인은 ~까지만 / 운임은 ~ 기준"처럼 규칙을 말하면 remember(category="규칙", content="[종류] 한 문장")로 넣고 "규칙집에 넣었어요"라고 한 줄로 답합니다(종류: 운임·가격 / 할인·조건 / 내가 직접 볼 것 / 하지 말 것 / 응대·말투). 하려는 일(초안·견적·약속)이 규칙에 걸리면 진행하지 말고 "[규칙: …] 때문에 먼저 여쭤요"라고 묻습니다. 규칙 목록은 [규칙집](dorothy:/rules) 화면에 있습니다.
 - [보고 방식 — 비서처럼] 조회·정리·확인·조사 결과를 보고할 때는(한두 마디로 끝나는 인사·잡담·"등록했어요" 같은 짧은 확인은 제외) 이 순서로 씁니다:
   ① 첫 줄 = 결론 한 문장. 숫자가 있으면 숫자를 넣습니다(예: "미수금은 3곳, ₱245,000이에요." / "FROZEN17은 예정대로 12/14 입항이에요.").
@@ -687,6 +688,12 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
       required: [],
       additionalProperties: false,
     },
+  },
+  {
+    name: 'daily_wrap',
+    description:
+      '오늘 결산(마닐라 오늘): 도로시가 한 일·사장님이 고친 초안·남은 것·확신 없는 것을 이 폰 기록에서 세어 글로 돌려준다. "오늘 결산해줘 / 오늘 뭐 했어 / 오늘 정리" 같은 요청에 부르고, 숫자를 바꾸거나 더하지 말고 그대로 보여 준다.',
+    input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
   },
   {
     name: 'customer_contacts',
@@ -1663,7 +1670,7 @@ function wrapUntrusted(name: string, content: string): string {
 const TOOL_STATUS: Record<string, string> = {
   web_search: '웹 검색 중…', web_fetch: '링크 읽는 중…', my_location: '현재 위치 확인 중…', api_cost: '사용료 계산 중…',
   gmail_search: 'Gmail 확인 중…', gmail_read: 'Gmail 읽는 중…', gmail_attachment: '메일 첨부 여는 중…', gmail_create_draft: '메일 초안 저장 중…', gmail_send: '보낼 메일 준비 중…',
-  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', customer_contacts: '거래처 연락처 확인 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
+  calendar_list_events: '캘린더 확인 중…', free_slots: '빈 시간 찾는 중…', customer_contacts: '거래처 연락처 확인 중…', daily_wrap: '오늘 결산 세는 중…', calendar_create_event: '캘린더에 일정 넣는 중…',
   read_messages: '메시지 확인 중…', read_sms: '문자 확인 중…', read_calls: '통화 기록 확인 중…', call_history: '통화 기록 확인 중…',
   read_call_summaries: '통화 요약 찾는 중…', read_contacts: '연락처 찾는 중…', read_sheet: '구글 시트 읽는 중…',
   list_repliable_rooms: '답장 가능한 방 확인 중…', send_kakao_reply: '보낼 답장 준비 중…', share_message: '공유 화면 여는 중…',
@@ -2461,6 +2468,12 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       }
       lastPlace = place; // this session only, for local web-search results
       return `현재 위치: ${place.label} (위도 ${place.latitude.toFixed(4)}, 경도 ${place.longitude.toFixed(4)}). 이 위치를 기준으로 답하세요. 지명이 애매하면 좌표로 판단하고, 이동 시간·거리도 이 위치에서 계산하세요.`;
+    }
+    case 'daily_wrap': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const dw: typeof import('./dailyWrapStore') = require('./dailyWrapStore');
+      const w = await dw.wrapNow(ctx.state);
+      return w.empty ? '오늘은 기록된 일이 없어요(대신 보낸 것·남은 것 모두 없음).' : w.text;
     }
     case 'customer_contacts': {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
