@@ -500,7 +500,7 @@ async function runProactiveCheck(): Promise<void> {
     });
   }
 
-  // ── 저녁 '놓친 것' 정리: 저녁 20~22시 사이 하루 한 번, 아직 열린 할 일·회신·후보·오늘 부재중을 모아 알린다. ──
+  // ── 저녁 하루 결산(끄면 예전 '놓친 것' 알림): 저녁 20~22시 사이 하루 한 번. ──
   // 숫자는 저장된 실제 항목에서 센다(추측 금지).
   if (hourNow >= 20 && hourNow < QUIET_START) {
     await step('evening', async () => {
@@ -545,7 +545,41 @@ async function runProactiveCheck(): Promise<void> {
         firstOf(allCands.map((c) => c.title ?? ''), '등록 대기'),
         todaysMissed.length ? `오늘 부재중 ${todaysMissed.length}건` : '',
       ].filter(Boolean);
-      if (parts.length) await notifyNow('daily', '🌙 오늘 놓친 거 있나 볼까요', parts.join(' · ') + ' — 내일로 넘길지 지금 처리할지 챙겨보세요', '/tasks');
+      // 하루 결산(기본 켬): 오늘 한 일·고친 것·남은 것·확신 없는 것을 대화 글 하나로 올리고, 알림은 그 글로 간다.
+      // 끄면 예전처럼 '놓친 것' 알림만.
+      const wrapOn = (await AsyncStorage.getItem('dorothy.dailyWrapOn').catch(() => null)) !== 'false';
+      if (wrapOn) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { dailyWrap }: typeof import('./dailyWrap') = require('./dailyWrap');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { readActivity }: typeof import('./activityLog') = require('./activityLog');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { readTrustLog, sweepTrustLog }: typeof import('./trustLog') = require('./trustLog');
+        const chat = await readJson<import('./types').ChatTurn[]>('dorothy.chat', []);
+        const chatList = Array.isArray(chat) ? chat : [];
+        // 결재 기한이 지난 초안을 '묵힘'으로 먼저 적어 둔다(결산의 '확신 없는 것'에 들어가게).
+        await sweepTrustLog(chatList).catch(() => []);
+        const [activity, trust, memQ] = await Promise.all([readActivity().catch(() => []), readTrustLog().catch(() => []), readJson<unknown[]>('dorothy.memoryQueue', [])]);
+        const pendingDrafts = chatList
+          .filter((t) => t && t.role === 'assistant' && Array.isArray(t.drafts) && Date.now() - Date.parse(t.createdAt) < 48 * 3600_000)
+          .reduce((n, t) => n + (t.drafts ?? []).filter((d) => d && !d.status && d.kind !== 'brainNote').length, 0);
+        const wrap = dailyWrap({
+          now: Date.now(),
+          activity,
+          trust,
+          tasks: Array.isArray(tasks) ? tasks : [],
+          followups: Array.isArray(follows) ? (follows as { who?: string; what?: string; done?: boolean; direction?: string; dueAt?: string }[]) : [],
+          candidates: allCands.length,
+          memoryQueue: Array.isArray(memQ) ? memQ.length : 0,
+          pendingDrafts,
+          missedCalls: status.calls ? todaysMissed.length : null,
+        });
+        if (!wrap.empty) {
+          const turnId = `wrap-${today}`;
+          await pushIncomingChat({ id: turnId, role: 'assistant', text: wrap.text, createdAt: new Date().toISOString() });
+          await notifyNow('daily', wrap.title, wrap.body, `/chat?turn=${turnId}`);
+        }
+      } else if (parts.length) await notifyNow('daily', '🌙 오늘 놓친 거 있나 볼까요', parts.join(' · ') + ' — 내일로 넘길지 지금 처리할지 챙겨보세요', '/tasks');
       await AsyncStorage.setItem('dorothy.proactiveEveningDay', today);
     });
   }
