@@ -101,6 +101,7 @@ import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
 import { logActivity } from '../lib/activityLog';
 import { recordChatSend, recordDraftDropped, recordDraftSent } from '../lib/trustLog';
+import { useAutoNotes } from '../lib/useAutoNotes';
 import { maskNote, maskSecrets } from '../lib/secretMask';
 import { takeCapNotice, turnCost, usd } from '../lib/costMeter';
 import { useTheme, type Theme } from '../lib/theme';
@@ -347,6 +348,7 @@ export default function Chat() {
   // 도트 스킨: 입력창의 둥근 버튼을 네모로.
   const sq = t.pixel ? { borderRadius: 0 } : null;
   const { state, actions, getState, loaded } = useStore();
+  const autoNoteOf = useAutoNotes(state.memories, state.chat.length);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   // 도구가 도는 동안 한 줄 진행 상황("회사 서버 조회 중…"). 글이 나오기 시작하면 지운다.
@@ -1481,6 +1483,7 @@ export default function Chat() {
         shareVia={d.kind === 'kakao' && (!d.app || d.app === '카카오톡') ? 'kakao' : 'system'}
         onShared={sharedPrepared(item.id, d)}
         quote={d.quote}
+        note={autoNoteOf(item, d)}
       />
     ));
     return extras ? [extras, ...cards] : cards;

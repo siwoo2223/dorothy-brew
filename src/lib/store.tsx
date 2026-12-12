@@ -19,6 +19,7 @@ import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview'
 import { memoryKey } from './recall';
 import { dedupeBatch, matchStoredSailings } from './sailingKey';
 import { addTombs, emptyTombstones, mergeData, remapSummaryUpto, sameJson, type CollectionName, type SyncBlob, type SyncSettings, type Tombstones } from './syncMerge';
+import { autoSentKeys } from './trustLog';
 
 const KEYS = {
   tasks: 'dorothy.tasks',
@@ -741,6 +742,19 @@ function useStoreValue() {
           trimChat();
         }
         if (ok) await clearIncoming(inc.keys);
+      }
+      // 단계적 위임: 백그라운드가 대신 보낸 초안은 카드를 '보냄'으로 닫는다(백그라운드는 대화 칸을 직접 못 고침).
+      if (ref.current.chat.some((t) => Array.isArray(t.drafts) && t.drafts.some((d) => d && !d.status && d.kind === 'kakao'))) {
+        const autos = await autoSentKeys().catch(() => new Set<string>());
+        if (autos.size) {
+          let hit = false;
+          const next = ref.current.chat.map((t) => {
+            if (!Array.isArray(t.drafts) || !t.drafts.some((d) => d && !d.status && autos.has(`${t.id}:${d.id}`))) return t;
+            hit = true;
+            return { ...t, drafts: t.drafts.map((d) => (d && !d.status && autos.has(`${t.id}:${d.id}`) ? { ...d, status: 'sent' as const } : d)), updatedAt: new Date().toISOString() };
+          });
+          if (hit) update('chat', next);
+        }
       }
     }
   };

@@ -42,6 +42,7 @@ export function SendConfirmCard({
   shareVia = 'system',
   onShared,
   quote,
+  note,
 }: {
   action: PendingAction;
   /** Sends the (possibly edited) action. Throws with a Korean message when it could not be sent. */
@@ -53,6 +54,8 @@ export function SendConfirmCard({
   onShared?: (a: PendingAction) => void;
   /** #229: 초안에 저장해 둔 상대 원문(없으면 이 폰 기록·메일에서 찾아 본다). */
   quote?: string;
+  /** 카드 위에 붙일 한 줄(예: 단계적 위임 — 맡긴 일이라 몇 시 이후 도로시가 보냄). */
+  note?: string | null;
 }) {
   const t = useTheme();
   const isMail = action.kind === 'gmail';
@@ -171,6 +174,7 @@ export function SendConfirmCard({
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.accent }]}>
       <Text style={[styles.title, { color: t.text }]}>{title}</Text>
+      {note ? <Text style={{ color: t.accent, fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 4 }}>{note}</Text> : null}
       <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isSave ? '저장할 곳' : isCall ? '전화할 곳' : '받는 사람'}</Text>
       <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
       {hasSubject && (

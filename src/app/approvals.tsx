@@ -11,6 +11,7 @@ import { handOffToChat } from '../lib/draftHandoff';
 import { useStore } from '../lib/store';
 import { recordDraftDropped } from '../lib/trustLog';
 import { useTheme } from '../lib/theme';
+import { useAutoNotes } from '../lib/useAutoNotes';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** '12/10 14:00' (이 폰 시각). */
@@ -35,6 +36,7 @@ export default function Approvals() {
     () => approvalGroups({ chat: state.chat, followups: state.followups, todoCandidates: state.todoCandidates, memoryQueue: state.memoryQueue }),
     [state.chat, state.followups, state.todoCandidates, state.memoryQueue],
   );
+  const autoNoteOf = useAutoNotes(state.memories, state.chat);
 
   const openCustomer = (name: string) => router.navigate({ pathname: '/customer', params: { name } });
   const openDraft = (d: DraftApproval) => router.navigate({ pathname: '/chat', params: { turn: d.turnId } });
@@ -84,7 +86,7 @@ export default function Approvals() {
       {g.drafts.length ? (
         <Group title="✉️ 보낼 초안" count={g.drafts.length}>
           {g.drafts.map((d) => (
-            <DraftItem key={d.key} d={d}>
+            <DraftItem key={d.key} d={d} note={autoNoteOf({ id: d.turnId, createdAt: new Date(d.createdAt).toISOString() }, d.draft)}>
               <Act label="대화에서 보내기" primary onPress={() => openDraft(d)} />
               <Act label="안 보냄" onPress={() => dropDraft(d)} />
               {d.who ? <Act label="거래처" onPress={() => openCustomer(d.who)} /> : null}
@@ -168,7 +170,7 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
  * 2026-12-10 #224 - 보낼 초안 카드: 제목 → 회색 상대 원문(누르면 접기/펼치기, 없으면 '원문 없음') → 도로시 답장 문구 → 버튼.
  * 상대가 무슨 말을 했는지 보고 승인하게.
  */
-function DraftItem({ d, children }: { d: DraftApproval; children: ReactNode }) {
+function DraftItem({ d, note, children }: { d: DraftApproval; note?: string | null; children: ReactNode }) {
   const t = useTheme();
   const title = `${d.who || '받는 사람 모름'} ${d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
   return (
@@ -191,6 +193,7 @@ function DraftItem({ d, children }: { d: DraftApproval; children: ReactNode }) {
         {d.preview}
       </Text>
       <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>{ago(d.createdAt)} 준비</Text>
+      {note ? <Text style={{ color: t.accent, fontSize: 13, lineHeight: 19, fontWeight: '700', fontFamily: t.bodyFont }}>{note}</Text> : null}
       <View style={styles.acts}>{children}</View>
     </Card>
   );

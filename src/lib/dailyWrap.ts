@@ -55,7 +55,8 @@ export function dailyWrap(i: WrapInput): Wrap {
   if (bg.length) did.push(`- 알아서 확인 ${bg.length}번`);
 
   // 2) 사장님이 고친 것(신뢰 계기판의 오늘 기록)
-  const tr = i.trust.filter((e) => e && isToday(e.at));
+  // 대신 보낸 것(auto)은 사장님이 본 게 아니라 '한 일'의 보냄에 이미 들어 있다.
+  const tr = i.trust.filter((e) => e && isToday(e.at) && e.outcome !== 'auto');
   const asis = tr.filter((e) => e.outcome === 'asis').length;
   const edited = tr.filter((e) => e.outcome === 'edited');
   const dropped = tr.filter((e) => e.outcome === 'dropped').length;
