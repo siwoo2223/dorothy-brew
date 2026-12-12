@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Switch, Text, View } from 'react-native';
 
@@ -81,6 +82,9 @@ export function DunningCard() {
         </View>
       ) : null}
       {note ? <Body muted>{note}</Body> : null}
+      <Pressable onPress={() => router.navigate('/links')} accessibilityRole="link" hitSlop={6}>
+        <Text style={{ color: t.accent, fontSize: 13, fontFamily: t.bodyFont }}>🔗 거래처마다 보낼 카톡 방 확정하기(거래처 연결) ›</Text>
+      </Pressable>
     </Card>
   );
 }

@@ -26,6 +26,7 @@ export const SCREENS = {
   approvals: '/approvals',
   customer: '/customer',
   trust: '/trust',
+  links: '/links',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -50,6 +51,8 @@ export function screenHref(req: ScreenReq): ScreenHref | null {
   if (screen === 'shipment') return code ? { pathname: SCREENS.shipment, params: { no: code } } : null;
   // 거래처 한 장: code = 거래처(사람) 이름. 이름 없이는 열 수 없다.
   if (screen === 'customer') return code ? { pathname: SCREENS.customer, params: { name: code } } : null;
+  // 거래처 연결: code가 있으면 그 거래처를 펼쳐서.
+  if (screen === 'links') return code ? { pathname: SCREENS.links, params: { name: code } } : { pathname: SCREENS.links };
   if (screen === 'shipments' && (code || status)) {
     const voyage = code.toUpperCase();
     const title = [voyage, status].filter(Boolean).join(' · ') + ' 화물';
@@ -94,6 +97,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   approvals: '결재함',
   customer: '거래처 한 장',
   trust: '신뢰 계기판',
+  links: '거래처 연결',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */
