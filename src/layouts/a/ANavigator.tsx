@@ -170,6 +170,7 @@ export function ANavigator() {
         <Tabs.Screen name="approvals" options={{ title: '결재함' }} />
         <Tabs.Screen name="trust" options={{ title: '신뢰 계기판' }} />
         <Tabs.Screen name="links" options={{ title: '거래처 연결' }} />
+        <Tabs.Screen name="rules" options={{ title: '회사 규칙집' }} />
         <Tabs.Screen name="customer" options={{ title: '거래처' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}

@@ -27,6 +27,7 @@ export const SCREENS = {
   customer: '/customer',
   trust: '/trust',
   links: '/links',
+  rules: '/rules',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -98,6 +99,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   customer: '거래처 한 장',
   trust: '신뢰 계기판',
   links: '거래처 연결',
+  rules: '회사 규칙집',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */
