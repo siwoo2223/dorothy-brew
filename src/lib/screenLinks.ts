@@ -25,6 +25,7 @@ export const SCREENS = {
   connections: '/connections',
   approvals: '/approvals',
   customer: '/customer',
+  trust: '/trust',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -92,6 +93,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   connections: '앱·서비스 연결',
   approvals: '결재함',
   customer: '거래처 한 장',
+  trust: '신뢰 계기판',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */

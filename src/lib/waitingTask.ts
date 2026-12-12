@@ -228,7 +228,7 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
 
   const drafts: ChatDraft[] = [];
   replyRooms.forEach(({ r, draft }, i) => {
-    if (draft && r.app !== officeInbox.OFFICE_VIBER_APP) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id, quote: w.quoteOf(r.recent, r.group) || undefined });
+    if (draft && r.app !== officeInbox.OFFICE_VIBER_APP) drafts.push({ id: `d-${now.toString(36)}-r${i}`, kind: 'kakao', room: r.room, text: draft, app: r.app, who: r.room, followupId: owe[i].id, cat: 'reply', quote: w.quoteOf(r.recent, r.group) || undefined });
   });
   const nudgeItems: w.NudgeItem[] = nudges.map((f, i) => {
     const draft = answer.nudges.find((x) => x.id === `N${i + 1}`)?.draft ?? '';
@@ -238,8 +238,8 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
     if (f.via?.kind === 'sms') item.smsDraft = draft;
     else if (f.via?.kind === 'gmail') {
       const subject = f.via.subject ? (/^re:/i.test(f.via.subject) ? f.via.subject : `Re: ${f.via.subject}`) : f.what;
-      drafts.push({ id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who });
-    } else drafts.push({ id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who });
+      drafts.push({ id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who, cat: 'nudge' });
+    } else drafts.push({ id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who, cat: 'nudge' });
     return item;
   });
 
