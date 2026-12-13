@@ -16,7 +16,7 @@ export type TeamRunEntry = {
   at: string;
   /** 사장님이 한 말(이 일괄 가동을 시킨 턴). */
   turnId?: string;
-  members: { id: string; name: string; emoji: string; task: string; ok: boolean; text: string; ms: number }[];
+  members: { id: string; name: string; emoji: string; task: string; ok: boolean; text: string; ms: number; tools?: string[] }[];
 };
 
 export function toEntry(results: MemberResult[], at: string, turnId?: string): TeamRunEntry {
@@ -32,6 +32,7 @@ export function toEntry(results: MemberResult[], at: string, turnId?: string): T
       ok: r.ok,
       text: maskText(r.text).slice(0, TEXT_MAX),
       ms: r.ms,
+      tools: (r.tools ?? []).slice(0, 60),
     })),
   };
 }

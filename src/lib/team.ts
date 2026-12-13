@@ -123,14 +123,49 @@ export function memberSystemText(member: TeamMember): string {
   ].join('\n');
 }
 
-export type MemberResult = { member: TeamMember; task: string; ok: boolean; text: string; ms: number };
+export type MemberResult = {
+  member: TeamMember;
+  task: string;
+  ok: boolean;
+  text: string;
+  ms: number;
+  /** 쓴 도구(쓴 순서, 사람이 읽는 이름 — 예: '회사 서버 조회', '웹 검색'). */
+  tools?: string[];
+};
+
+/** 진행 줄 '회사 서버 조회 중…' → '회사 서버 조회'. */
+export function statusWord(line: string): string {
+  return String(line ?? '')
+    .replace(/\s*중…$/, '')
+    .replace(/…$/, '')
+    .replace(/하는$/, '')
+    .trim()
+    .slice(0, 24);
+}
+
+/** 팀원별 지금 하는 일을 한 줄로. */
+export function progressLine(rows: { member: TeamMember; now: string }[]): string {
+  return rows.map((r) => `${r.member.emoji} ${r.member.name.replace(/팀$/, '')}: ${r.now || '대기'}`).join(' · ');
+}
+
+/** 쓴 도구 목록을 한 줄로: 같은 도구가 연달아 나오면 ×N으로 묶는다. */
+export function toolTrail(tools: readonly string[] | undefined): string {
+  const out: { name: string; n: number }[] = [];
+  for (const t of tools ?? []) {
+    const last = out[out.length - 1];
+    if (last && last.name === t) last.n++;
+    else out.push({ name: t, n: 1 });
+  }
+  return out.map((x) => (x.n > 1 ? `${x.name} ×${x.n}` : x.name)).join(' → ');
+}
 
 /** 팀장에게 돌려줄 도구 결과(팀원별 보고서). */
 export function teamReport(results: MemberResult[]): string {
   const lines = results.map((r) => {
     const head = `### ${r.member.emoji} ${r.member.name} (${Math.max(1, Math.round(r.ms / 1000))}초)`;
     const body = r.ok ? r.text.trim() || '(빈 보고서)' : `실패: ${r.text}`;
-    return `${head}\n맡긴 일: ${r.task.split('\n')[0].slice(0, 120)}\n${body}`;
+    const trail = toolTrail(r.tools);
+    return `${head}\n맡긴 일: ${r.task.split('\n')[0].slice(0, 120)}${trail ? `\n쓴 도구: ${trail}` : ''}\n${body}`;
   });
   const failed = results.filter((r) => !r.ok).length;
   return [

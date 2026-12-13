@@ -66,7 +66,7 @@ import * as pcr from './pcRemote';
 import * as phoneCtl from './phoneControl';
 import * as parcel from './parcel';
 import { lessonPreview, type NoteSave, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
-import { MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
+import { MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
 import { saveTeamRun, toEntry } from './teamLog';
 
 /**
@@ -1667,6 +1667,8 @@ type ToolCtx = {
   /** open_screen·read_aloud: 답이 끝난 뒤 화면을 열거나 소리로 읽도록 대화 화면에 알린다. */
   onOpenScreen?: (href: ScreenHref, screen: ScreenName) => void;
   onSpeak?: () => void;
+  /** 진행 줄(비서 팀이 팀원별 진행을 보여 줄 때). */
+  onStatus?: (line: string) => void;
 };
 
 const localId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1718,6 +1720,7 @@ const TOOL_STATUS: Record<string, string> = {
   dev_request: '개발 요청 정리 중…', dev_request_status: '개발 요청 확인 중…',
   read_meetings: '회의 기록 찾는 중…',
   team_dispatch: '비서 팀이 나눠서 일하는 중…',
+  brain_search: '위키 찾는 중…', brain_read: '위키 읽는 중…', skill_read: '스킬 읽는 중…', skill_list: '스킬 목록 보는 중…',
 };
 
 /** The progress line shown while a tool runs ("회사 서버 조회 중…"). */
@@ -2515,14 +2518,32 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       if (ctx.readOnly) return '지금은 읽기 전용(백그라운드) 실행이라 비서 팀을 가동하지 않아요.';
       const tasks = parseDispatch(input);
       if (typeof tasks === 'string') return tasks;
+      // 팀원별 지금 하는 일 → 진행 줄 한 줄("🚢 물류팀: 회사 서버 조회 · 🔎 조사팀: 웹 검색").
+      const progress = new Map<string, string>(tasks.map(({ member }) => [member.id, '시작']));
+      const showProgress = () => ctx.onStatus?.(progressLine(tasks.map(({ member }) => ({ member, now: progress.get(member.id) ?? '' }))));
+      showProgress();
       const results: MemberResult[] = await Promise.all(
         tasks.map(async ({ member, task }) => {
           const t0 = Date.now();
+          const tools: string[] = [];
+          const onStatus = (line: string) => {
+            if (!line) return;
+            progress.set(member.id, statusWord(line));
+            showProgress();
+          };
+          const onToolUse = (name: string) => {
+            tools.push(toolStatus(name).replace(/\s*중…$/, ''));
+            onStatus(toolStatus(name));
+          };
           try {
-            const text = await chat(task, ctx.state, actions, { readOnly: true, team: member, turnId: ctx.turnId, outsideText: false });
-            return { member, task, ok: true, text, ms: Date.now() - t0 };
+            const text = await chat(task, ctx.state, actions, { readOnly: true, team: member, turnId: ctx.turnId, outsideText: false, onStatus, onToolUse });
+            progress.set(member.id, '완료');
+            showProgress();
+            return { member, task, ok: true, text, ms: Date.now() - t0, tools };
           } catch (e) {
-            return { member, task, ok: false, text: describeError(e), ms: Date.now() - t0 };
+            progress.set(member.id, '실패');
+            showProgress();
+            return { member, task, ok: false, text: describeError(e), ms: Date.now() - t0, tools };
           }
         }),
       );
@@ -2860,6 +2881,8 @@ export type ChatOptions = {
   onSpeak?: () => void;
   /** 비서 팀원으로 돌 때(team_dispatch 안에서만): 대화 기록 없이, 그 팀원의 읽기 도구만으로. */
   team?: TeamMember;
+  /** 도구를 하나 쓸 때마다(웹 검색 같은 서버 도구 포함) — 비서 팀 기록에 '쓴 도구'로 남긴다. */
+  onToolUse?: (name: string) => void;
 };
 
 /**
@@ -3001,6 +3024,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     photos: opts.images?.length ?? 0,
     onOpenScreen: opts.onOpenScreen,
     onSpeak: opts.onSpeak,
+    onStatus: opts.onStatus,
   };
 
   const turnStart = messages.length;
@@ -3082,6 +3106,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     }
     glueNext = false;
     messages.push({ role: 'assistant', content: response.content });
+    for (const b of response.content) if (b.type === 'server_tool_use') opts.onToolUse?.(b.name);
     if (response.content.some((b) => b.type === 'web_search_tool_result' || b.type === 'web_fetch_tool_result')) ctx.outside = true;
 
     if (response.stop_reason === 'pause_turn') {
@@ -3122,6 +3147,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
       opts.onStatus?.(toolStatus(block.name));
       if (SIDE_EFFECT_TOOLS.has(block.name) && !CONFIRM_TOOLS.has(block.name)) opts.onToolStart?.(block.name);
       ran.push(block.name);
+      opts.onToolUse?.(block.name);
       try {
         if (block.name === 'gmail_attachment') {
           ctx.outside = true;

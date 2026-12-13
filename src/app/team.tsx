@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card, Title } from '../components/ui';
 import { Markdown } from '../components/Markdown';
-import { TEAM } from '../lib/team';
+import { TEAM, toolTrail } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
 import { useTheme } from '../lib/theme';
 
@@ -72,6 +72,10 @@ export default function Team() {
                 <View key={m.id} style={{ marginTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.subtext, paddingTop: 8 }}>
                   <Text style={{ color: t.text, fontSize: 15, fontWeight: '800' }}>
                     {m.emoji} {m.name} · {Math.max(1, Math.round(m.ms / 1000))}초{m.ok ? '' : ' · 실패'}
+                  </Text>
+                  <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18, marginTop: 2 }}>맡긴 일: {m.task}</Text>
+                  <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18, marginBottom: 4 }}>
+                    쓴 도구: {toolTrail(m.tools) || '없음(가진 정보로만 답함)'}
                   </Text>
                   <Markdown text={m.text || '(빈 보고서)'} color={t.text} size={14} />
                 </View>

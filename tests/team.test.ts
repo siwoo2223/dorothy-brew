@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, TEAM, teamMember, teamReport, type MemberResult } from '../src/lib/team';
+import { MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, teamMember, teamReport, toolTrail, type MemberResult } from '../src/lib/team';
 import { pushEntry, TEAM_LOG_MAX, toEntry } from '../src/lib/teamLog';
 
 const WRITE_TOOLS = [
@@ -78,4 +78,22 @@ test('팀 기록: 비밀 가리기·최근 20개', () => {
   for (let i = 0; i < TEAM_LOG_MAX + 5; i++) list = pushEntry(list, { ...e, id: String(i) });
   assert.equal(list.length, TEAM_LOG_MAX);
   assert.equal(list[0].id, String(TEAM_LOG_MAX + 4));
+});
+
+test('진행 줄: 팀원별 지금 하는 일', () => {
+  assert.equal(statusWord('회사 서버 조회 중…'), '회사 서버 조회');
+  assert.equal(statusWord('결과를 정리하는 중…'), '결과를 정리');
+  assert.equal(statusWord('확인하는 중…'), '확인');
+  const line = progressLine([
+    { member: teamMember('logistics')!, now: '회사 서버 조회' },
+    { member: teamMember('research')!, now: '' },
+  ]);
+  assert.equal(line, '🚢 물류: 회사 서버 조회 · 🔎 조사: 대기');
+});
+
+test('쓴 도구: 순서대로, 연달아 같은 건 ×N', () => {
+  assert.equal(toolTrail(['회사 서버 조회', '회사 서버 조회', '웹 검색', '회사 서버 조회']), '회사 서버 조회 ×2 → 웹 검색 → 회사 서버 조회');
+  assert.equal(toolTrail(undefined), '');
+  const out = teamReport([{ member: teamMember('research')!, task: 'a', ok: true, text: 'b', ms: 1000, tools: ['웹 검색', '웹 검색'] }]);
+  assert.match(out, /쓴 도구: 웹 검색 ×2/);
 });
