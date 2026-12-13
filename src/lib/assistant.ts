@@ -72,7 +72,7 @@ import * as pcr from './pcRemote';
 import * as phoneCtl from './phoneControl';
 import * as parcel from './parcel';
 import { lessonPreview, type NoteSave, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
-import { DIVISION_IDS, DIVISIONS, MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
+import { DIVISION_IDS, DIVISIONS, guidePath, MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
 import { saveTeamRun, toEntry } from './teamLog';
 
 /**
@@ -2515,13 +2515,21 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       const tasks = parseDispatch(input);
       if (typeof tasks === 'string') return tasks;
       // 팀원별 지금 하는 일 → 진행 줄 한 줄("🚢 물류팀: 회사 서버 조회 · 🔎 조사팀: 웹 검색").
-      const progress = new Map<string, string>(tasks.map(({ member }) => [member.id, '시작']));
+      const progress = new Map<string, string>(tasks.map(({ member }) => [member.id, '지침 읽기']));
       const showProgress = () => ctx.onStatus?.(progressLine(tasks.map(({ member }) => ({ member, now: progress.get(member.id) ?? '' }))));
       showProgress();
       const results: MemberResult[] = await Promise.all(
         tasks.map(async ({ member, task }) => {
           const t0 = Date.now();
           const tools: string[] = [];
+          // 팀 업무 지침(Leo-Brain wiki/팀/<부서>-<팀>.md)을 먼저 읽는다. 못 읽으면 역할 설명만으로.
+          let teamGuide = '';
+          try {
+            teamGuide = (await brain.readBrainFileFull(guidePath(member))) ?? '';
+          } catch {
+            teamGuide = '';
+          }
+          tools.push(teamGuide ? '팀 지침 읽기' : '팀 지침 없음');
           const onStatus = (line: string) => {
             if (!line) return;
             progress.set(member.id, statusWord(line));
@@ -2532,7 +2540,7 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
             onStatus(toolStatus(name));
           };
           try {
-            const text = await chat(task, ctx.state, actions, { readOnly: true, team: member, turnId: ctx.turnId, outsideText: false, onStatus, onToolUse });
+            const text = await chat(task, ctx.state, actions, { readOnly: true, team: member, teamGuide, turnId: ctx.turnId, outsideText: false, onStatus, onToolUse });
             progress.set(member.id, '완료');
             showProgress();
             return { member, task, ok: true, text, ms: Date.now() - t0, tools };
@@ -2896,6 +2904,8 @@ export type ChatOptions = {
   onSpeak?: () => void;
   /** 비서 팀원으로 돌 때(team_dispatch 안에서만): 대화 기록 없이, 그 팀원의 읽기 도구만으로. */
   team?: TeamMember;
+  /** 그 팀원의 업무 지침서 원문(Leo-Brain wiki/팀/…). 없으면 ''. */
+  teamGuide?: string;
   /** 도구를 하나 쓸 때마다(웹 검색 같은 서버 도구 포함) — 비서 팀 기록에 '쓴 도구'로 남긴다. */
   onToolUse?: (name: string) => void;
 };
@@ -3015,7 +3025,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
     { type: 'text', text: buildContext(state, googleEmails, releaseNotes) },
     ...(brainOn ? [{ type: 'text' as const, text: brainContextBlock(brainRules) }] : []),
     ...(brainOn && skillList ? [{ type: 'text' as const, text: skillsContextText(skillList) }] : []),
-    ...(opts.team ? [{ type: 'text' as const, text: memberSystemText(opts.team) }] : []),
+    ...(opts.team ? [{ type: 'text' as const, text: memberSystemText(opts.team, opts.teamGuide) }] : []),
     {
       type: 'text' as const,
       // 매 턴 지금 상태를 적는다: 앞 대화(다른 기기·예전 빌드)에서 "위키 도구가 없다"고 한 말을 그대로 믿지 않게.
