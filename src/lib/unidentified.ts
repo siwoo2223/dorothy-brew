@@ -78,7 +78,7 @@ export async function unidentifiedOverview(days = 30): Promise<string> {
   return text;
 }
 
-type Block =
+export type Block =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } };
 

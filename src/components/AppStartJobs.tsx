@@ -18,7 +18,7 @@ import { useTheme } from '../lib/theme';
 import { pullDorothyEvents } from '../lib/watches';
 import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
-import { noteFromInput, quickHaiku } from '../lib/assistant';
+import { noteFromInput, quickHaiku, quickVision } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
 import { teamPageIfDue } from '../lib/teams';
@@ -26,6 +26,7 @@ import { unidentifiedPageIfDue } from '../lib/unidentified';
 import { ownerHuntIfDue, syncOwnerHuntNative } from '../lib/ownerHunt';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
+import { dailyBriefIfDue, defaultBriefDeps } from '../lib/dailyBrief';
 import { flushServerLog } from '../lib/serverLog';
 
 /**
@@ -178,6 +179,16 @@ export function AppStartJobs() {
                 logError,
               },
             ),
+          );
+          // 매일 아침 회사방 정리(고객 발송 예정·예약 물량·할 일, dailyBrief.ts).
+          await step('dailyBrief', () =>
+            dailyBriefIfDue({
+              ...defaultBriefDeps(
+                (system, content, max) => quickVision({ ...getState(), model: 'haiku' }, system, content as never, max),
+                async (text) => actions.appendChat({ role: 'assistant', text }),
+              ),
+              logError,
+            }),
           );
           await step('brainQuestion', async () => {
             const q = await dailyQuestionOnce();

@@ -106,6 +106,7 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
     await step('bookingRelay', backgroundBookingRelay);
+    await step('dailyBrief', backgroundDailyBrief);
     // 지사 방 주인 문의 → 카톡 기록에서 후보 찾아 대화에 올리고 알림(답장은 사장님이 [보내기]).
     await step('ownerHunt', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -300,6 +301,28 @@ async function backgroundBookingRelay(): Promise<void> {
       },
     ),
     // 실패하면 휴대폰 알림으로 바로 알리고 '최근 오류'에도 남긴다.
+    alert: (title: string, body: string) => notifyNow('urgent', title, body, '/chat'),
+    logError,
+  });
+}
+
+/** 매일 아침 회사방 정리(dailyBrief.ts). Claude 키가 있어야 카톡 글·사진을 읽는다. */
+async function backgroundDailyBrief(): Promise<void> {
+  const apiKey = (await SecureStore.getItemAsync(API_KEY).catch(() => null)) ?? '';
+  const workspaceId = await readJson<string>('dorothy.workspaceId', '');
+  if (!apiKey) return;
+  const state = { apiKey, workspaceId, model: 'haiku' } as AppState;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const assistant: typeof import('./assistant') = require('./assistant');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const brief: typeof import('./dailyBrief') = require('./dailyBrief');
+  await brief.dailyBriefIfDue({
+    ...brief.defaultBriefDeps(
+      (system, content, max) => assistant.quickVision(state, system, content as never, max),
+      async (text) => {
+        await pushIncomingChat({ id: `db-${Date.now().toString(36)}`, role: 'assistant', text, createdAt: new Date().toISOString() });
+      },
+    ),
     alert: (title: string, body: string) => notifyNow('urgent', title, body, '/chat'),
     logError,
   });
