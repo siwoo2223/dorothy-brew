@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card, Title } from '../components/ui';
 import { Markdown } from '../components/Markdown';
-import { TEAM, toolTrail } from '../lib/team';
+import { DIVISIONS, TEAM, toolTrail } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
 import { useTheme } from '../lib/theme';
 
@@ -35,14 +35,21 @@ export default function Team() {
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Card>
-        <Title>👥 팀원</Title>
-        {TEAM.map((m) => (
-          <Text key={m.id} style={{ color: t.text, fontSize: 14, lineHeight: 21 }}>
-            {m.emoji} <Text style={{ fontWeight: '800' }}>{m.name}</Text> — {m.role.split('.')[0]}
-          </Text>
+        <Title>👥 비서 팀 (팀장: 도로시)</Title>
+        {DIVISIONS.map((d) => (
+          <View key={d.id} style={{ marginTop: 6 }}>
+            <Text style={{ color: t.text, fontSize: 15, fontWeight: '800' }}>
+              {d.emoji} {d.name}
+            </Text>
+            {TEAM.filter((m) => m.division === d.id).map((m) => (
+              <Text key={m.id} style={{ color: t.text, fontSize: 14, lineHeight: 21, paddingLeft: 8 }}>
+                {m.emoji} <Text style={{ fontWeight: '800' }}>{m.name}</Text> — {m.role.split(/[.:]/)[0]}
+              </Text>
+            ))}
+          </View>
         ))}
         <Body muted>
-          도로시에게 &quot;팀 가동해서 ○○ 알아봐&quot;, &quot;물류팀은 FROZEN17, 조사팀은 필리핀 수입규제&quot;처럼 말하면 나눠 맡겨요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
+          도로시에게 &quot;물류운영팀은 FROZEN17, 정산팀은 이번 달 미수 정리해&quot;, &quot;부업팀 전체 가동해서 이번 주 할 일 뽑아&quot;처럼 말하면 나눠 맡겨요. 부서끼리 자료는 섞지 않아요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
         </Body>
       </Card>
 
