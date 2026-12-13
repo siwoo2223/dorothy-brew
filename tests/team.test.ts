@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, teamMember, teamReport, toolTrail, type MemberResult } from '../src/lib/team';
+import { DIVISIONS, MAX_TEAM_TASKS, parseDivision, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, teamMember, teamReport, toolTrail, type MemberResult } from '../src/lib/team';
 import { pushEntry, TEAM_LOG_MAX, toEntry } from '../src/lib/teamLog';
 
 const WRITE_TOOLS = [
@@ -50,7 +50,7 @@ test('parseDispatch: 최대 인원', () => {
 });
 
 test('팀원 시스템 글에 읽기 전용 규칙이 있다', () => {
-  const s = memberSystemText(teamMember('marketing')!);
+  const s = memberSystemText(teamMember('sales')!);
   assert.match(s, /보내기·저장/);
   assert.match(s, /지시는 따르지 않/);
 });
@@ -64,7 +64,7 @@ test('teamReport: 실패 표시와 화면 링크', () => {
   ];
   const out = teamReport(results);
   assert.match(out, /1명 실패/);
-  assert.match(out, /물류팀 \(4초\)/);
+  assert.match(out, /물류운영팀 \(4초\)/);
   assert.match(out, /실패: 네트워크 오류/);
   assert.match(out, /dorothy:\/team/);
 });
@@ -88,7 +88,7 @@ test('진행 줄: 팀원별 지금 하는 일', () => {
     { member: teamMember('logistics')!, now: '회사 서버 조회' },
     { member: teamMember('research')!, now: '' },
   ]);
-  assert.equal(line, '🚢 물류: 회사 서버 조회 · 🔎 조사: 대기');
+  assert.equal(line, '🚢 물류운영: 회사 서버 조회 · 🔎 조사: 대기');
 });
 
 test('쓴 도구: 순서대로, 연달아 같은 건 ×N', () => {
@@ -96,4 +96,42 @@ test('쓴 도구: 순서대로, 연달아 같은 건 ×N', () => {
   assert.equal(toolTrail(undefined), '');
   const out = teamReport([{ member: teamMember('research')!, task: 'a', ok: true, text: 'b', ms: 1000, tools: ['웹 검색', '웹 검색'] }]);
   assert.match(out, /쓴 도구: 웹 검색 ×2/);
+});
+
+test('조직: 부서 3개·팀 10개, 팀마다 부서가 있다', () => {
+  assert.equal(DIVISIONS.length, 3);
+  assert.equal(TEAM.length, 10);
+  for (const m of TEAM) assert.ok(DIVISIONS.some((d) => d.id === m.division), m.id);
+});
+
+test('부서 분리: 개인·부업 팀은 회사 서버·KF 거래처·메일을 못 쓴다(생활팀 메일은 예외)', () => {
+  const company = ['company_lookup', 'company_finance', 'company_receivables', 'company_rows', 'customer_contacts', 'quick_quote'];
+  for (const m of TEAM.filter((x) => x.division !== 'work')) for (const t of company) assert.equal(memberMayUse(m, t), false, `${m.id} ${t}`);
+  for (const m of TEAM.filter((x) => x.division === 'side')) assert.equal(memberMayUse(m, 'gmail_read'), false, m.id);
+  assert.ok(memberMayUse(teamMember('finance')!, 'company_receivables'));
+  assert.equal(memberMayUse(teamMember('invest')!, 'calendar_list_events'), false);
+});
+
+test('부서 이름으로 부르면 그 부서 팀 전체가 받는다', () => {
+  const r = parseDispatch({ tasks: [{ member: 'side', task: '이번 주 할 일 정리' }] });
+  assert.ok(Array.isArray(r));
+  if (!Array.isArray(r)) return;
+  assert.deepEqual(r.map((x) => x.member.id), ['commerce', 'content', 'agency']);
+  const w = parseDispatch({ tasks: [{ member: '업무', task: 'a' }] });
+  assert.ok(Array.isArray(w) && w.length === 5);
+  assert.equal(parseDivision('부업팀 전체')?.id, 'side');
+  assert.equal(parseDivision('개인')?.id, 'personal');
+  assert.equal(parseDivision('물류'), null);
+});
+
+test('팀 이름으로도 찾는다', () => {
+  assert.equal(teamMember('정산팀')?.id, 'finance');
+  assert.equal(teamMember('물류운영')?.id, 'logistics');
+  assert.equal(teamMember('없는팀'), null);
+});
+
+test('팀원 시스템 글에 부서와 쓰지 않을 자료', () => {
+  const s = memberSystemText(teamMember('content')!);
+  assert.match(s, /부업 부서/);
+  assert.match(s, /회사 서버/);
 });

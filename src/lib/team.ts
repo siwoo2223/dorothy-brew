@@ -1,5 +1,5 @@
 /**
- * 비서 팀: 팀장 도로시가 일을 팀원(물류·킹스푸드·영업홍보·조사)에게 나눠 주고, 팀원들이 동시에 알아본 결과를 모아 보고한다.
+ * 비서 팀: 팀장 도로시(한 명)가 일을 부서(업무·개인·부업) 아래 팀원 10팀에게 나눠 주고, 팀원들이 동시에 알아본 결과를 모아 보고한다.
  * 순수 계산만 — 실행은 assistant.ts의 team_dispatch, 기록은 teamLog.ts.
  *
  * 안전 규칙(지금 도로시와 같음):
@@ -8,10 +8,32 @@
  * - 팀원은 다른 팀원을 부를 수 없다(team_dispatch는 어느 팀원 목록에도 없다).
  */
 
-export type TeamMemberId = 'logistics' | 'kingsfood' | 'marketing' | 'research';
+export type DivisionId = 'work' | 'personal' | 'side';
+
+export type Division = {
+  id: DivisionId;
+  name: string;
+  emoji: string;
+  /** team_overview(업무 판, #265)에서 이 부서가 보는 팀 이름. */
+  board: readonly string[];
+  /** 이 부서가 쓰지 않는 자료(다른 부서 것). */
+  keepOut: string;
+};
+
+export const DIVISIONS: readonly Division[] = [
+  { id: 'work', name: '업무', emoji: '🏢', board: ['한국', '마닐라', '세부'], keepOut: '개인 일정·가족·개인 돈 이야기, 부업 자료' },
+  { id: 'personal', name: '개인', emoji: '👤', board: ['개인'], keepOut: '회사 서버·거래처·회사 돈 숫자, 부업 자료' },
+  { id: 'side', name: '부업', emoji: '💡', board: ['부업'], keepOut: '회사 서버·KF 거래처 명단·회사 돈 숫자, 개인 일정·가족·개인 돈 이야기' },
+];
+
+export type TeamMemberId =
+  | 'logistics' | 'finance' | 'sales' | 'kingsfood' | 'research'
+  | 'life' | 'invest'
+  | 'commerce' | 'content' | 'agency';
 
 export type TeamMember = {
   id: TeamMemberId;
+  division: DivisionId;
   name: string;
   emoji: string;
   /** 팀원에게 주는 역할 설명(시스템 글에 붙는다). */
@@ -29,47 +51,91 @@ const COMPANY_READ = [
   'company_receivables', 'company_aggregate', 'company_documents', 'company_document', 'company_accounts', 'company_write_log',
 ] as const;
 
+const MAIL_MSG = ['gmail_search', 'gmail_read', 'read_messages'] as const;
+const DOCS = ['list_documents', 'get_document'] as const;
+
+/**
+ * 사장님이 정한 조직(2026-12-13): 팀장은 도로시 한 명, 부서 3개 아래 팀 10개.
+ * 팀 나누기·합치기는 나중에 — 여기 목록만 고치면 된다.
+ */
 export const TEAM: readonly TeamMember[] = [
+  // 🏢 업무
   {
-    id: 'logistics',
-    name: '물류팀',
-    emoji: '🚢',
-    role: 'KF로지스틱 화물·항차·통관·견적·미수금 담당. 회사 서버 자료와 메일·메시지를 읽고 숫자와 상태를 정확히 확인한다.',
-    tools: [
-      ...COMMON, ...COMPANY_READ,
-      'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts',
-      'gmail_search', 'gmail_read', 'read_messages', 'list_watches', 'kakao_room_lookup', 'list_documents', 'get_document',
-    ],
+    id: 'logistics', division: 'work', name: '물류운영팀', emoji: '🚢',
+    role: 'KF로지스틱 화물·항차·통관·세부 배송·한국 배대지 담당. 회사 서버 자료와 메일·메시지를 읽고 상태·날짜를 정확히 확인한다.',
+    tools: [...COMMON, ...COMPANY_READ, ...MAIL_MSG, ...DOCS, 'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts', 'list_watches', 'kakao_room_lookup', 'team_overview'],
   },
   {
-    id: 'kingsfood',
-    name: '킹스푸드팀',
-    emoji: '🛒',
-    role: '킹스푸드(식자재 도매, kf21.xyz) 담당. 품목·재고·주문·거래처 문의를 위키·메시지·메일·웹에서 찾아 정리한다. KF로지스틱 숫자와 섞지 않는다.',
-    tools: [...COMMON, 'gmail_search', 'gmail_read', 'read_messages', 'customer_contacts', 'get_exchange_rate', 'list_documents', 'get_document'],
+    id: 'finance', division: 'work', name: '정산팀', emoji: '💰',
+    role: '견적·미수금·비용·컨테이너 손익·관계회사 내부거래 담당. 회사 서버 숫자를 통화별(₱·₩ 따로)로 정확히 맞춘다.',
+    tools: [...COMMON, ...COMPANY_READ, ...MAIL_MSG, ...DOCS, 'get_exchange_rate', 'quick_quote', 'itemized_freight', 'read_sheet', 'customer_contacts', 'team_overview'],
   },
   {
-    id: 'marketing',
-    name: '영업·홍보팀',
-    emoji: '📣',
-    role: '영업·홍보 담당. 잠재 고객 조사, 영업 메일·카톡 초안, 홍보 글·게시글 초안, 견적 안내 문구를 쓴다. 초안은 글로만 돌려주고 보내거나 올리지 않는다. 같은 글을 여러 계정에 뿌리거나 가짜 후기·댓글을 쓰는 일은 하지 않는다.',
-    tools: [...COMMON, 'customer_contacts', 'company_lookup', 'company_pattern', 'get_exchange_rate'],
+    id: 'sales', division: 'work', name: '영업팀', emoji: '🤝',
+    role: 'KF 물류 영업 담당. 필리핀 기업 발굴(Top 1000), 에버휩, 거래처 관리, 세부 냉동창고 중개. 잠재 고객 조사와 영업 메일·카톡·견적 안내 초안을 쓴다(초안만, 보내지 않음).',
+    tools: [...COMMON, ...MAIL_MSG, 'customer_contacts', 'company_lookup', 'company_pattern', 'company_quote', 'quick_quote', 'get_exchange_rate', 'team_overview'],
   },
   {
-    id: 'research',
-    name: '조사팀',
-    emoji: '🔎',
-    role: '조사 담당. 웹을 각도를 바꿔 여러 번 찾아 출처를 교차 확인하고, 결론 한 줄 + 핵심 + 출처로 정리한다. 확실치 않은 건 그렇다고 쓴다.',
+    id: 'kingsfood', division: 'work', name: '킹스푸드팀', emoji: '🛒',
+    role: '킹스푸드(식자재 도매, kf21.xyz) 주문·재고·품목·거래처 문의 담당. KF로지스틱 숫자와 섞지 않는다.',
+    tools: [...COMMON, ...MAIL_MSG, ...DOCS, 'customer_contacts', 'get_exchange_rate', 'team_overview'],
+  },
+  {
+    id: 'research', division: 'work', name: '조사팀', emoji: '🔎',
+    role: '조사 담당(수입 규제·시장·경쟁사, 다른 팀 요청도). 웹을 각도를 바꿔 여러 번 찾아 출처를 교차 확인하고, 결론 한 줄 + 핵심 + 출처로 정리한다. 확실치 않은 건 그렇다고 쓴다.',
     tools: [...COMMON],
+  },
+  // 👤 개인
+  {
+    id: 'life', division: 'personal', name: '생활팀', emoji: '📅',
+    role: '사장님 개인 생활 담당: 오늘 할 일, 일정, 개인 서류, 가족 일. 회사 일은 다루지 않는다.',
+    tools: [...COMMON, ...MAIL_MSG, 'calendar_list_events', 'read_briefing', 'search_journal', 'read_contacts', 'team_overview'],
+  },
+  {
+    id: 'invest', division: 'personal', name: '투자팀', emoji: '📈',
+    role: '코인·주식 분석 담당(거래량 알람 봇 포함). 분석·정리만 하고 매매·주문·송금 권유는 하지 않는다. 시세는 도구로 확인한 값과 시각만 쓴다.',
+    tools: [...COMMON, 'xrp_lookup', 'list_price_watches', 'get_exchange_rate', 'read_youtube'],
+  },
+  // 💡 부업
+  {
+    id: 'commerce', division: 'side', name: '커머스팀', emoji: '🛍️',
+    role: '부업 판매 담당: 새 쇼핑몰(한국 식품·다이소템·K-뷰티, ₱ 결제), 쇼피 K-뷰티, 포켓몬 TCG. 상품·가격·경쟁 조사와 상품 설명 초안.',
+    tools: [...COMMON, 'get_exchange_rate', 'list_price_watches', 'read_youtube', 'team_overview'],
+  },
+  {
+    id: 'content', division: 'side', name: '콘텐츠팀', emoji: '✍️',
+    role: '부업 콘텐츠 담당: 네이버 블로그 트렌드 글, 쇼핑 쇼츠 대본. 주제·키워드 조사와 글 초안. 같은 글을 여러 계정에 뿌리기, 가짜 후기·댓글은 하지 않고, 제휴 링크 글엔 광고 표시를 넣는다.',
+    tools: [...COMMON, 'read_youtube', 'team_overview'],
+  },
+  {
+    id: 'agency', division: 'side', name: '제작대행팀', emoji: '🧰',
+    role: '부업 제작 대행 담당: 홈페이지 제작, 에어비앤비 자동화. 의뢰 조사, 견적·제안서·작업 범위 초안.',
+    tools: [...COMMON, 'get_exchange_rate', 'read_youtube', 'team_overview'],
   },
 ];
 
 export const TEAM_IDS = TEAM.map((m) => m.id) as TeamMemberId[];
-export const MAX_TEAM_TASKS = 4;
+export const DIVISION_IDS = DIVISIONS.map((d) => d.id) as DivisionId[];
+export const MAX_TEAM_TASKS = 5;
 export const MAX_TASK_CHARS = 1500;
 
+export function division(id: DivisionId): Division {
+  return DIVISIONS.find((d) => d.id === id)!;
+}
+
+/** '업무'·'work'·'부업팀' 같은 말 → 부서. */
+export function parseDivision(v: unknown): Division | null {
+  const t = String(v ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/(부서|팀|전체)+$/, '');
+  const alias: Record<string, DivisionId> = { work: 'work', 업무: 'work', 회사: 'work', personal: 'personal', 개인: 'personal', side: 'side', 부업: 'side' };
+  const id = alias[t];
+  return id ? division(id) : null;
+}
+
+/** 팀원 id 또는 이름('물류운영팀'·'정산') → 팀원. */
 export function teamMember(id: unknown): TeamMember | null {
-  return TEAM.find((m) => m.id === id) ?? null;
+  const t = String(id ?? '').trim().replace(/\s+/g, '');
+  if (!t) return null;
+  return TEAM.find((m) => m.id === t.toLowerCase() || m.name === t || m.name.replace(/팀$/, '') === t.replace(/팀$/, '')) ?? null;
 }
 
 /** 이 팀원이 이 도구를 쓸 수 있나(목록에 있을 때만). */
@@ -89,14 +155,17 @@ export function parseDispatch(input: unknown): TeamTask[] | string {
   const byMember = new Map<TeamMemberId, string[]>();
   const unknown: string[] = [];
   for (const item of raw) {
-    const m = teamMember((item as { member?: unknown })?.member);
+    const who = (item as { member?: unknown })?.member;
     const task = String((item as { task?: unknown })?.task ?? '').replace(/\s+\n/g, '\n').trim();
-    if (!m) {
-      unknown.push(String((item as { member?: unknown })?.member ?? '?'));
+    // 부서 이름이면 그 부서 팀 전체에게 같은 일.
+    const div = teamMember(who) ? null : parseDivision(who);
+    const members = div ? TEAM.filter((m) => m.division === div.id) : [teamMember(who)].filter((m): m is TeamMember => !!m);
+    if (!members.length) {
+      unknown.push(String(who ?? '?'));
       continue;
     }
     if (!task) continue;
-    byMember.set(m.id, [...(byMember.get(m.id) ?? []), task]);
+    for (const m of members) byMember.set(m.id, [...(byMember.get(m.id) ?? []), task]);
   }
   const out: TeamTask[] = [];
   for (const m of TEAM) {
@@ -105,7 +174,7 @@ export function parseDispatch(input: unknown): TeamTask[] | string {
   }
   if (!out.length) {
     return unknown.length
-      ? `모르는 팀원이에요: ${unknown.join(', ')}. 팀원은 ${TEAM_IDS.join('·')} 중에서 고르세요.`
+      ? `모르는 팀원이에요: ${unknown.join(', ')}. 팀원은 ${TEAM_IDS.join('·')}, 부서 전체는 ${DIVISION_IDS.join('·')} 중에서 고르세요.`
       : '나눠 줄 일이 비어 있어요.';
   }
   return out.slice(0, MAX_TEAM_TASKS);
@@ -114,7 +183,8 @@ export function parseDispatch(input: unknown): TeamTask[] | string {
 /** 팀원에게 붙는 시스템 글(역할·규칙). */
 export function memberSystemText(member: TeamMember): string {
   return [
-    `[비서 팀원 모드] 지금 당신은 팀장 도로시가 일을 맡긴 ${member.emoji} ${member.name}입니다. ${member.role}`,
+    `[비서 팀원 모드] 지금 당신은 팀장 도로시가 일을 맡긴 ${division(member.division).emoji} ${division(member.division).name} 부서 ${member.emoji} ${member.name}입니다. ${member.role}`,
+    `- 부서 자료만 씁니다: ${division(member.division).name} 부서는 ${division(member.division).keepOut}를 쓰지 않습니다(기억·위키·지난 대화에 있어도). 업무 판(team_overview)은 ${division(member.division).board.join('·')} 팀만 봅니다.`,
     '- 사장님과 직접 대화하는 게 아니라, 팀장에게 보고서를 돌려줍니다. 인사·되묻기 없이 맡은 일만 합니다.',
     '- 쓸 수 있는 건 읽기·조사 도구뿐입니다. 보내기·저장·회사 자료 바꾸기·결제는 할 수 없고, 하려 하지 않습니다. 필요하면 보고서에 "팀장 확인 필요: ○○"라고 적습니다.',
     '- 숫자·이름·번호는 도구로 확인한 것만 쓰고 출처(도구·페이지)를 붙입니다. 모르는 건 "확인 못 함"이라고 씁니다. ₱와 ₩는 더하지 않습니다.',
