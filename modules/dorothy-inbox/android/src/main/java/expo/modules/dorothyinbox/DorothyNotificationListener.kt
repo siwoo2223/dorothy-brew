@@ -17,6 +17,12 @@ class DorothyNotificationListener : NotificationListenerService() {
     } catch (e: Throwable) {
       Log.w("DorothyInbox", "Could not save notification", e)
     }
+    // Keep pictures that arrive inside chat notifications (order sheets etc.) for Dorothy to read.
+    try {
+      ChatPhotoStore.capture(applicationContext, sbn)
+    } catch (e: Throwable) {
+      Log.w("DorothyInbox", "Could not save chat photo", e)
+    }
     // Remember the chat's quick-reply action so Dorothy can reply straight into the room.
     try {
       NotificationReplier.register(applicationContext, sbn)

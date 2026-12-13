@@ -20,6 +20,8 @@ export type SentReply = { time: number; app: string; hints: string[] };
 export type ReplyDebugEntry = { time: number; kind: string; text: string };
 /** A room whose chat notification the messenger itself took away: the owner opened (read) that room. */
 export type SeenRoom = { time: number; app: string; room: string };
+/** 메신저 알림에 실려 온 사진(앱 안에 저장된 것). uri 는 file:// 경로. 새 빌드에서만. */
+export type ChatPhoto = { time: number; app: string; room: string; sender: string; uri: string };
 /** A file shared into Dorothy, already copied into the app's cache (a file:// uri). */
 export type SharedFile = { uri: string; name: string; mimeType: string; size: number };
 /** What another app shared into Dorothy ("공유 → 도로시"). `skipped` names files too big or unreadable. */
@@ -51,6 +53,7 @@ type NativeInbox = {
   getSms(sinceMs: number, limit: number): Promise<SmsEntry[]>;
   audioInfo(uri: string): Promise<{ sampleRate: number; channels: number }>;
   getSeenRooms?(sinceMs: number, limit: number): Promise<SeenRoom[]>;
+  getChatPhotos?(sinceMs: number, limit: number): Promise<ChatPhoto[]>;
   takeSharedPayload?(): Promise<SharedPayload | null>;
   shareToKakao?(text: string): 'kakao' | 'chooser';
   /** Opens that chat room (the messenger notification's own tap action), else the messenger itself. Newer builds only. */
@@ -80,6 +83,12 @@ export async function getSentReplies(sinceMs = 0, limit = 200): Promise<SentRepl
 export async function getSeenRooms(sinceMs = 0, limit = 300): Promise<SeenRoom[]> {
   return native?.getSeenRooms ? native.getSeenRooms(sinceMs, limit).catch(() => []) : [];
 }
+
+/** 카톡 등 알림에 실려 온 사진(오래된 것부터). 이 기능이 없는 예전 빌드면 빈 목록. */
+export async function getChatPhotos(sinceMs = 0, limit = 100): Promise<ChatPhoto[]> {
+  return native?.getChatPhotos ? native.getChatPhotos(sinceMs, limit).catch(() => []) : [];
+}
+export const chatPhotosSupported = () => !!native && typeof native.getChatPhotos === 'function';
 
 /** '공유 → 도로시': the item another app shared into Dorothy, once (null when there is none). */
 export async function takeSharedPayload(): Promise<SharedPayload | null> {

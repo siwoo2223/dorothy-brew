@@ -123,6 +123,10 @@ class DorothyInboxModule : Module() {
       SentStore.readSeen(context, sinceMs.toLong(), limit)
     }
 
+    AsyncFunction("getChatPhotos") { sinceMs: Double, limit: Int ->
+      ChatPhotoStore.read(context, sinceMs.toLong(), limit)
+    }
+
     // --- Real-time keyword alerts ---
     Function("setWatchKeywords") { list: List<String> -> KeywordAlert.setKeywords(context, list) }
     Function("getWatchKeywords") { KeywordAlert.getKeywords(context) }
