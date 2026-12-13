@@ -284,21 +284,32 @@ export async function readAutoPage(name: string): Promise<string | null> {
 
 /** wiki/kf-project/<name> 을 만들거나 통째로 바꾼다(폴더가 없으면 만든다). 이 폴더 밖에는 쓰지 않는다. */
 export async function writeAutoPage(name: string, text: string): Promise<'created' | 'updated'> {
-  const path = autoPath(name);
+  autoPath(name);
+  return writeWikiPage(KF_WIKI_DIR, name, text);
+}
+
+/** 도로시가 통째로 다시 쓰는 자동 페이지가 허락된 폴더(wiki 바로 아래 한 단계). */
+const AUTO_DIRS = new Set([KF_WIKI_DIR, 'wiki/팀']);
+
+/** wiki/<폴더>/<name> 을 만들거나 통째로 바꾼다(폴더가 없으면 wiki 아래에 만든다). AUTO_DIRS 밖에는 쓰지 않는다. */
+export async function writeWikiPage(dir: string, name: string, text: string): Promise<'created' | 'updated'> {
+  if (!AUTO_DIRS.has(dir)) throw new Error(`자동으로 쓸 수 없는 폴더예요: ${dir}`);
+  if (!name || /[/\\]/.test(name) || name.startsWith('.')) throw new Error(`자동 페이지 이름이 이상해요: ${name}`);
+  const path = `${dir}/${name}`;
   const index = await loadIndex();
   const old = fileOf(index, path);
   if (old) {
     await google.driveWriteText(index.root.email, old.id, text);
     return 'updated';
   }
-  let dir = folderIdOf(index, KF_WIKI_DIR);
-  if (!dir) {
+  let folder = folderIdOf(index, dir);
+  if (!folder) {
     const wiki = folderIdOf(index, 'wiki');
     if (!wiki) throw new Error('Leo-Brain에 wiki 폴더가 없어요.');
-    dir = await google.driveCreateFolder(index.root.email, wiki, 'kf-project');
-    index.folders.set(KF_WIKI_DIR, dir);
+    folder = await google.driveCreateFolder(index.root.email, wiki, dir.slice('wiki/'.length));
+    index.folders.set(dir, folder);
   }
-  const id = await google.driveCreateText(index.root.email, dir, name, text);
+  const id = await google.driveCreateText(index.root.email, folder, name, text);
   // 같은 실행 안에서 다시 쓰면 새로 만들지 않고 바꾸게 목록에도 넣어 둔다.
   index.files.set(path, { id, path, mimeType: 'text/markdown', modifiedTime: new Date().toISOString() });
   return 'created';
