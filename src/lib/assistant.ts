@@ -59,6 +59,7 @@ import * as pbOffice from './officePc';
 import * as pbWatches from './watches';
 import * as priceWatch from './priceWatch';
 import * as youtube from './youtube';
+import { cleanDeep, cleanText } from './jsonSafe';
 import * as cw from './companyWrite';
 import * as brain from './brain';
 import * as skills from './skills';
@@ -1451,21 +1452,7 @@ const json = (v: unknown) => JSON.stringify(v);
  * and control characters other than tab / newline / carriage return.
  */
 function clean(s: string | undefined): string {
-  if (!s) return '';
-  let out = '';
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff) {
-      const n = s.charCodeAt(i + 1);
-      if (n >= 0xdc00 && n <= 0xdfff) { out += s[i] + s[i + 1]; i++; continue; }
-      continue; // lone high surrogate
-    }
-    if (c >= 0xdc00 && c <= 0xdfff) continue; // lone low surrogate
-    if (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) continue; // control chars
-    if (c === 0x7f) continue;
-    out += s[i];
-  }
-  return out;
+  return cleanText(s);
 }
 
 /** "YYYY-MM-DD (요일)" for a date, read in Philippine time so relative dates never drift. */
@@ -2608,7 +2595,9 @@ function meterClient(client: Anthropic, tag: string) {
   const create = msgs.create.bind(msgs);
   const stream = msgs.stream.bind(msgs);
   const patched = msgs as unknown as { create: unknown; stream: unknown };
-  patched.create = (body: { model?: string; stream?: boolean }, options?: unknown) => {
+  // 모든 요청 본문의 글에서 반쪽 이모지·제어 문자를 뺀다(400 "hex escape" 방지, GitHub #263).
+  patched.create = (raw: { model?: string; stream?: boolean }, options?: unknown) => {
+    const body = cleanDeep(raw);
     const p = (create as (b: unknown, o?: unknown) => Promise<unknown>)(body, options);
     if (!body?.stream) {
       p.then(
@@ -2621,7 +2610,8 @@ function meterClient(client: Anthropic, tag: string) {
     }
     return p;
   };
-  patched.stream = (body: { model?: string }, options?: unknown) => {
+  patched.stream = (raw: { model?: string }, options?: unknown) => {
+    const body = cleanDeep(raw);
     const s = (stream as (b: unknown, o?: unknown) => ReturnType<typeof msgs.stream>)(body, options);
     let last: { model?: string; usage?: costMeter.UsageLike } | null = null;
     let done = false;
