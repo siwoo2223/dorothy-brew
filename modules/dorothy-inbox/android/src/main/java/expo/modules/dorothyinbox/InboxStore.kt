@@ -101,6 +101,7 @@ object InboxStore {
     // Real-time keyword alerts on each genuinely new message.
     for (o in fresh) {
       KeywordAlert.check(context, o.optString("conversation"), o.optString("sender"), o.optString("text"), o.optString("app"))
+      OwnerHuntAlert.check(context, o.optString("conversation"), o.optString("sender"), o.optString("text"), o.optString("app"))
     }
   }
 

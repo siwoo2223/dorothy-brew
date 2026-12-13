@@ -106,6 +106,21 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
     await step('bookingRelay', backgroundBookingRelay);
+    // 지사 방 주인 문의 → 카톡 기록에서 후보 찾아 대화에 올리고 알림(답장은 사장님이 [보내기]).
+    await step('ownerHunt', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const oh: typeof import('./ownerHunt') = require('./ownerHunt');
+      let first = '';
+      const n = await oh.ownerHuntIfDue(async (turn) => {
+        if (!first) first = turn.text.split('\n').slice(0, 3).join(' ');
+        await pushIncomingChat({ ...turn, id: `own-${newId()}`, createdAt: new Date().toISOString() });
+      });
+      if (n && !isQuiet()) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const notifications: typeof import('./notifications') = require('./notifications');
+        await notifications.notifyNow('todo', { title: `📦 주인 문의 ${n}건 — 후보를 찾아 뒀어요`, body: first.slice(0, 180), url: '/', ai: false });
+      }
+    });
     // 약속 전 브리핑: 앞으로 36시간 캘린더 일정에 알림을 맞춘다(Claude 없이 이 폰 기록만 — 앱을 안 열어도 울리게).
     await step('meetingBriefs', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
