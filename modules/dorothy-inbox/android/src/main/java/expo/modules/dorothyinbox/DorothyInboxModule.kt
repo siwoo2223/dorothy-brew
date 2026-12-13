@@ -123,6 +123,8 @@ class DorothyInboxModule : Module() {
       SentStore.readSeen(context, sinceMs.toLong(), limit)
     }
 
+    Function("setOwnerHunt") { on: Boolean, rooms: List<String> -> OwnerHuntAlert.configure(context, on, rooms) }
+
     AsyncFunction("getChatPhotos") { sinceMs: Double, limit: Int ->
       ChatPhotoStore.read(context, sinceMs.toLong(), limit)
     }

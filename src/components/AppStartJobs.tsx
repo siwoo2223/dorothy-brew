@@ -23,6 +23,7 @@ import { dailyQuestionOnce } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
 import { teamPageIfDue } from '../lib/teams';
 import { unidentifiedPageIfDue } from '../lib/unidentified';
+import { ownerHuntIfDue, syncOwnerHuntNative } from '../lib/ownerHunt';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
 import { flushServerLog } from '../lib/serverLog';
@@ -161,6 +162,11 @@ export function AppStartJobs() {
               post: (turn) => actions.appendChat(turn),
             }),
           );
+          // 지사 방 "누구 화물?" 문의 → 카톡 기록에서 주인 후보 찾기(알림을 눌러 앱이 열리면 바로).
+          await step('ownerHunt', async () => {
+            await syncOwnerHuntNative();
+            await ownerHuntIfDue((turn) => actions.appendChat(turn));
+          });
           await step('bookingRelay', () =>
             bookingRelayIfDue(
               {
