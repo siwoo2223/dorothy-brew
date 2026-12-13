@@ -153,3 +153,27 @@ def test_is_folder_row():
     assert is_folder_row(ChatRow(room="조용한 채팅빙", preview="12개의 채팅방"))  # 이름 OCR 이 틀려도
     assert is_folder_row(ChatRow(room="조용한 재팅방", preview=""))  # 낮 OCR 에서 실제로 나온 이름
     assert not is_folder_row(ChatRow(room="KF - KINGS FOOD", preview="네 채팅방 만들었어요"))
+
+
+def test_wait_loaded_and_find_open_chat(monkeypatch):
+    import sys
+    import types
+
+    from receivables import night_read
+    monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace(IsWindowVisible=lambda h: True))
+    seq = [{1: "대화내용을 불러오는 중 입니다.", 2: "KF - KINGS FOOD"}] * 3 + [{2: "KF - KINGS FOOD"}]
+
+    class Drv:
+        n = 0
+
+        def _kakao_windows(self):
+            w = seq[min(self.n, len(seq) - 1)]
+            self.n += 1
+            return w
+    t = [0.0]
+    assert night_read._wait_loaded(Drv(), 20, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    stuck = type("D", (), {"_kakao_windows": lambda self: {1: "대화내용을 불러오는 중 입니다."}})()
+    t[0] = 0.0
+    assert not night_read._wait_loaded(stuck, 2, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    assert night_read._find_open_chat(Drv(), "KF - KINGS FOOD (이름 확인 필요)") == 2
+    assert night_read._find_open_chat(Drv(), "없는 방") == 0
