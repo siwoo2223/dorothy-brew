@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -114,6 +115,50 @@ def _viber_window() -> int | None:
     return best["hwnd"] if best else None
 
 
+def _lost_colon_time(n: int) -> str:
+    """'5:20' 의 ':' 을 OCR 이 놓쳐 520 이 된 것처럼 보이면 '5:20', 아니면 ''. (세 자리, 시 1~9, 분 00~59)"""
+    if 100 <= n <= 959 and n % 100 < 60:
+        return f"{n // 100}:{n % 100:02d}"
+    return ""
+
+
+def _junk_room(room: str) -> bool:
+    """글자 인식이 지어낸 방 이름: '十'(새 대화 + 버튼)처럼 한 글자짜리 기호·한자. 한글·영문·숫자 한 글자는 둔다."""
+    r = room.strip()
+    if not r:
+        return True
+    return len(r) == 1 and not re.match(r"[가-힣A-Za-z0-9]", r)
+
+
+def fix_rows(rows: list[ChatRow]) -> list[ChatRow]:
+    """바이버 목록 줄 손질 - 2026-12-11 확인한 오류 세 가지.
+
+    1) 시간 '5:20' 의 ':' 을 놓쳐 '520' 이 안 읽은 수(또는 이름 줄 숫자)로 들어감 → 시간이 비어 있으면 시간으로 되돌린다.
+       바이버는 방 이름 옆 인원수가 없어서 이름 줄 숫자도 시간으로 본다.
+    2) '十' 같은 한 글자 기호 방(새 대화 버튼을 잘못 읽음) → 뺀다.
+    3) 같은 방이 한 번 읽기에 두 번 나옴 → 처음 것만.
+    """
+    out: list[ChatRow] = []
+    seen: set[str] = set()
+    for r in rows:
+        if _junk_room(r.room):
+            continue
+        if not r.time_label:
+            for attr in ("members", "unread"):
+                t = _lost_colon_time(getattr(r, attr))
+                if t:
+                    r.time_label = t
+                    setattr(r, attr, 0)
+                    break
+        r.members = 0  # 바이버는 인원수를 보여 주지 않는다
+        key = r.room.strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
+
+
 def _read(img, left: int, top: int, width: int):
     """창 그림 → (방 줄들, OCR 줄들). 목록 칸은 창 왼쪽 LEFT_SHARE 안에서 시간 글자의 오른쪽 끝까지."""
     from .kakao_inbox import _ocr_image
@@ -121,7 +166,7 @@ def _read(img, left: int, top: int, width: int):
     img = img.crop((0, 0, int(img.width * LEFT_SHARE), img.height))
     ocr = _ocr_image(img, left, top)
     lines, panel_w = list_panel(split_merged(ocr, left, width * LEFT_SHARE), left, width)
-    return parse_chat_list(lines, left, panel_w), ocr
+    return fix_rows(parse_chat_list(lines, left, panel_w)), ocr
 
 
 def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
