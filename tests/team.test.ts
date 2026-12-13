@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { DIVISIONS, MAX_TEAM_TASKS, parseDivision, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, teamMember, teamReport, toolTrail, type MemberResult } from '../src/lib/team';
+import { DIVISIONS, GUIDE_MAX, guidePath, guideText, MAX_TEAM_TASKS, parseDivision, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, teamMember, teamReport, toolTrail, type MemberResult } from '../src/lib/team';
 import { pushEntry, TEAM_LOG_MAX, toEntry } from '../src/lib/teamLog';
 
 const WRITE_TOOLS = [
@@ -134,4 +134,25 @@ test('팀원 시스템 글에 부서와 쓰지 않을 자료', () => {
   const s = memberSystemText(teamMember('content')!);
   assert.match(s, /부업 부서/);
   assert.match(s, /회사 서버/);
+});
+
+test('지침서 경로: Leo-Brain wiki/팀/<부서>-<팀>.md (위키에 올린 이름과 같음)', () => {
+  assert.equal(guidePath(teamMember('logistics')!), 'wiki/팀/업무-물류운영팀.md');
+  assert.equal(guidePath(teamMember('invest')!), 'wiki/팀/개인-투자팀.md');
+  assert.equal(guidePath(teamMember('agency')!), 'wiki/팀/부업-제작대행팀.md');
+});
+
+test('지침 본문: 머리말 빼고, 길면 자름', () => {
+  assert.equal(guideText('---\ntitle: x\n---\n# 지침\n- 매일 아침'), '# 지침\n- 매일 아침');
+  assert.equal(guideText(null), '');
+  assert.ok(guideText('가'.repeat(GUIDE_MAX + 50)).endsWith('(길어서 여기까지)'));
+});
+
+test('시스템 글: 지침이 있으면 넣고 규칙이 먼저, 없으면 지침 없음', () => {
+  const m = teamMember('finance')!;
+  const withG = memberSystemText(m, '---\na: b\n---\n## 언제\n- 매주 월 미수 정리');
+  assert.match(withG, /매주 월 미수 정리/);
+  assert.match(withG, /위 규칙.*먼저/);
+  assert.match(withG, /미정/);
+  assert.match(memberSystemText(m), /지침 없음/);
 });
