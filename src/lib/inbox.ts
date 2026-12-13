@@ -3,6 +3,7 @@ import { PermissionsAndroid, Platform } from 'react-native';
 
 import { markExternalLaunch } from './appReturn';
 import * as contacts from './contacts';
+import { safeSlice } from './jsonSafe';
 import { maskText } from './secretMask';
 import { roomGroupKey } from './srcLink';
 
@@ -281,10 +282,10 @@ export function formatMessages(messages: InboxMessage[], maxChars = Infinity, no
     const note = notes?.[key] ? `, ${notes[key]}` : '';
     // refs: 챙김이 줄마다 원본을 가리키게 붙이는 짧은 표시([m1] …, srcLink.buildTriageRefs).
     const ref = refs?.[key] ? `[${refs[key]}] ` : '';
-    out += `\n${ref}[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${maskIncoming(m.text, m.time).slice(0, 400)}`).join('\n') + '\n';
+    out += `\n${ref}[${key}] (${list.length}건, ${kind}${note})\n` + list.map((m) => `- ${when(m.time)} ${m.sender}: ${safeSlice(maskIncoming(m.text, m.time), 400)}`).join('\n') + '\n';
   }
   // Keep the newest part when it has to be cut.
-  return out.length > maxChars ? '…(앞부분 생략)\n' + out.slice(-maxChars) : out.trim();
+  return out.length > maxChars ? '…(앞부분 생략)\n' + safeSlice(out, -maxChars) : out.trim();
 }
 
 export function formatCalls(calls: CallEntry[], refs?: string[]): string {
