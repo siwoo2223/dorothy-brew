@@ -461,6 +461,34 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
     return saved
 
 
+LOADING_TEXT = "불러오는"
+
+
+def _wait_loaded(drv, seconds: float = 20.0, sleep=time.sleep, clock=time.time) -> bool:
+    """카톡 '대화내용을 불러오는 중 입니다.' 창이 사라질 때까지 기다린다. 반환: 사라졌으면 True.
+    2026-12-14 실험: 방을 처음 열면 이 창이 뜨고, 그 사이 누른 Ctrl+S 는 무시된다(12-12~14 밤 카톡 저장 0개의 원인).
+    같은 방을 두 번째 열면(이미 불러옴) Ctrl+S 저장 창이 바로 떴다."""
+    import win32gui
+
+    end = clock() + seconds
+    while True:
+        busy = [h for h, t in drv._kakao_windows().items() if LOADING_TEXT in (t or "") and win32gui.IsWindowVisible(h)]
+        if not busy:
+            return True
+        if clock() >= end:
+            return False
+        sleep(0.5)
+
+
+def _find_open_chat(drv, room: str) -> int:
+    """이미 열려 있는 같은 이름의 방 창(밤 작업이 전에 열어 둔 채 남은 창 등). 없으면 0."""
+    room = (room or "").replace(" (이름 확인 필요)", "").strip()
+    for h, t in drv._kakao_windows().items():
+        if room and (t or "").strip() == room:
+            return h
+    return 0
+
+
 def _kakao_open_and_save(drv, row, tried: set[str], log, on_text: Callable[[str, str], None]) -> str | None | bool:
     """방 하나 열기 → '대화 내용 저장' → on_text(방 제목, txt 전체). 반환: 저장한 방 제목 / 이미 한 방이면 False / 저장 실패면 None."""
     import win32api
@@ -470,6 +498,11 @@ def _kakao_open_and_save(drv, row, tried: set[str], log, on_text: Callable[[str,
     before = drv._kakao_windows()
     drv._double_click(int(row.left + 30), int(row.top + max(row.height, 10) / 2))
     chat = drv._new_window(before, 4.0)
+    if chat and LOADING_TEXT in win32gui.GetWindowText(chat):  # 불러오는 중 알림 창이 먼저 잡힌 경우
+        others = [h for h in drv._kakao_windows() if h not in before and LOADING_TEXT not in win32gui.GetWindowText(h)]
+        chat = others[-1] if others else 0
+    if not chat:
+        chat = _find_open_chat(drv, row.room)  # 이미 열려 있던 방이면 새 창이 안 뜬다
     if not chat:
         log(f"🌙 카톡 '{row.room}' 방이 열리지 않아 건너뜁니다.")
         return False
@@ -482,10 +515,16 @@ def _kakao_open_and_save(drv, row, tried: set[str], log, on_text: Callable[[str,
             return False
         TMP_DIR.mkdir(parents=True, exist_ok=True)
         target = TMP_DIR / f"{int(time.time() * 1000)}.txt"
+        _wait_loaded(drv)
         drv._bring_to_front(chat)
         before2 = drv._kakao_windows()
         drv._key(win32con.VK_CONTROL, ord("S"))
         dlg = drv._file_dialog(before2, 5.0)
+        if not dlg:  # 아직 불러오는 중이었으면 한 번 더
+            _wait_loaded(drv, 30.0)
+            drv._bring_to_front(chat)
+            drv._key(win32con.VK_CONTROL, ord("S"))
+            dlg = drv._file_dialog(before2, 8.0)
         if not dlg:
             log(f"🌙 카톡 '{title}': 대화 내용 저장 창이 뜨지 않았습니다.")
             return None
