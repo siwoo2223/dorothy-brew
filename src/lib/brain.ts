@@ -246,7 +246,8 @@ export async function brainFolderFiles(dir: string, force = false): Promise<{ id
 /** 경로 그대로 파일 전체 글(자르지 않음). 없으면 null. */
 export async function readBrainFileFull(path: string): Promise<string | null> {
   const index = await loadIndex();
-  const f = index.files.get(path);
+  // 맥에서 올린 한글 이름(NFD)도 찾는다.
+  const f = index.files.get(path) ?? [...index.files.values()].find((x) => x.path.normalize('NFC') === path.normalize('NFC'));
   if (!f) return null;
   return google.driveReadText(index.root.email, f.id);
 }
