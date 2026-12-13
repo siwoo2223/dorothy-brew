@@ -21,6 +21,7 @@ import { loadMeter } from '../lib/costMeter';
 import { noteFromInput, quickHaiku } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
+import { teamPageIfDue } from '../lib/teams';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
 import { flushServerLog } from '../lib/serverLog';
@@ -180,6 +181,8 @@ export function AppStartJobs() {
             const line = await kfSyncIfDue();
             if (line) actions.appendChat({ role: 'assistant', text: line });
           });
+          // 팀 현황(한국·마닐라·세부·개인·부업) → Leo-Brain wiki/팀/팀 현황.md (3시간마다, 사장님 드라이브에만).
+          await step('teamPage', () => teamPageIfDue(getState()));
         }
         await updateJob;
       } finally {
