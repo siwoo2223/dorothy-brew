@@ -87,7 +87,8 @@ jobs:
           if [ "$HAS" != "true" ]; then
             gh api -X POST "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=agent-needs-key' >/dev/null || true
             BODY="도로시 개발 요청을 받았지만, AI 작업자(Claude) 키가 아직 없어 기다리고 있어요.
-          저장소 Settings → Secrets and variables → Actions 에 \`ANTHROPIC_API_KEY\` 또는 \`CLAUDE_CODE_OAUTH_TOKEN\` 을 넣은 뒤, 도로시의 '내 요청'에서 [다시 시도]를 누르거나 여기에 \`@claude\` 라고 댓글을 달아 주세요."
+          저장소 Settings → Secrets and variables → Actions 에 \`ANTHROPIC_API_KEY\` 또는 \`CLAUDE_CODE_OAUTH_TOKEN\` 을 넣은 뒤, 도로시의 '내 요청'에서 [다시 시도]를 누르거나 여기에 \`@claude\` 라고 댓글을 달아 주세요.
+          (앱 설정 '도로시 두뇌'에 넣은 키는 휴대폰에만 저장돼서 이 작업자는 쓸 수 없어요. 여기 키는 따로 넣어야 해요.)"
             gh api -X POST "repos/$REPO/issues/$NUMBER/comments" -f body="$BODY" >/dev/null || true
           fi
 

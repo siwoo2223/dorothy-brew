@@ -8,6 +8,7 @@ import { Card } from '../components/ui';
 import { logActivity } from '../lib/activityLog';
 import { approvalGroups, nudgeAsk, type CandApproval, type DraftApproval, type LateApproval, type MemApproval } from '../lib/approvals';
 import { handOffToChat } from '../lib/draftHandoff';
+import { OCR_TAG, looksGarbled } from '../lib/officeInbox';
 import { useStore } from '../lib/store';
 import { recordDraftDropped } from '../lib/trustLog';
 import { useTheme } from '../lib/theme';
@@ -180,7 +181,7 @@ function DraftItem({ d, note, children }: { d: DraftApproval; note?: string | nu
         quote={d.original}
         label={d.originalLabel}
         target={
-          d.original || d.nudge
+          (d.original && !looksGarbled(d.original) && !d.original.includes(OCR_TAG.trim())) || d.nudge
             ? undefined
             : d.draft.kind === 'gmail'
               ? { kind: 'gmail', to: d.draft.to, threadId: d.draft.threadId }

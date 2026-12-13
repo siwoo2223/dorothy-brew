@@ -52,12 +52,44 @@ export function manilaToMs(s: string): number {
   return m ? Date.parse(`${m[1]}T${m[2].length === 5 ? `${m[2]}:00` : m[2]}+08:00`) : NaN;
 }
 
-/** 휴대폰 알림과 같은 모양으로(챙김·할 일 감지가 그대로 쓰게). */
+// ───────────── #271 글자 인식(OCR)으로 깨진 미리보기 ─────────────
+// 사무실 PC 도우미는 카톡 채팅 목록을 '글자 인식'으로 읽는다(설정 find_mode=ocr). 그래서 "안녕6kÅtl으",
+// "했는:및 언제품" 처럼 일부가 엉뚱한 글자로 읽히는 줄이 생긴다(인코딩 문제가 아님). 원문을 고칠 수는 없으니
+// 깨져 보이는 줄에 표시를 달아, 화면과 도로시가 그 글을 그대로 믿지 않게 한다.
+
+/** 깨진 줄 앞에 붙는 표시. */
+export const OCR_TAG = '[PC 글자 인식·일부 틀릴 수 있음] ';
+/** 원문 칸 아래 안내. */
+export const OCR_NOTE = '사무실 PC 화면을 글자 인식으로 읽은 글이라 일부 글자가 틀릴 수 있어요. 정확한 원문은 카톡에서 확인해 주세요.';
+
+/**
+ * 한글 문장인데 글자 인식이 틀린 흔적이 있으면 true.
+ *  - 한글 문장 안의 라틴 확장 글자(Å, é, ø …)나 깨진 글자 기호(�)
+ *  - 한글 사이에 낀 엉뚱한 기호(했는:및, 가|나)
+ *  - 한글 바로 뒤에 숫자+영어 소문자가 섞인 덩어리(안녕6kt) — '20kg', 'KF드라이'처럼 흔한 모양은 제외
+ */
+export function looksGarbled(text: string): boolean {
+  const s = String(text ?? '');
+  if (s.includes('\uFFFD')) return true;
+  if (!/[가-힣]/.test(s)) return false;
+  if (/[\u00C0-\u024F]/.test(s)) return true;
+  if (/[가-힣][:;|\\{}^`~][가-힣]/.test(s)) return true;
+  if (/[가-힣]\d[a-z]{2,}(?!\w)/.test(s) && !/[가-힣]\d(kg|cm|mm|cbm|pcs|ea|box)\b/i.test(s)) return true;
+  return false;
+}
+
+/** 깨져 보이면 표시를 단다(이미 달려 있으면 그대로). */
+export function markGarbled(text: string): string {
+  const s = String(text ?? '');
+  return !s.startsWith(OCR_TAG) && looksGarbled(s) ? OCR_TAG + s : s;
+}
+
+/** 휴대폰 알림과 같은 모양으로(챙김·할 일 감지가 그대로 쓰게). 글자 인식이 깨진 줄은 표시를 단다(#271). */
 export function toMessages(items: OfficeInboxItem[]): InboxMessage[] {
   return items
     .map((it) => {
       const src = officeSource(it.room);
-      return { time: manilaToMs(it.seen_at), app: src.app, conversation: src.room, sender: src.room, text: it.preview || '(미리보기 없음)' };
+      return { time: manilaToMs(it.seen_at), app: src.app, conversation: src.room, sender: src.room, text: it.preview ? markGarbled(it.preview) : '(미리보기 없음)' };
     })
     .filter((m) => Number.isFinite(m.time))
     .sort((a, b) => a.time - b.time);
@@ -95,7 +127,7 @@ export function formatOfficeInbox(data: OfficeInbox, nowMs: number, max = 40): s
     const extra = count > 1 ? ` (외 ${count - 1}번 더 옴)` : '';
     const unread = last.unread ? `, 안읽음 ${last.unread}` : '';
     const label = officeSource(room).viber ? '바이버' : '카톡';
-    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (${label} ${last.time_label})` : ''}: ${last.preview || '(미리보기 없음)'}${unread}${extra}`;
+    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (${label} ${last.time_label})` : ''}: ${last.preview ? markGarbled(last.preview) : '(미리보기 없음)'}${unread}${extra}`;
   });
   const seenMs = manilaToMs(data.agent.inbox_seen_at || data.agent.seen);
   const quietMin = Number.isFinite(seenMs) ? Math.round((nowMs - seenMs) / 60000) : null;
