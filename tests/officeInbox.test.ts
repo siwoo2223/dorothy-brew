@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { describe, it, test } from 'node:test';
 
 import {
   dropOfficeDupes,
   formatOfficeInbox,
   isQuestion,
+  looksGarbled,
+  markGarbled,
+  OCR_TAG,
   manilaToMs,
   OFFICE_APP,
   OFFICE_VIBER_APP,
@@ -187,4 +190,26 @@ test('viberStall: 낮에 2시간 넘게 멈추면 한 번만', () => {
   assert.ok(off.alert && /도우미 연결이 끊겼어요\(마지막 연결 12-07 09:01\)/.test(off.reason));
   // 서버 시각이 없으면 휴대폰 시각으로
   assert.ok(viberStall({ ...a, now: '' }, noon, null).alert);
+});
+
+describe('#271 글자 인식으로 깨진 미리보기', () => {
+  it('깨진 줄을 알아본다', () => {
+    assert.equal(looksGarbled('안녕6kÅtl으'), true);
+    assert.equal(looksGarbled('이거 이번주로 예상 되신다 했는:및 언제품 기능말'), true);
+    assert.equal(looksGarbled('깨진�글자'), true);
+  });
+  it('보통 문장은 그대로 둔다', () => {
+    for (const ok of ['이거 이번주로 예상 되신다 했는데 언제 입고 가능할까요?', 'KF드라이 3박스 20kg 보냈어요', '총2kg 이에요', '사진을 보내셨습니다', 'Hello Åsa', '시간: 3시', 'ㅋㅋ 감사합니다']) {
+      assert.equal(looksGarbled(ok), false, ok);
+    }
+  });
+  it('toMessages 가 깨진 줄에만 표시를 단다(한 번만)', () => {
+    const msgs = toMessages([
+      { room: 'KF - 고객', preview: '안녕6kÅtl으', time_label: '', unread: 1, seen_at: '2026-12-13 10:00:00' },
+      { room: 'KF - 고객2', preview: '내일 보낼게요', time_label: '', unread: 1, seen_at: '2026-12-13 10:01:00' },
+    ]);
+    assert.equal(msgs[0].text, `${OCR_TAG}안녕6kÅtl으`);
+    assert.equal(msgs[1].text, '내일 보낼게요');
+    assert.equal(markGarbled(msgs[0].text), msgs[0].text);
+  });
 });
