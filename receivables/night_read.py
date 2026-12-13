@@ -245,6 +245,44 @@ class Stopped(Exception):
     """PC 를 쓰기 시작해서 멈춤."""
 
 
+class NotOpen(Exception):
+    """앱(바이버) 창을 찾지 못함."""
+
+
+# 마지막 바이버 읽기에서 본 목록 줄 수 - 0개 방일 때 "대화 없음"과 "시간 글자 인식 실패"를 가르려고(2026-12-14)
+LAST_STATS: dict[str, int] = {}
+
+
+def write_status(folder: Path, day: dt.date, label: str, text: str, at: dt.datetime | None = None) -> None:
+    """그날 파일 끝에 밤 읽기 결과 한 줄을 남긴다. 0개 방이어도 파일이 생겨 "안 돌았음"과 구별된다(2026-12-14 Leo 요청)."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{day.isoformat()}.md"
+        head = "" if path.exists() else (
+            f"# {label} 대화 전체 {day.isoformat()}\n\n"
+            "발송 도우미가 새벽에 어제 대화가 있던 방을 열어 모은 대화 전체(방별).\n\n")
+        stamp = (at or dt.datetime.now()).strftime("%m-%d %H:%M")
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{head}> 밤 읽기 결과 ({stamp} PC 시각): {text}\n\n")
+    except OSError:
+        pass
+
+
+def status_text(name: str, n: int, stats: dict[str, int] | None = None) -> str:
+    label = "카톡" if name == "kakao" else "바이버"
+    if n:
+        return f"{label} {n}개 방 저장"
+    if name == "viber" and stats:
+        seen, recent, no_time = stats.get("rows", 0), stats.get("recent", 0), stats.get("no_time", 0)
+        if recent:
+            return (f"바이버 0개 방 저장 - 목록 {seen}줄 중 최근 방 {recent}개를 열었지만 그날 날짜 대화가 없음"
+                    "(자정 넘어 온 메시지뿐이거나 날짜 구분 글자 인식 실패)")
+        if seen and no_time * 2 >= seen:
+            return f"바이버 0개 방 저장 - 목록 {seen}줄 중 {no_time}줄이 시간 글자를 못 읽음(글자 인식 문제 가능성)"
+        return f"바이버 0개 방 저장 - 목록 {seen}줄을 봤고 그날 대화가 있던 방이 없음"
+    return f"{label} 0개 방 저장 - 그날 대화가 있던 방이 없음"
+
+
 # ───────────────────────── 실행 ─────────────────────────
 class NightReader:
     """agent.py 가 20초마다 maybe_run() 을 부른다."""
@@ -352,18 +390,26 @@ class NightReader:
         for name, fn, folder in (("kakao", kakao_read, kakao_dir), ("viber", viber_read, viber_dir)):
             if d.get(f"{name}_done"):
                 continue
+            label = "카톡" if name == "kakao" else "바이버"
             try:
                 guard.mark()
+                LAST_STATS.clear()
                 n = fn(day, folder, d[name], guard, self.log)
                 d[f"{name}_done"] = True
-                self.log(f"🌙 {'카톡' if name == 'kakao' else '바이버'} {n}개 방을 저장했습니다 → {folder}")
+                self.log(f"🌙 {label} {n}개 방을 저장했습니다 → {folder}")
+                write_status(folder, day, label, status_text(name, n, dict(LAST_STATS)), self.now())
             except Stopped:
                 self.log("🌙 PC 를 쓰기 시작해서 밤 전체 읽기를 멈췄습니다(다음에 이어서 합니다).")
                 self.state.save()
                 return
+            except NotOpen as exc:
+                d[f"{name}_done"] = True
+                self.log(f"🌙 {label} 밤 전체 읽기 건너뜀: {exc}")
+                write_status(folder, day, label, f"{label} 건너뜀 - {exc}", self.now())
             except Exception as exc:
                 d[f"{name}_done"] = True  # 같은 오류로 밤새 방을 계속 열지 않게
-                self.log(f"🌙 {'카톡' if name == 'kakao' else '바이버'} 밤 전체 읽기 실패: {type(exc).__name__}: {exc}")
+                self.log(f"🌙 {label} 밤 전체 읽기 실패: {type(exc).__name__}: {exc}")
+                write_status(folder, day, label, f"{label} 실패 - {type(exc).__name__}: {exc}"[:300], self.now())
             self.state.save()
 
 
@@ -657,8 +703,7 @@ def viber_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
     _dpi_aware()
     main = _viber_window()
     if not main:
-        log("🌙 바이버가 켜져 있지 않아 건너뜁니다.")
-        return 0
+        raise NotOpen("바이버 창을 찾지 못함(꺼져 있거나 로그아웃)")
     was_min = bool(win32gui.IsIconic(main)) or not win32gui.IsWindowVisible(main)
     win32gui.ShowWindow(main, win32con.SW_RESTORE)
     time.sleep(0.8)
@@ -681,8 +726,13 @@ def viber_read(day: dt.date, folder: Path, done: list[str], guard: Guard,
                 break
             prev = names
             for r in rows:
-                if not r.time_label or not recent_label(r.time_label):
+                LAST_STATS["rows"] = LAST_STATS.get("rows", 0) + 1
+                if not r.time_label:
+                    LAST_STATS["no_time"] = LAST_STATS.get("no_time", 0) + 1
                     continue
+                if not recent_label(r.time_label):
+                    continue
+                LAST_STATS["recent"] = LAST_STATS.get("recent", 0) + 1
                 if r.room in seen:
                     continue
                 guard.check()
