@@ -153,3 +153,78 @@ def test_is_folder_row():
     assert is_folder_row(ChatRow(room="조용한 채팅빙", preview="12개의 채팅방"))  # 이름 OCR 이 틀려도
     assert is_folder_row(ChatRow(room="조용한 재팅방", preview=""))  # 낮 OCR 에서 실제로 나온 이름
     assert not is_folder_row(ChatRow(room="KF - KINGS FOOD", preview="네 채팅방 만들었어요"))
+
+
+def test_wait_loaded_and_find_open_chat(monkeypatch):
+    import sys
+    import types
+
+    from receivables import night_read
+    monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace(IsWindowVisible=lambda h: True))
+    seq = [{1: "대화내용을 불러오는 중 입니다.", 2: "KF - KINGS FOOD"}] * 3 + [{2: "KF - KINGS FOOD"}]
+
+    class Drv:
+        n = 0
+
+        def _kakao_windows(self):
+            w = seq[min(self.n, len(seq) - 1)]
+            self.n += 1
+            return w
+    t = [0.0]
+    assert night_read._wait_loaded(Drv(), 20, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    stuck = type("D", (), {"_kakao_windows": lambda self: {1: "대화내용을 불러오는 중 입니다."}})()
+    t[0] = 0.0
+    assert not night_read._wait_loaded(stuck, 2, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    assert night_read._find_open_chat(Drv(), "KF - KINGS FOOD (이름 확인 필요)") == 2
+    assert night_read._find_open_chat(Drv(), "없는 방") == 0
+
+
+# ── 2026-12-14 0개 방이어도 결과 한 줄 남기기 ──
+def test_write_status_creates_file_even_with_zero_rooms(tmp_path):
+    from receivables.night_read import status_text, write_status
+    day = dt.date(2026, 12, 13)
+    write_status(tmp_path, day, "바이버", status_text("viber", 0, {"rows": 12}), dt.datetime(2026, 12, 14, 0, 45))
+    text = (tmp_path / "2026-12-13.md").read_text(encoding="utf-8")
+    assert text.startswith("# 바이버 대화 전체 2026-12-13")
+    assert "밤 읽기 결과 (12-14 00:45 PC 시각): 바이버 0개 방 저장 - 목록 12줄을 봤고" in text
+
+
+def test_write_status_goes_after_rooms(tmp_path):
+    from receivables.night_read import status_text, write_status
+    day = dt.date(2026, 12, 13)
+    append_room(tmp_path, day, "KF21", ["[a] hi"], "바이버")
+    write_status(tmp_path, day, "바이버", status_text("viber", 1), dt.datetime(2026, 12, 14, 0, 45))
+    text = (tmp_path / "2026-12-13.md").read_text(encoding="utf-8")
+    assert text.count("# 바이버 대화 전체") == 1
+    assert text.index("## KF21") < text.index("밤 읽기 결과") and "바이버 1개 방 저장" in text
+
+
+def test_status_text_tells_causes_apart():
+    from receivables.night_read import status_text
+    assert "시간 글자를 못 읽음" in status_text("viber", 0, {"rows": 10, "no_time": 7})
+    assert "그날 날짜 대화가 없음" in status_text("viber", 0, {"rows": 10, "recent": 2})
+    assert status_text("kakao", 0) == "카톡 0개 방 저장 - 그날 대화가 있던 방이 없음"
+
+
+def test_run_writes_status_for_skip_and_error(tmp_path, monkeypatch):
+    import receivables.night_read as nr
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    monkeypatch.setenv("KF_BRAIN_RAW_DIR", str(raw))
+    monkeypatch.setattr(nr, "STATE_FILE", tmp_path / "s.json")
+
+    def kakao(*a):
+        raise RuntimeError("창 없음")
+
+    def viber(*a):
+        raise nr.NotOpen("바이버 창을 찾지 못함")
+
+    monkeypatch.setattr(nr, "kakao_read", kakao)
+    monkeypatch.setattr(nr, "viber_read", viber)
+    r = NightReader(lambda t: None, now=lambda: dt.datetime(2026, 12, 14, 0, 40))
+    r.state = nr.NightState(tmp_path / "s.json")
+    r.run(dt.date(2026, 12, 13), tick=lambda: 0)
+    k = (raw / "카카오톡" / "_대화" / "2026-12-13.md").read_text(encoding="utf-8")
+    v = (raw / "바이버" / "_대화" / "2026-12-13.md").read_text(encoding="utf-8")
+    assert "카톡 실패 - RuntimeError: 창 없음" in k
+    assert "바이버 건너뜀 - 바이버 창을 찾지 못함" in v
