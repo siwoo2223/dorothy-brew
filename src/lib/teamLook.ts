@@ -52,6 +52,14 @@ export const TEAM_LOOK: Record<TeamMemberId, TeamLook> = {
     can: ['오늘 주문 정리', '품절로 못 받은 주문 찾기', '배송 문제 정리', '품절·유통기한 임박 품목'],
     ask: ['킹스푸드팀, 오늘 들어온 주문 정리해 줘', '킹스푸드팀, 품절 임박 품목 알려 줘'],
   },
+  purchasing: {
+    color: '#5C6BC0',
+    soft: '#E8EAF6',
+    nickname: '알뜰이',
+    intro: '무엇을·언제·얼마에 샀는지 보고 다음 구매와 실을 항차를 챙기는 구매 담당',
+    can: ['품목별 구매 주기·다음 구매일', '단가 변화(지난번·평균 대비)', '실을 항차 추천(냉동·드라이·항공)', '공급사별 구매 정리', '재구매 점검(2주 안)'],
+    ask: ['구매팀, 2주 안에 다시 사야 할 품목 알려 줘', '구매팀, 고등어 언제 얼마에 샀는지 정리해 줘', '구매팀, 이번에 사면 어느 항차에 싣는 게 좋아?'],
+  },
   research: {
     color: '#9575CD',
     soft: '#F1EBFA',
@@ -116,7 +124,7 @@ export function shade(hex: string, amt: number): string {
 export const inkOf = (color: string) => shade(color, -0.45);
 
 /** 팀장 도로시. */
-export const LEADER_LOOK = { color: '#7C6CF2', soft: '#EEEBFF', nickname: '도로시', intro: '팀원 10명에게 일을 나눠 주고 보고서를 모아 드리는 팀장' };
+export const LEADER_LOOK = { color: '#7C6CF2', soft: '#EEEBFF', nickname: '도로시', intro: '팀원 11명에게 일을 나눠 주고 보고서를 모아 드리는 팀장' };
 
 export type Mood = 'working' | 'waiting' | 'idle';
 export const moodOf = (s: TeamProgress['status']): Mood => (s === 'active' ? 'working' : s === 'waiting' ? 'waiting' : 'idle');

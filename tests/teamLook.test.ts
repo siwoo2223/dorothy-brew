@@ -1,11 +1,11 @@
-// 비서 팀 캐릭터 데이터: 10팀 모두 모습·할 수 있는 것·시키는 말이 있고, 시키는 말은 그 팀 이름으로 시작(누르면 그 팀에 맡겨지게).
+// 비서 팀 캐릭터 데이터: 11팀 모두 모습·할 수 있는 것·시키는 말이 있고, 시키는 말은 그 팀 이름으로 시작(누르면 그 팀에 맡겨지게).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { TEAM } from '../src/lib/team';
 import { bubbleText, inkOf, moodCounts, moodOf, shade, TEAM_LOOK } from '../src/lib/teamLook';
 
-test('10팀 모두 색·이름·할 수 있는 것·시키는 말', () => {
+test('11팀 모두 색·이름·할 수 있는 것·시키는 말', () => {
   for (const m of TEAM) {
     const look = TEAM_LOOK[m.id];
     assert.ok(look, m.id);
