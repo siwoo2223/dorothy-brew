@@ -73,9 +73,12 @@ export function ADrawerHost() {
   // 닫히는 동안(밀려 나가는 그림)에도 그려 둔다. 열림이 꺼지는 그 순간에 켠다(효과 안에서 바로 바꾸지 않게).
   const [closing, setClosing] = useState(false);
   const [wasOpen, setWasOpen] = useState(req.open);
+  // #286: '확인 기다리는 것' 목록은 기본으로 접어 둔다(제목을 누르면 펼침). '확인 N'으로 열면 펼친 채로.
+  const [pendingOpen, setPendingOpen] = useState(req.open && req.section === 'pending');
   if (wasOpen !== req.open) {
     setWasOpen(req.open);
     if (!req.open) setClosing(true);
+    else setPendingOpen(req.section === 'pending');
   }
   const shown = req.open || closing;
   const [q, setQ] = useState('');
@@ -218,9 +221,9 @@ export function ADrawerHost() {
                 scrollRef.current?.scrollTo({ y: Math.max(0, y - 4), animated: false });
               }}
             >
-              <SectionHead t={t} title="확인 기다리는 것" count={items.length} />
+              <SectionHead t={t} title="확인 기다리는 것" count={items.length} open={pendingOpen} onPress={() => setPendingOpen((v) => !v)} />
               {/* 결재함: 초안·후보·기억을 한 화면에서 바로 승인·보류. */}
-              {items.length ? (
+              {!pendingOpen ? null : items.length ? (
                 <Row t={t} onPress={() => go('/approvals')}>
                   <Text style={[styles.rowText, { color: t.accent, fontWeight: '800' }]} numberOfLines={1}>
                     📋 결재함에서 한 번에 처리
@@ -228,7 +231,7 @@ export function ADrawerHost() {
                   <Text style={[styles.value, { color: t.accent }]}>›</Text>
                 </Row>
               ) : null}
-              {items.length ? (
+              {!pendingOpen ? null : items.length ? (
                 items.map((it) => (
                   <Row key={it.key} t={t} onPress={() => openItem(it)}>
                     <View style={[styles.dot, { backgroundColor: it.tone === 'danger' ? t.danger : it.tone === 'warn' ? t.warn : it.tone === 'sub' ? t.subtext : t.accent }]} />
@@ -245,6 +248,7 @@ export function ADrawerHost() {
 
             <View>
               <SectionHead t={t} title="회사" />
+              <LinkRow t={t} icon="team" title="비서팀" sub="팀원별 대화 · 맡긴 일 · 보고" onPress={() => go('/team')} />
               <LinkRow t={t} icon="ship" title="화물" sub={cargoText(data.cargo)} onPress={() => go('/company')} />
               <LinkRow t={t} icon="wallet" title="돈" sub={moneyText(data.money)} onPress={() => go('/finance')} />
               <LinkRow t={t} icon="cal" title="출항 스케줄" sub={scheduleText(data.cargo, state.sailings)} onPress={() => go('/schedule')} />
@@ -310,16 +314,25 @@ export function ADrawerHost() {
   );
 }
 
-function SectionHead({ t, title, count }: { t: Theme; title: string; count?: number }) {
-  return (
-    <View style={styles.sectionHead}>
-      <Text style={{ color: t.subtext, fontSize: 12.5, fontWeight: '800', flex: 1 }}>{title}</Text>
+function SectionHead({ t, title, count, open, onPress }: { t: Theme; title: string; count?: number; open?: boolean; onPress?: () => void }) {
+  const inner = (
+    <>
+      <Text style={{ color: t.subtext, fontSize: 12.5, fontWeight: '800', flex: 1 }}>
+        {title}
+        {onPress ? (open ? '  ▲' : '  ▼') : ''}
+      </Text>
       {count !== undefined && count > 0 && (
         <View style={[styles.count, { backgroundColor: t.accentSoft }]}>
           <Text style={{ color: t.accent, fontSize: 11.5, fontWeight: '800' }}>{count}</Text>
         </View>
       )}
-    </View>
+    </>
+  );
+  if (!onPress) return <View style={styles.sectionHead}>{inner}</View>;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityState={{ expanded: !!open }} accessibilityLabel={`${title} ${open ? '접기' : '펼치기'}`} style={[styles.sectionHead, { paddingVertical: 6 }]}>
+      {inner}
+    </Pressable>
   );
 }
 
