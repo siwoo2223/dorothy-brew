@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { approvalGroups } from '../src/lib/approvals';
-import { isDue, orderText, parseOrder, parseRelays, parseTable, PRESET_RELAY, roomMessages, settled, tableProblems, totalsText, unverified, type Msg } from '../src/lib/orderRelay';
+import { isDue, kakaoNameTime, orderText, parseOrder, parseRelays, parseTable, PRESET_RELAY, roomMessages, settled, tableProblems, totalsText, unverified, type Msg } from '../src/lib/orderRelay';
 
 const MON = Date.parse('2026-12-14T10:00:00+08:00'); // 월요일 오전 10시(마닐라)
 const M = (min: number, conversation: string, text: string, sender = '킹스푸드 실장'): Msg => ({ time: MON - min * 60_000, conversation, sender, text });
@@ -110,4 +110,9 @@ test('표 사진: 잘못 읽은 칸·못 읽은 TOTAL은 확인 필요', () => {
   assert.deepEqual(tableProblems(t.rows), ['목장우유: 칸 합 24 ≠ TOTAL 27', '빙그레 딸기: TOTAL을 못 읽음(칸 합 24)']);
   assert.match(totalsText(PRESET_RELAY, t, MON), /킹스푸드 우유 주문 총수량 전달드립니다 \(12\/14 월\)/);
   assert.deepEqual(parseTable('주문표 아님'), { title: '', rows: [] });
+});
+
+test('kakaoNameTime: PC 카톡 받은 사진 이름 → 보낸 시각(한국 시간)', () => {
+  assert.equal(kakaoNameTime('KakaoTalk_20261214_091500123.png'), Date.parse('2026-12-14T09:15:00+09:00'));
+  assert.equal(kakaoNameTime('사진.png'), null);
 });

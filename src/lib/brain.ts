@@ -252,6 +252,29 @@ export async function readBrainFileFull(path: string): Promise<string | null> {
   return google.driveReadText(index.root.email, f.id);
 }
 
+/**
+ * 위키 아래 한 폴더 안을 목록 캐시 없이 바로 읽는다(PC 도우미가 방금 넣은 사진 등). 캐시에 있는 가장 깊은 폴더부터
+ * 드라이브에 직접 물어 내려가므로 새 폴더도 찾는다. 폴더가 없으면 null.
+ */
+export async function brainListFresh(dir: string, max = 100): Promise<{ email: string; entries: google.DriveEntry[] } | null> {
+  const index = await loadIndex();
+  const parts = dir.split('/').filter(Boolean);
+  let i = parts.length;
+  let id: string | undefined;
+  for (; i > 0; i--) {
+    id = folderIdOf(index, parts.slice(0, i).join('/'));
+    if (id) break;
+  }
+  if (!id) id = index.root.id;
+  for (; i < parts.length; i++) {
+    const kids = await google.driveQuery(index.root.email, `'${esc(id)}' in parents and mimeType='${google.FOLDER_MIME}'`, 200);
+    const hit = kids.find((k) => nfc(k.name) === nfc(parts[i]));
+    if (!hit) return null;
+    id = hit.id;
+  }
+  return { email: index.root.email, entries: await google.driveQuery(index.root.email, `'${esc(id)}' in parents`, max) };
+}
+
 // ── kf-project 자동 위키(kfSync.ts): _원본/kf-project 를 읽어 wiki/kf-project 에만 쓴다. 지우는 일은 없다. ──
 export const KF_SOURCE_DIR = '_원본/kf-project';
 export const KF_WIKI_DIR = 'wiki/kf-project';

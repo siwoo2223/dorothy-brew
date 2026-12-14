@@ -169,3 +169,11 @@ export function totalsText(r: Pick<OrderRelay, 'from' | 'label'>, t: OrderTable,
   const lines = t.rows.map((x) => `- ${x.name} ${x.total ?? x.cells.reduce((a, b) => a + b, 0)}`);
   return `${head}\n\n${lines.join('\n')}\n\n확인 부탁드립니다. 감사합니다.`;
 }
+
+/** 카톡 PC 가 받은 파일 이름 KakaoTalk_YYYYMMDD_HHMMSSmmm = 보낸 시각(사무실 PC 시계, 한국 시간). 아니면 null. */
+export function kakaoNameTime(name: string): number | null {
+  const m = /KakaoTalk_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(name);
+  if (!m) return null;
+  const t = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+09:00`);
+  return Number.isFinite(t) ? t : null;
+}
