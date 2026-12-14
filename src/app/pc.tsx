@@ -1,5 +1,5 @@
 import { useFocusEffect, useNavigation } from 'expo-router';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { PcScreenImage } from '../components/PcScreenImage';
@@ -28,6 +28,11 @@ const STATUS_LABEL: Record<string, string> = {
 /**
  * PC 원격 조작: 사무실 PC 화면을 보고 사장님이 직접 누르고 입력한다. 여기서 누른 버튼은 그 자체가 [실행]이라 바로 PC로 간다
  * (requested_by 'owner'). 빨간 [중지]는 화면 맨 위에 늘 보인다. 모든 동작은 회사 서버에 기록된다.
+ *
+ * 2026-12-14 듀얼 모니터·실시간 보기: PC가 모니터 둘 이상을 알려 주면 [모니터 1] [모니터 2] [전체] 버튼.
+ * 고른 모니터로 화면을 받고, 누르기·굴리기는 그 사진의 모니터(와 사진 크기)로 보낸다.
+ * [실시간 보기]를 켜면 이 화면을 보는 동안 2.5초마다 작은 사진을 한 장씩 받는다(앞 요청이 끝나야 다음,
+ * 다른 명령 중·크게 보기 중엔 쉼, 나가거나·끄거나·중지하면 멈춤, 5분 뒤 저절로 꺼짐).
  */
 export default function PcScreen() {
   const t = useTheme();
@@ -41,9 +46,24 @@ export default function PcScreen() {
   const [err, setErr] = useState('');
   const [text, setText] = useState('');
   const [target, setTarget] = useState('');
-  const [viewer, setViewer] = useState(false);
+  const [viewerUri, setViewerUri] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [monitor, setMonitor] = useState<number | null>(null); // 고른 모니터(null = 안 고름 → PC가 주 모니터)
+  const [monitors, setMonitors] = useState<pc.PcMonitors | null>(null);
+  const [live, setLive] = useState(false);
   const alive = useRef(true);
+  const focused = useRef(false);
+  const shotRef = useRef<pc.PcShot | null>(null);
+  const liveFiles = useRef(new Set<string>()); // 실시간으로 받은 사진 파일(바뀌면 지움)
+  const busyRef = useRef(false);
+  const onRef = useRef(false);
+  const liveRef = useRef(false);
+  const liveInFlight = useRef(false);
+  const liveStart = useRef(0);
+  const liveMisses = useRef(0);
+  const liveAbort = useRef({ aborted: false });
+  const monitorRef = useRef<number | null>(null);
+  const viewerRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     navigation.setOptions({ title: 'PC 원격 조작' });
@@ -60,10 +80,41 @@ export default function PcScreen() {
     }
   }, []);
 
+  /**
+   * 새로 받은 사진 띄우기. 늦게 도착한 옛 사진은 버린다. want = 화면을 달라고 한 모니터(그와 다르면 알림).
+   * 실시간 사진은 같은 모니터·같은 크기면 고른 자리를 그대로 둔다.
+   */
+  const applyShot = useCallback((got: pc.PcShot, fromLive: boolean, want: number | null, done = true) => {
+    const cur = shotRef.current;
+    if (!pc.isNewerShot(cur, got)) {
+      if (fromLive) pc.pcDropShotFile(got.uri);
+      return;
+    }
+    shotRef.current = got;
+    setShot(got);
+    if (fromLive) liveFiles.current.add(got.uri);
+    if (cur && liveFiles.current.has(cur.uri) && cur.uri !== viewerRef.current) {
+      liveFiles.current.delete(cur.uri);
+      pc.pcDropShotFile(cur.uri);
+    }
+    if (!fromLive || !cur || cur.w !== got.w || cur.h !== got.h || cur.monitor !== got.monitor) setMark(null);
+    // 실패 결과의 사진에는 모니터 표시가 없다 → 그때는 버튼을 그대로 둔다.
+    if (done || got.monitors) setMonitors(got.monitors ?? null);
+    if (done && want != null && got.monitor !== want) {
+      const now = got.monitor == null ? '주 모니터' : pc.monitorLabel(got.monitor);
+      setErr(`${pc.monitorLabel(want)} 화면을 못 가져왔어요. 지금 보이는 건 ${now}예요. (PC 도우미·회사 서버가 아직 옛 버전일 수 있어요)`);
+      setMonitor(got.monitor ?? null);
+    }
+  }, []);
+
+  /** 화면 요청에 붙일 모니터(고른 게 없으면 PC가 주 모니터). */
+  const screenArgs = useCallback((): Record<string, unknown> => (monitorRef.current == null ? {} : { monitor: monitorRef.current }), []);
+
   /** 사장님이 누른 동작 하나: 바로 보내고, 끝날 때까지 상태를 보여 준 뒤 새 화면을 띄운다. */
   const run = useCallback(
     async (kind: pc.PcKind, args: Record<string, unknown> = {}): Promise<boolean> => {
-      if (busy) return false;
+      if (busy || busyRef.current) return false;
+      busyRef.current = true;
       setBusy(true);
       setErr('');
       setStatusBad(false);
@@ -79,8 +130,7 @@ export default function PcScreen() {
           return null;
         });
         if (got && alive.current) {
-          setShot({ id: got.id, uri: got.uri, w: got.w, h: got.h, windowTitle: got.windowTitle });
-          setMark(null);
+          applyShot(pc.shotOf(got), false, kind === 'screen' ? pc.monitorArg(args.monitor) : null, r.status === 'done');
         }
         return r.status === 'done';
       } catch (e) {
@@ -90,28 +140,121 @@ export default function PcScreen() {
         }
         return false;
       } finally {
+        busyRef.current = false;
         if (alive.current) setBusy(false);
         loadState();
       }
     },
-    [busy, loadState],
+    [busy, loadState, applyShot],
   );
+
+  const stopLive = useCallback((why = '') => {
+    liveRef.current = false;
+    liveAbort.current.aborted = true;
+    setLive(false);
+    if (why && alive.current) {
+      setStatus(why);
+      setStatusBad(true);
+    }
+  }, []);
+
+  /** 실시간 보기 한 박자: 앞 요청이 끝났고 다른 명령이 없을 때만 작은 화면 한 장. */
+  const liveTick = useCallback(async () => {
+    const step = pc.liveStep({
+      live: liveRef.current,
+      focused: focused.current,
+      on: onRef.current,
+      busy: busyRef.current,
+      inFlight: liveInFlight.current,
+      paused: viewerRef.current != null,
+      startedAt: liveStart.current,
+      now: Date.now(),
+    });
+    if (step === 'stop') {
+      stopLive(onRef.current ? '실시간 보기는 5분이 지나 꺼졌어요. 다시 켜면 이어서 봐요.' : '');
+      return;
+    }
+    if (step !== 'fetch') return;
+    liveInFlight.current = true;
+    const signal = liveAbort.current;
+    const want = monitorRef.current;
+    try {
+      const id = await pc.pcSend('screen', { ...(want == null ? {} : { monitor: want }), live: true }, { requestedBy: 'owner' });
+      const r = await pc.pcWait(id, { intervalMs: 500, timeoutMs: 10000, signal });
+      if (!alive.current || signal.aborted) return;
+      if (r.status === 'timeout') {
+        liveMisses.current += 1;
+        if (liveMisses.current >= 3) stopLive('실시간 화면이 오지 않아요. PC 도우미가 켜져 있는지 확인해 주세요.');
+        return;
+      }
+      if (r.status !== 'done') {
+        stopLive(`실시간 보기 멈춤 — ${pc.statusText(r)}`);
+        return;
+      }
+      liveMisses.current = 0;
+      const got = await pc.pcDownloadShot(r).catch(() => null);
+      if (got && alive.current) {
+        applyShot(pc.shotOf(got), true, want);
+      }
+    } catch (e) {
+      if (alive.current) stopLive(`실시간 보기 멈춤 — ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      liveInFlight.current = false;
+    }
+  }, [applyShot, stopLive]);
+
+  // 실시간 보기: 켜져 있고 이 화면을 보는 동안만 박자를 친다(나가면·끄면 멈춤).
+  useFocusEffect(
+    useCallback(() => {
+      if (!live) return undefined;
+      const signal = { aborted: false };
+      liveAbort.current = signal;
+      liveTick();
+      const timer = setInterval(liveTick, pc.LIVE_INTERVAL_MS);
+      return () => {
+        clearInterval(timer);
+        signal.aborted = true;
+      };
+    }, [live, liveTick]),
+  );
+
+  const startLive = () => {
+    liveStart.current = Date.now();
+    liveMisses.current = 0;
+    liveRef.current = true;
+    setErr('');
+    setStatus('실시간 보기 — 2~3초마다 새 화면이에요.');
+    setStatusBad(false);
+    setLive(true);
+  };
+
+  const pickMonitor = (n: number) => {
+    setMonitor(n);
+    monitorRef.current = n;
+    setMark(null);
+    setErr('');
+    if (liveRef.current) liveTick();
+    else run('screen', { monitor: n });
+  };
 
   useFocusEffect(
     useCallback(() => {
       alive.current = true;
+      focused.current = true;
       if (!companyConfigured()) {
         setErr('회사 서버가 연결돼 있지 않아요. 설정 → 회사 현황 연결에서 주소와 토큰을 넣어 주세요.');
         return () => {
           alive.current = false;
+          focused.current = false;
         };
       }
       // 들어오면 상태를 읽고, 켜져 있는데 아직 화면이 없으면 한 장 찍어 온다.
       loadState().then((s) => {
-        if (s?.enabled && !s.stopped && !shot) run('screen');
+        if (s?.enabled && !s.stopped && !shot) run('screen', screenArgs());
       });
       return () => {
         alive.current = false;
+        focused.current = false;
       };
       // 화면에 들어올 때 한 번만.
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -119,6 +262,7 @@ export default function PcScreen() {
   );
 
   const stop = async () => {
+    stopLive();
     setStopping(true);
     try {
       await pc.pcStop('owner');
@@ -135,18 +279,31 @@ export default function PcScreen() {
 
   const toggle = async (on: boolean) => {
     setErr('');
+    if (!on) stopLive();
     try {
       await pc.pcEnable(on);
       const s = await loadState();
-      if (on && s?.enabled) run('screen');
+      if (on && s?.enabled) run('screen', screenArgs());
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   const on = !!state?.enabled && !state.stopped;
+  // 박자(liveTick)는 refs 로 지금 값을 본다.
+  useEffect(() => {
+    onRef.current = on;
+    monitorRef.current = monitor;
+    liveRef.current = live;
+    viewerRef.current = viewerUri;
+  }, [on, monitor, live, viewerUri]);
   const center = shot ? { x: Math.round(shot.w / 2), y: Math.round(shot.h / 2) } : null;
   const at = mark ?? center;
+  /** 좌표 명령에 붙일 것: 그 사진의 모니터와 사진 크기(좌표 기준). */
+  const ofShot = (): Record<string, unknown> =>
+    shot ? { ...(shot.monitor == null ? {} : { monitor: shot.monitor }), w: shot.w, h: shot.h } : {};
+  const choices = pc.monitorChoices(monitors);
+  const picked = monitor ?? shot?.monitor ?? 1;
 
   const off = busy || !on;
 
@@ -192,6 +349,7 @@ export default function PcScreen() {
           <>
             <PcScreenImage uri={shot.uri} w={shot.w} h={shot.h} marks={mark ? [mark] : []} onTap={on && !busy ? setMark : undefined} />
             <Text style={{ color: t.subtext, fontSize: 12 }} numberOfLines={2}>
+              {shot.monitor != null && choices.length ? `${pc.monitorLabel(shot.monitor)} · ` : ''}
               {shot.windowTitle ? `창: ${shot.windowTitle} · ` : ''}
               {mark ? `고른 자리 (${mark.x}, ${mark.y})` : '화면을 눌러 누를 자리를 고르세요'}
             </Text>
@@ -202,26 +360,42 @@ export default function PcScreen() {
           </View>
         )}
 
+        {choices.length ? (
+          <View style={styles.wrap}>
+            {choices.map((n) => (
+              <PcBtn key={n} label={pc.monitorLabel(n)} main={n === picked} disabled={busy || !on} onPress={() => pickMonitor(n)} />
+            ))}
+          </View>
+        ) : null}
+
         <View style={styles.row}>
-          <PcBtn label="🔄 새로고침" main disabled={off} onPress={() => run('screen')} />
+          <PcBtn label="🔄 새로고침" main disabled={off} onPress={() => run('screen', screenArgs())} />
           {shot ? (
-            <Pressable onPress={() => setViewer(true)} style={[styles.btn, { backgroundColor: t.card, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
+            <Pressable onPress={() => setViewerUri(shot.uri)} style={[styles.btn, { backgroundColor: t.card, borderColor: t.border, borderWidth: StyleSheet.hairlineWidth }]}>
               <Text style={{ color: t.text, fontSize: 14, fontWeight: '700' }}>🔍 크게 보기</Text>
             </Pressable>
           ) : null}
         </View>
 
+        <View style={[styles.liveRow, { borderColor: t.border }]}>
+          <Switch value={live} onValueChange={(v) => (v ? startLive() : stopLive())} disabled={!on} accessibilityLabel="실시간 보기" />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: t.text, fontWeight: '700' }}>실시간 보기</Text>
+            <Text style={{ color: t.subtext, fontSize: 11 }}>2~3초마다 새 화면. 5분 뒤 저절로 꺼져요.</Text>
+          </View>
+        </View>
+
         {mark && (
           <View style={styles.row}>
-            <PcBtn label="클릭" main disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'left', double: false })} />
-            <PcBtn label="더블클릭" disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'left', double: true })} />
-            <PcBtn label="오른쪽 클릭" disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'right', double: false })} />
+            <PcBtn label="클릭" main disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'left', double: false, ...ofShot() })} />
+            <PcBtn label="더블클릭" disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'left', double: true, ...ofShot() })} />
+            <PcBtn label="오른쪽 클릭" disabled={off} onPress={() => run('click', { x: mark.x, y: mark.y, button: 'right', double: false, ...ofShot() })} />
           </View>
         )}
 
         <View style={styles.row}>
-          <PcBtn label="⬆ 위로 굴리기" disabled={off || !at} onPress={() => at && run('scroll', { x: at.x, y: at.y, dy: 3 })} />
-          <PcBtn label="⬇ 아래로 굴리기" disabled={off || !at} onPress={() => at && run('scroll', { x: at.x, y: at.y, dy: -3 })} />
+          <PcBtn label="⬆ 위로 굴리기" disabled={off || !at} onPress={() => at && run('scroll', { x: at.x, y: at.y, dy: 3, ...ofShot() })} />
+          <PcBtn label="⬇ 아래로 굴리기" disabled={off || !at} onPress={() => at && run('scroll', { x: at.x, y: at.y, dy: -3, ...ofShot() })} />
         </View>
 
         <Text style={[styles.label, { color: t.subtext }]}>글 입력 (지금 깜빡이는 칸에 들어가요)</Text>
@@ -266,7 +440,7 @@ export default function PcScreen() {
           <Body muted>아직 없어요.</Body>
         )}
       </ScrollView>
-      {viewer && shot ? <PhotoViewer key={shot.uri} urls={[shot.uri]} index={0} onClose={() => setViewer(false)} /> : null}
+      {viewerUri ? <PhotoViewer key={viewerUri} urls={[viewerUri]} index={0} onClose={() => setViewerUri(null)} /> : null}
     </View>
   );
 }
@@ -299,6 +473,7 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   btn: { flexGrow: 1, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', minHeight: 44 },
   label: { fontSize: 12, fontWeight: '700', marginTop: 6 },
+  liveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 10 },
   empty: { borderWidth: 1, borderStyle: 'dashed', borderRadius: 10, padding: 24, alignItems: 'center' },
   listCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 12 },
   item: { paddingVertical: 8, gap: 2 },
