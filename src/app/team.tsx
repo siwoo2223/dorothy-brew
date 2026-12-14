@@ -1,15 +1,16 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { Body, Card, Title } from '../components/ui';
+import { Body, Card } from '../components/ui';
 import { Markdown } from '../components/Markdown';
-import { TeamRoutineList } from '../components/TeamRoutineList';
+import { TeamMascot } from '../components/TeamMascot';
 import { useStore } from '../lib/store';
 import { DIVISIONS, toolTrail } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
+import { bubbleText, LEADER_LOOK, moodCounts, moodOf, TEAM_LOOK } from '../lib/teamLook';
+import type { TeamProgress } from '../lib/teamProgress';
 import { routineById } from '../lib/teamRoutine';
-import { KIND_LABEL, progressLine, STATUS_LABEL, type TeamProgress } from '../lib/teamProgress';
 import { teamProgressNow } from '../lib/teams';
 import { useTheme } from '../lib/theme';
 
@@ -19,22 +20,17 @@ const when = (iso: string) => {
 };
 
 /**
- * 비서 팀 기록: 팀장 도로시가 팀원(물류·킹스푸드·영업홍보·조사)에게 나눠 준 일과 팀원 보고서. 최근 20번, 이 폰에만.
- * 팀원은 읽기·조사·초안만 한다(보내기·저장은 팀장이 확인 카드로).
+ * 비서 팀(/team): 팀장 도로시와 팀원 10명을 귀여운 캐릭터로. 캐릭터 표정·움직임이 지금 상태(일하는 중·할 일 있음·쉬는 중)를
+ * 보여 주고, 누르면 그 팀 화면(/team-member?id=…)에서 하는 일·해야 할 일·할 수 있는 것·정기 업무·보고서를 본다.
+ * 아래에는 최근 가동 기록(이 폰에만, 최근 20번). 팀원은 읽기·조사·초안만 한다(보내기·저장은 팀장이 확인 카드로).
  */
 export default function Team() {
   const t = useTheme();
   const [runs, setRuns] = useState<TeamRunEntry[]>([]);
   const [open, setOpen] = useState<string | null>(null);
-  const [teamOpen, setTeamOpen] = useState<string | null>(null);
   const [progress, setProgress] = useState<TeamProgress[]>([]);
   const { state } = useStore();
   const { tasks, followups } = state;
-
-  const reload = useCallback(() => {
-    readTeamLog().then(setRuns);
-    teamProgressNow({ tasks, followups }).then(setProgress).catch(() => {});
-  }, [tasks, followups]);
 
   useFocusEffect(
     useCallback(() => {
@@ -47,66 +43,82 @@ export default function Team() {
     }, [tasks, followups]),
   );
 
+  const counts = moodCounts(progress);
+  const soft = (c: string, light: string) => (t.dark ? `${c}2E` : light);
+
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Card>
-        <Title>👥 비서 팀 팀별 진행 (팀장: 도로시)</Title>
-        {DIVISIONS.map((d) => (
-          <View key={d.id} style={{ marginTop: 8 }}>
-            <Text style={{ color: t.text, fontSize: 15, fontWeight: '800' }}>
-              {d.emoji} {d.name}
+      {/* 팀장 */}
+      <View style={[styles.hero, { backgroundColor: soft(LEADER_LOOK.color, LEADER_LOOK.soft), borderColor: `${LEADER_LOOK.color}55` }]}>
+        <TeamMascot color={LEADER_LOOK.color} mood={counts.working ? 'working' : 'idle'} size={84} crown />
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={{ color: t.text, fontSize: 19, fontWeight: '900' }}>우리 비서 팀</Text>
+          <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 18 }}>팀장 도로시 · {LEADER_LOOK.intro}</Text>
+          <View style={styles.pills}>
+            <Pill bg="#E3F6E5" fg="#2E7D32" label={`✨ 일하는 중 ${counts.working}`} />
+            <Pill bg="#FFF0E0" fg="#E65100" label={`📋 할 일 있음 ${counts.waiting}`} />
+            <Pill bg="#ECEEF3" fg="#5F6577" label={`💤 쉬는 중 ${counts.idle}`} />
+          </View>
+        </View>
+      </View>
+      <Text style={{ color: t.subtext, fontSize: 12, textAlign: 'center' }}>팀을 누르면 하는 일 · 해야 할 일 · 할 수 있는 것이 보여요</Text>
+
+      {DIVISIONS.map((d) => {
+        const members = progress.filter((p) => p.division === d.name);
+        if (!members.length) return null;
+        return (
+          <View key={d.id} style={{ gap: 8 }}>
+            <Text style={{ color: t.text, fontSize: 16, fontWeight: '900', marginTop: 4 }}>
+              {d.emoji} {d.name} 부서
             </Text>
-            {progress
-              .filter((p) => p.division === d.name)
-              .map((p) => {
-                const isOpen = teamOpen === p.id;
+            <View style={styles.grid}>
+              {members.map((p) => {
+                const look = TEAM_LOOK[p.id];
+                const autos = p.autos.filter((a) => !routineById(a.id));
+                const routines = p.autos.filter((a) => routineById(a.id));
                 return (
-                  <Pressable key={p.id} onPress={() => setTeamOpen(isOpen ? null : p.id)} hitSlop={4} style={{ paddingLeft: 8, paddingVertical: 4 }} accessibilityRole="button">
-                    <Text style={{ color: t.text, fontSize: 14, lineHeight: 21 }}>
-                      {p.emoji} <Text style={{ fontWeight: '800' }}>{p.name}</Text> · {STATUS_LABEL[p.status]}
-                    </Text>
-                    <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18 }}>{progressLine(p)}</Text>
-                    {isOpen ? (
-                      <View style={{ marginTop: 4, gap: 2 }}>
-                        {p.autos.some((a) => !routineById(a.id)) ? (
-                          <Text style={{ color: t.text, fontSize: 13, lineHeight: 19 }}>
-                            자동 업무:{' '}
-                            {p.autos
-                              .filter((a) => !routineById(a.id))
-                              .map((a) => `${a.on ? '✅' : '⏸️'} ${a.name}`)
-                              .join('  ')}
-                          </Text>
-                        ) : null}
-                        <TeamRoutineList team={p.id} onChanged={reload} />
-                        {p.last ? (
-                          <Text style={{ color: t.text, fontSize: 13, lineHeight: 19 }}>
-                            최근 가동: {p.last.task}
-                            {p.last.report ? ` → ${p.last.report}` : ''}
-                          </Text>
-                        ) : null}
-                        {p.items.slice(0, 8).map((it) => (
-                          <Text key={it.id} style={{ color: t.text, fontSize: 13, lineHeight: 19 }} numberOfLines={2}>
-                            · [{KIND_LABEL[it.kind]}] {it.text}
-                          </Text>
-                        ))}
-                        {p.items.length > 8 ? <Text style={{ color: t.subtext, fontSize: 12 }}>…{p.items.length - 8}개 더</Text> : null}
-                        {!p.items.length ? <Text style={{ color: t.subtext, fontSize: 13 }}>지금 맡은 열린 일은 없어요.</Text> : null}
-                      </View>
-                    ) : null}
+                  <Pressable
+                    key={p.id}
+                    onPress={() => router.push({ pathname: '/team-member', params: { id: p.id } })}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${p.name} 자세히`}
+                    style={({ pressed }) => [
+                      styles.tile,
+                      { backgroundColor: soft(look.color, look.soft), borderColor: `${look.color}55`, transform: [{ scale: pressed ? 0.97 : 1 }] },
+                    ]}
+                  >
+                    <View style={[styles.bubble, { backgroundColor: t.card, borderColor: `${look.color}66` }]}>
+                      <Text style={{ color: t.text, fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
+                        {bubbleText(p)}
+                      </Text>
+                    </View>
+                    <TeamMascot color={look.color} mood={moodOf(p.status)} size={70} badge={p.emoji} />
+                    <Text style={{ color: t.text, fontSize: 15, fontWeight: '900', marginTop: 4 }}>{look.nickname}</Text>
+                    <Text style={{ color: t.subtext, fontSize: 12 }}>{p.name}</Text>
+                    <View style={styles.stats}>
+                      {autos.length ? <Stat label={`⚙️ ${autos.filter((a) => a.on).length}/${autos.length}`} /> : null}
+                      {routines.length ? <Stat label={`⏰ ${routines.filter((a) => a.on).length}/${routines.length}`} /> : null}
+                      <Stat label={`📋 ${p.items.length}`} />
+                    </View>
                   </Pressable>
                 );
               })}
+            </View>
           </View>
-        ))}
+        );
+      })}
+
+      <Card>
         <Body muted>
-          팀을 누르면 자동 업무·맡은 일·최근 가동이 보여요(맡은 일은 할 일·회신 대기를 낱말로 나눈 추정이에요). 같은 판이 Leo-Brain 위키/팀/팀별 진행에도 3시간마다 적혀요.{'\n'}
-          도로시에게 &quot;물류운영팀은 FROZEN17, 정산팀은 이번 달 미수 정리해&quot;, &quot;부업팀 전체 가동해서 이번 주 할 일 뽑아&quot;처럼 말하면 나눠 맡겨요. 부서끼리 자료는 섞지 않아요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
+          ⚙️ 자동 업무 켜짐/전체 · ⏰ 정기 업무 켜짐/전체 · 📋 맡은 일(할 일·답할 것·받을 것을 낱말로 나눈 추정).{'\n'}
+          도로시에게 &quot;물류운영팀은 FROZEN25, 정산팀은 이번 달 미수 정리해&quot;처럼 말해도 나눠 맡겨요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
         </Body>
       </Card>
 
+      <Text style={{ color: t.text, fontSize: 16, fontWeight: '900', marginTop: 4 }}>📝 최근 가동 기록</Text>
       {runs.length === 0 && (
         <Card>
-          <Body muted>아직 팀을 가동한 기록이 없어요.</Body>
+          <Body muted>아직 팀을 가동한 기록이 없어요. 팀을 눌러 &quot;이렇게 시켜 보세요&quot;를 눌러 보세요.</Body>
         </Card>
       )}
 
@@ -145,6 +157,29 @@ export default function Team() {
   );
 }
 
+function Pill({ bg, fg, label }: { bg: string; fg: string; label: string }) {
+  return (
+    <View style={{ backgroundColor: bg, borderRadius: 12, paddingHorizontal: 9, paddingVertical: 4 }}>
+      <Text style={{ color: fg, fontSize: 12, fontWeight: '800' }}>{label}</Text>
+    </View>
+  );
+}
+
+function Stat({ label }: { label: string }) {
+  const t = useTheme();
+  return (
+    <View style={{ backgroundColor: t.card, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 2 }}>
+      <Text style={{ color: t.text, fontSize: 11, fontWeight: '700' }}>{label}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 12 },
+  container: { padding: 16, gap: 12, paddingBottom: 40 },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 22, borderWidth: 1.5, padding: 16 },
+  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
+  tile: { width: '48.5%', alignItems: 'center', borderRadius: 20, borderWidth: 1.5, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 8 },
+  bubble: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 3, marginBottom: 4, maxWidth: '100%' },
+  stats: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 4, marginTop: 6 },
 });

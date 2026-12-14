@@ -1,0 +1,277 @@
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
+import { useCallback, useLayoutEffect, useState, type ReactNode } from 'react';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { Markdown } from '../components/Markdown';
+import { TeamMascot } from '../components/TeamMascot';
+import { TeamRoutineList } from '../components/TeamRoutineList';
+import { useStore } from '../lib/store';
+import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
+import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
+import { bubbleText, moodOf, TEAM_LOOK } from '../lib/teamLook';
+import { STATUS_LABEL, type ProgressItem, type TeamProgress } from '../lib/teamProgress';
+import { routineById } from '../lib/teamRoutine';
+import { teamProgressNow } from '../lib/teams';
+import { useTheme } from '../lib/theme';
+
+const when = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
+const KIND: Record<ProgressItem['kind'], { label: string; bg: string; fg: string }> = {
+  owe: { label: '답할 것', bg: '#FFE9D6', fg: '#C25700' },
+  awaiting: { label: '받을 것', bg: '#E2ECFF', fg: '#2F5BB7' },
+  task: { label: '할 일', bg: '#E3F6E5', fg: '#2E7D32' },
+};
+
+type RunView = { at: string; task: string; ok: boolean; text: string; ms: number; tools?: string[] };
+
+/**
+ * 비서 팀원 한 명(/team-member?id=logistics): 귀여운 캐릭터와 함께 ①지금 하고 있는 것 ②해야 할 일 ③꺼져 있는 자동 업무
+ * ④정기 업무 켜기 ⑤할 수 있는 것 ⑥이렇게 시켜 보세요(누르면 대화로) ⑦최근 보고서. 읽기만 — 켜기·시키기는 사장님이 누를 때만.
+ */
+export default function TeamMemberScreen() {
+  const t = useTheme();
+  const navigation = useNavigation();
+  const params = useLocalSearchParams<{ id?: string }>();
+  const member = teamMember(params.id);
+  const { state } = useStore();
+  const { tasks, followups } = state;
+  const [p, setP] = useState<TeamProgress | null>(null);
+  const [reports, setReports] = useState<RunView[]>([]);
+  const [openReport, setOpenReport] = useState(0);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({ title: member ? `${member.emoji} ${member.name}` : '비서 팀' });
+  }, [navigation, member]);
+
+  const load = useCallback(
+    (id: TeamMemberId, alive: () => boolean) => {
+      teamProgressNow({ tasks, followups })
+        .then((list) => alive() && setP(list.find((x) => x.id === id) ?? null))
+        .catch(() => {});
+      readTeamLog().then((runs: TeamRunEntry[]) => {
+        if (!alive()) return;
+        const mine = runs.flatMap((r) => r.members.filter((m) => m.id === id).map((m) => ({ at: r.at, task: m.task, ok: m.ok, text: m.text, ms: m.ms, tools: m.tools })));
+        setReports(mine.slice(0, 3));
+      });
+    },
+    [tasks, followups],
+  );
+
+  // 안드로이드 뒤로 가기: 대화가 아니라 비서 팀 화면으로.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        router.navigate('/team');
+        return true;
+      });
+      return () => sub.remove();
+    }, []),
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!member) return;
+      let live = true;
+      load(member.id, () => live);
+      return () => {
+        live = false;
+      };
+    }, [member, load]),
+  );
+
+  if (!member) {
+    return (
+      <View style={[styles.container, { flex: 1, alignItems: 'center', justifyContent: 'center' }]}>
+        <Text style={{ color: t.subtext }}>어느 팀인지 모르겠어요. 비서 팀 화면에서 다시 골라 주세요.</Text>
+      </View>
+    );
+  }
+
+  const look = TEAM_LOOK[member.id];
+  const soft = t.dark ? `${look.color}2E` : look.soft;
+  const autos = (p?.autos ?? []).filter((a) => !routineById(a.id));
+  const routines = (p?.autos ?? []).filter((a) => routineById(a.id));
+  const doing = [...autos.filter((a) => a.on), ...routines.filter((a) => a.on)];
+  const items = p?.items ?? [];
+  const order: ProgressItem['kind'][] = ['owe', 'awaiting', 'task'];
+  const sorted = [...items].sort((a, z) => order.indexOf(a.kind) - order.indexOf(z.kind));
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      {/* 캐릭터 */}
+      <View style={[styles.hero, { backgroundColor: soft, borderColor: `${look.color}66` }]}>
+        <View style={[styles.bubble, { backgroundColor: t.card, borderColor: `${look.color}66` }]}>
+          <Text style={{ color: t.text, fontSize: 13, fontWeight: '800' }}>{p ? bubbleText(p) : '…'}</Text>
+        </View>
+        <TeamMascot color={look.color} mood={p ? moodOf(p.status) : 'idle'} size={120} badge={member.emoji} />
+        <Text style={{ color: t.text, fontSize: 22, fontWeight: '900', marginTop: 6 }}>{look.nickname}</Text>
+        <Text style={{ color: t.subtext, fontSize: 13 }}>
+          {p?.division ?? ''} 부서 · {member.name}
+        </Text>
+        <Text style={{ color: t.text, fontSize: 14, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>{look.intro}</Text>
+        {p ? (
+          <View style={[styles.chip, { backgroundColor: t.card, marginTop: 8 }]}>
+            <Text style={{ color: t.text, fontSize: 12, fontWeight: '800' }}>{STATUS_LABEL[p.status]}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      <Section icon="🟢" title="지금 하고 있어요" color={look.color}>
+        {doing.length ? (
+          doing.map((a) => (
+            <Row key={a.id} left={routineById(a.id) ? '⏰' : '⚙️'} text={a.name.replace(/^정기: /, '')} sub={routineById(a.id) ? '정기 업무 · 켜짐' : '자동 업무 · 켜짐'} />
+          ))
+        ) : (
+          <Text style={[styles.muted, { color: t.subtext }]}>지금은 맡겨 둔 자동 일이 없어요. 아래 ‘정기 업무’를 켜거나 ‘이렇게 시켜 보세요’를 눌러 보세요.</Text>
+        )}
+        {p?.last ? (
+          <Row left={p.last.ok ? '📝' : '⚠️'} text={`마지막 가동 ${when(p.last.at)}`} sub={`${p.last.task}${p.last.report ? ` → ${p.last.report}` : ''}`} />
+        ) : null}
+      </Section>
+
+      <Section icon="📋" title={`해야 할 일 ${items.length}개`} color={look.color}>
+        {sorted.length ? (
+          sorted.slice(0, 15).map((it) => (
+            <View key={it.id} style={styles.itemRow}>
+              <View style={[styles.kind, { backgroundColor: KIND[it.kind].bg }]}>
+                <Text style={{ color: KIND[it.kind].fg, fontSize: 11, fontWeight: '900' }}>{KIND[it.kind].label}</Text>
+              </View>
+              <Text style={{ color: t.text, fontSize: 13, lineHeight: 19, flex: 1 }} numberOfLines={3}>
+                {it.text}
+              </Text>
+            </View>
+          ))
+        ) : (
+          <Text style={[styles.muted, { color: t.subtext }]}>지금 이 팀이 맡은 열린 일은 없어요 🎉</Text>
+        )}
+        {sorted.length > 15 ? <Text style={[styles.muted, { color: t.subtext }]}>…{sorted.length - 15}개 더</Text> : null}
+        {sorted.length ? <Text style={[styles.note, { color: t.subtext }]}>할 일·회신 대기를 낱말로 나눈 추정이라 다른 팀 일이 섞일 수 있어요.</Text> : null}
+      </Section>
+
+      {autos.some((a) => !a.on) ? (
+        <Section icon="⏸️" title="꺼져 있는 자동 업무" color={look.color}>
+          {autos
+            .filter((a) => !a.on)
+            .map((a) => (
+              <Row key={a.id} left="⏸️" text={a.name} sub="켜면 도로시가 알아서 챙겨요" />
+            ))}
+          <Pressable onPress={() => router.navigate('/settings')} accessibilityRole="link" hitSlop={6}>
+            <Text style={{ color: t.accent, fontSize: 13, fontWeight: '800', marginTop: 4 }}>설정에서 켜기 ›</Text>
+          </Pressable>
+        </Section>
+      ) : null}
+
+      <Section icon="⏰" title="정기 업무" color={look.color}>
+        <TeamRoutineList team={member.id} onChanged={() => load(member.id, () => true)} />
+        {routines.length ? <Text style={[styles.note, { color: t.subtext }]}>켜 두면 그 시각이 지나 앱을 열 때 돌고 보고서가 대화에 올라와요(한 번에 AI 사용료가 들어요).</Text> : null}
+      </Section>
+
+      <Section icon="✨" title="할 수 있어요" color={look.color}>
+        <View style={styles.chips}>
+          {look.can.map((c) => (
+            <View key={c} style={[styles.canChip, { backgroundColor: soft, borderColor: `${look.color}55` }]}>
+              <Text style={{ color: t.text, fontSize: 12, fontWeight: '700' }}>{c}</Text>
+            </View>
+          ))}
+        </View>
+      </Section>
+
+      <Section icon="💬" title="이렇게 시켜 보세요" color={look.color}>
+        {look.ask.map((q) => (
+          <Pressable
+            key={q}
+            onPress={() => router.navigate({ pathname: '/chat', params: { ask: q } })}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.ask, { borderColor: look.color, backgroundColor: pressed ? soft : t.card }]}
+          >
+            <Text style={{ color: t.text, fontSize: 13, flex: 1 }}>“{q}”</Text>
+            <Text style={{ color: look.color, fontSize: 13, fontWeight: '900' }}>보내기 ›</Text>
+          </Pressable>
+        ))}
+        <Text style={[styles.note, { color: t.subtext }]}>누르면 대화로 바로 보내져요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 확인 카드로 올라와요.</Text>
+      </Section>
+
+      <Section icon="📝" title="최근 보고서" color={look.color}>
+        {reports.length ? (
+          reports.map((r, i) => {
+            const isOpen = openReport === i;
+            return (
+              <View key={`${r.at}-${i}`} style={[styles.report, { borderColor: `${look.color}44` }]}>
+                <Pressable onPress={() => setOpenReport(isOpen ? -1 : i)} hitSlop={6}>
+                  <Text style={{ color: t.subtext, fontSize: 12, fontWeight: '700' }}>
+                    {when(r.at)} · {Math.max(1, Math.round(r.ms / 1000))}초{r.ok ? '' : ' · 실패'}
+                  </Text>
+                  <Text style={{ color: t.text, fontSize: 13, fontWeight: '700', marginTop: 2 }} numberOfLines={isOpen ? undefined : 2}>
+                    맡긴 일: {r.task.split('\n').find((l) => l.trim() && !l.startsWith('[정기')) ?? r.task.split('\n')[0]}
+                  </Text>
+                  <Text style={{ color: t.accent, fontSize: 12, fontWeight: '800', marginTop: 4 }}>{isOpen ? '접기' : '보고서 펼치기'}</Text>
+                </Pressable>
+                {isOpen ? (
+                  <View style={{ marginTop: 6 }}>
+                    <Text style={{ color: t.subtext, fontSize: 11, marginBottom: 4 }}>쓴 도구: {toolTrail(r.tools) || '없음'}</Text>
+                    <Markdown text={r.text || '(빈 보고서)'} color={t.text} size={14} />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        ) : (
+          <Text style={[styles.muted, { color: t.subtext }]}>아직 보고서가 없어요. 위 ‘이렇게 시켜 보세요’를 눌러 첫 일을 맡겨 보세요.</Text>
+        )}
+      </Section>
+    </ScrollView>
+  );
+}
+
+function Section({ icon, title, color, children }: { icon: string; title: string; color: string; children: ReactNode }) {
+  const t = useTheme();
+  return (
+    <View style={[styles.section, { backgroundColor: t.card, borderColor: t.border }]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <View style={[styles.iconDot, { backgroundColor: `${color}22` }]}>
+          <Text style={{ fontSize: 15 }}>{icon}</Text>
+        </View>
+        <Text style={{ color: t.text, fontSize: 16, fontWeight: '900' }}>{title}</Text>
+      </View>
+      <View style={{ gap: 6 }}>{children}</View>
+    </View>
+  );
+}
+
+function Row({ left, text, sub }: { left: string; text: string; sub?: string }) {
+  const t = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
+      <Text style={{ fontSize: 15, width: 22 }}>{left}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: t.text, fontSize: 14, fontWeight: '700' }}>{text}</Text>
+        {sub ? (
+          <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 17 }} numberOfLines={3}>
+            {sub}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { padding: 16, gap: 12, paddingBottom: 48 },
+  hero: { alignItems: 'center', borderRadius: 26, borderWidth: 1.5, paddingVertical: 18, paddingHorizontal: 16 },
+  bubble: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 5, marginBottom: 6 },
+  chip: { borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
+  section: { borderRadius: 20, borderWidth: 1, padding: 14 },
+  iconDot: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  itemRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  kind: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, marginTop: 1 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  canChip: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 5 },
+  ask: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 12, paddingVertical: 10 },
+  report: { borderRadius: 14, borderWidth: 1, padding: 10 },
+  muted: { fontSize: 13, lineHeight: 19 },
+  note: { fontSize: 11, lineHeight: 16 },
+});
+
