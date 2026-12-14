@@ -56,7 +56,7 @@ export default function Team() {
           <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 18 }}>팀장 도로시 · {LEADER_LOOK.intro}</Text>
           <View style={styles.pills}>
             <Pill bg="#E3F6E5" fg="#2E7D32" label={`✨ 일하는 중 ${counts.working}`} />
-            <Pill bg="#FFF0E0" fg="#E65100" label={`📋 할 일 있음 ${counts.waiting}`} />
+            <Pill bg="#FFF0E0" fg="#B04500" label={`📋 할 일 있음 ${counts.waiting}`} />
             <Pill bg="#ECEEF3" fg="#5F6577" label={`💤 쉬는 중 ${counts.idle}`} />
           </View>
         </View>

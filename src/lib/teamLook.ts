@@ -102,6 +102,19 @@ export const TEAM_LOOK: Record<TeamMemberId, TeamLook> = {
   },
 };
 
+/** 색을 섞어 밝게/어둡게(볼터치·그림자·글자색용). amt: -1(검정)…1(흰색). */
+export function shade(hex: string, amt: number): string {
+  const n = parseInt(hex.replace('#', ''), 16);
+  const mix = (c: number) => Math.round(amt >= 0 ? c + (255 - c) * amt : c * (1 + amt));
+  const r = mix((n >> 16) & 255);
+  const g = mix((n >> 8) & 255);
+  const b = mix(n & 255);
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+}
+
+/** 흰 바탕 위 팀 색 글자: 노랑·주황처럼 밝은 몸 색은 그대로 쓰면 안 읽혀서 진하게. */
+export const inkOf = (color: string) => shade(color, -0.45);
+
 /** 팀장 도로시. */
 export const LEADER_LOOK = { color: '#7C6CF2', soft: '#EEEBFF', nickname: '도로시', intro: '팀원 10명에게 일을 나눠 주고 보고서를 모아 드리는 팀장' };
 

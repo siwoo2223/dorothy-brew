@@ -2,19 +2,9 @@ import { useEffect, useState } from 'react';
 import { Animated, Easing, Platform, Text, View } from 'react-native';
 import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
 
-import type { Mood } from '../lib/teamLook';
+import { shade, type Mood } from '../lib/teamLook';
 
 const NATIVE = Platform.OS !== 'web';
-
-/** 색을 섞어 밝게/어둡게(볼터치·그림자용). amt: -1(검정)…1(흰색). */
-function shade(hex: string, amt: number): string {
-  const n = parseInt(hex.replace('#', ''), 16);
-  const mix = (c: number) => Math.round(amt >= 0 ? c + (255 - c) * amt : c * (1 + amt));
-  const r = mix((n >> 16) & 255);
-  const g = mix((n >> 8) & 255);
-  const b = mix(n & 255);
-  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
-}
 
 /**
  * 비서 팀 캐릭터: 동글동글한 젤리 몸 + 큰 눈 + 볼터치. 기분(mood)에 따라 표정과 움직임이 다르다.

@@ -8,7 +8,7 @@ import { TeamRoutineList } from '../components/TeamRoutineList';
 import { useStore } from '../lib/store';
 import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
-import { bubbleText, moodOf, TEAM_LOOK } from '../lib/teamLook';
+import { bubbleText, inkOf, moodOf, TEAM_LOOK } from '../lib/teamLook';
 import { STATUS_LABEL, type ProgressItem, type TeamProgress } from '../lib/teamProgress';
 import { routineById } from '../lib/teamRoutine';
 import { teamProgressNow } from '../lib/teams';
@@ -20,7 +20,7 @@ const when = (iso: string) => {
 };
 
 const KIND: Record<ProgressItem['kind'], { label: string; bg: string; fg: string }> = {
-  owe: { label: '답할 것', bg: '#FFE9D6', fg: '#C25700' },
+  owe: { label: '답할 것', bg: '#FFE9D6', fg: '#A84A00' },
   awaiting: { label: '받을 것', bg: '#E2ECFF', fg: '#2F5BB7' },
   task: { label: '할 일', bg: '#E3F6E5', fg: '#2E7D32' },
 };
@@ -188,7 +188,7 @@ export default function TeamMemberScreen() {
             style={({ pressed }) => [styles.ask, { borderColor: look.color, backgroundColor: pressed ? soft : t.card }]}
           >
             <Text style={{ color: t.text, fontSize: 13, flex: 1 }}>“{q}”</Text>
-            <Text style={{ color: look.color, fontSize: 13, fontWeight: '900' }}>보내기 ›</Text>
+            <Text style={{ color: t.dark ? look.color : inkOf(look.color), fontSize: 13, fontWeight: '900' }}>보내기 ›</Text>
           </Pressable>
         ))}
         <Text style={[styles.note, { color: t.subtext }]}>누르면 대화로 바로 보내져요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 확인 카드로 올라와요.</Text>
