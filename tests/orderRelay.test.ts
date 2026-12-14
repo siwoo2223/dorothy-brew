@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { approvalGroups } from '../src/lib/approvals';
-import { isDue, kakaoNameTime, orderText, parseOrder, parseRelays, parseTable, PRESET_RELAY, roomMessages, settled, tableProblems, totalsText, unverified, type Msg } from '../src/lib/orderRelay';
+import { isDue, isLate, kakaoNameTime, orderText, parseOrder, parseRelays, parseTable, PRESET_RELAY, roomMessages, settled, tableProblems, totalsText, unverified, type Msg } from '../src/lib/orderRelay';
 
 const MON = Date.parse('2026-12-14T10:00:00+08:00'); // 월요일 오전 10시(마닐라)
 const M = (min: number, conversation: string, text: string, sender = '킹스푸드 실장'): Msg => ({ time: MON - min * 60_000, conversation, sender, text });
@@ -115,4 +115,9 @@ test('표 사진: 잘못 읽은 칸·못 읽은 TOTAL은 확인 필요', () => {
 test('kakaoNameTime: PC 카톡 받은 사진 이름 → 보낸 시각(한국 시간)', () => {
   assert.equal(kakaoNameTime('KakaoTalk_20261214_091500123.png'), Date.parse('2026-12-14T09:15:00+09:00'));
   assert.equal(kakaoNameTime('사진.png'), null);
+});
+
+test('isLate: 한국 11시(마닐라 10시)부터 못 찾았다고 알린다', () => {
+  assert.equal(isLate(Date.parse('2026-12-14T10:59:00+09:00')), false);
+  assert.equal(isLate(Date.parse('2026-12-14T11:00:00+09:00')), true);
 });
