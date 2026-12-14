@@ -91,8 +91,8 @@ export async function runOrderRelays(ai: OrderAi, opts: { force?: boolean; now?:
       }
       if (!msgs.length) {
         out.push({ id: r.id, result: `오늘 "${r.from}" 방 메시지·사진이 아직 없어요(휴대폰 알림, 사무실 PC 도우미가 받은 사진을 봐요).` });
-        // 저녁 7시가 지나도 없으면 한 번만 알리고 이번 주는 접는다.
-        if (!opts.force && new Date(now + 8 * 3600_000).getUTCHours() >= 19) {
+        // PC 도우미가 사진을 보는 시간(한국 8~11시) 뒤인 마닐라 11시(한국 12시)가 지나도 없으면 한 번만 알리고 이번 주는 접는다.
+        if (!opts.force && new Date(now + 8 * 3600_000).getUTCHours() >= 11) {
           done[r.id] = today;
           await pushIncomingChat({ id: `ord-${r.id}-${today}`, role: 'assistant', createdAt: new Date(now).toISOString(), text: `🥛 오늘(${WEEKDAY[r.weekday]}) "${r.from}" 방에서 ${r.label} 글을 못 찾았어요. 다른 데로 왔으면 직접 챙겨 주세요.` });
         }
