@@ -50,7 +50,7 @@ export function draftTurn(f: Followup, answer: w.DraftAnswer, room: w.WaitingRoo
     if (f.via?.kind === 'gmail') {
       const subject = f.via.subject ? (/^re:/i.test(f.via.subject) ? f.via.subject : `Re: ${f.via.subject}`) : f.what;
       card = { id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who, cat: 'nudge' };
-    } else card = { id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who, cat: 'nudge' };
+    } else card = { id, kind: 'kakao', room: f.via?.to || f.who, text: draft, ...(f.via?.app ? { app: f.via.app } : {}), who: f.who, cat: 'nudge' };
     return { role: 'assistant', text: `${f.who}님께 "${thing}" 재촉 초안이에요. 확인하고 보내기를 눌러 주세요.`, drafts: [card] };
   }
   const a = answer.rooms.find((x) => x.id === 'R1');

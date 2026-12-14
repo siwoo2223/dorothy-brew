@@ -6,10 +6,11 @@ import { autoNote, autoVerdict, GATE_DAYS, type Delegation } from './delegation'
 import { readDelegation } from './delegationTask';
 import { rulesFrom } from './rules';
 import { trustStats, type TrustEntry } from './trust';
+import { unsureMarks } from './sendUnsure';
 import { readTrustLog } from './trustLog';
 import type { ChatDraft, ChatTurn, Memory } from './types';
 
-type Loaded = { modes: Delegation; log: TrustEntry[]; now: number };
+type Loaded = { modes: Delegation; log: TrustEntry[]; now: number; unsure: string[] };
 export type AutoNoteFn = (turn: Pick<ChatTurn, 'id' | 'createdAt'>, d: ChatDraft) => string | null;
 
 /** refresh가 바뀔 때(대화가 늘거나 화면을 다시 볼 때) 설정·기록을 다시 읽는다. */
@@ -17,9 +18,9 @@ export function useAutoNotes(memories: readonly Memory[], refresh: unknown): Aut
   const [data, setData] = useState<Loaded | null>(null);
   useEffect(() => {
     let alive = true;
-    Promise.all([readDelegation(), readTrustLog()])
-      .then(([modes, log]) => {
-        if (alive) setData({ modes, log, now: Date.now() });
+    Promise.all([readDelegation(), readTrustLog(), unsureMarks.ids()])
+      .then(([modes, log, unsure]) => {
+        if (alive) setData({ modes, log, now: Date.now(), unsure });
       })
       .catch(() => {});
     return () => {
@@ -35,6 +36,7 @@ export function useAutoNotes(memories: readonly Memory[], refresh: unknown): Aut
             rules: rulesFrom(memories),
             now: data.now,
             decided: new Set(data.log.map((e) => e.key)),
+            unsure: new Set(data.unsure),
           }
         : null,
     [data, memories],

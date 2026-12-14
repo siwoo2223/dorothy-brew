@@ -99,7 +99,7 @@ export async function runDepositMatch(opts: { force?: boolean; now?: number } = 
       dunned[String(c.customerId)] = now; // 장부 정리 전까지 다시 독촉하지 않게
     }
     lines.push(hitLine(h, closed));
-    if (room) drafts.push({ id: `d-${stamp}-dep${i}`, kind: 'kakao', room, text: thanksText(h), who: c.name, cat: 'notice' });
+    if (room) drafts.push({ id: `d-${stamp}-dep${i}`, kind: 'kakao', room, text: thanksText(h), app: '카카오톡', who: c.name, cat: 'notice' });
   }
   if (closing.length) await pushIncoming('followups', closing);
   if (pick.hits.some(canClose)) await AsyncStorage.setItem(DUNNED, JSON.stringify(dunned)).catch(() => {});

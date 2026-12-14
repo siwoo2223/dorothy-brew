@@ -248,7 +248,7 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
     else if (f.via?.kind === 'gmail') {
       const subject = f.via.subject ? (/^re:/i.test(f.via.subject) ? f.via.subject : `Re: ${f.via.subject}`) : f.what;
       drafts.push({ id, kind: 'gmail', to: f.via.to, subject, body: draft, threadId: f.via.threadId, who: f.who, cat: 'nudge' });
-    } else drafts.push({ id, kind: 'kakao', room: f.via?.to || f.who, text: draft, who: f.who, cat: 'nudge' });
+    } else drafts.push({ id, kind: 'kakao', room: f.via?.to || f.who, text: draft, ...(f.via?.app ? { app: f.via.app } : {}), who: f.who, cat: 'nudge' });
     return item;
   });
 
