@@ -8,6 +8,7 @@ import { Card } from '../components/ui';
 import { logActivity } from '../lib/activityLog';
 import { approvalGroups, nudgeAsk, type CandApproval, type DraftApproval, type LateApproval, type MemApproval } from '../lib/approvals';
 import { handOffToChat } from '../lib/draftHandoff';
+import { mailRouteLine } from '../lib/mailCard';
 import { OCR_TAG, looksGarbled } from '../lib/officeInbox';
 import { useStore } from '../lib/store';
 import { recordDraftDropped } from '../lib/trustLog';
@@ -173,7 +174,7 @@ function Item({ title, sub, tone, children }: { title: string; sub?: string; ton
  */
 function DraftItem({ d, note, children }: { d: DraftApproval; note?: string | null; children: ReactNode }) {
   const t = useTheme();
-  const title = `${d.who || '받는 사람 모름'} ${d.draft.cat === 'order' ? '주문 전달' : d.draft.cat === 'notice' ? '진행 안내' : d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' ? ' (메일)' : ''}`;
+  const title = `${d.who || '받는 사람 모름'} ${d.draft.cat === 'order' ? '주문 전달' : d.draft.cat === 'notice' ? '진행 안내' : d.draft.cat === 'chat' ? '보낼 메일' : d.nudge ? '재촉' : '답장'}${d.draft.kind === 'gmail' && d.draft.cat !== 'chat' ? ' (메일)' : ''}`;
   return (
     <Card style={{ gap: 8, padding: 14 }}>
       <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', lineHeight: 21, fontFamily: t.font }}>{title}</Text>
@@ -194,6 +195,7 @@ function DraftItem({ d, note, children }: { d: DraftApproval; note?: string | nu
         {d.preview}
       </Text>
       <Text style={{ color: t.subtext, fontSize: 12, fontFamily: t.bodyFont }}>{ago(d.createdAt)} 준비</Text>
+      {d.draft.kind === 'gmail' ? <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 17, fontFamily: t.bodyFont }}>{mailRouteLine(d.draft)}</Text> : null}
       {note ? <Text style={{ color: t.accent, fontSize: 13, lineHeight: 19, fontWeight: '700', fontFamily: t.bodyFont }}>{note}</Text> : null}
       <View style={styles.acts}>{children}</View>
     </Card>

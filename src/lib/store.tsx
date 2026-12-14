@@ -15,6 +15,7 @@ import { archiveChatTurns } from './chatArchive';
 import { sanitizeChat } from './chatWindow';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
+import type { MailCardState } from './mailCard';
 import { QUEUE_MAX, readDismissedKeys, rememberDismissed } from './memoryReview';
 import { memoryKey } from './recall';
 import { dedupeBatch, matchStoredSailings } from './sailingKey';
@@ -1440,6 +1441,17 @@ function useStoreValue() {
           'chat',
           ref.current.chat.map((t) =>
             t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)), updatedAt: new Date().toISOString() } : t,
+          ),
+        );
+      },
+      /** 메일 카드(#230)의 보내는 중·실패 이유·보낸 결과를 초안에 적는다. status 가 오면 같이 적는다(보냄). */
+      setChatDraftMail: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState }) => {
+        update(
+          'chat',
+          ref.current.chat.map((t) =>
+            t.id === turnId && Array.isArray(t.drafts)
+              ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'gmail' ? { ...d, ...(patch.status ? { status: patch.status } : {}), mail: patch.mail } : d)), updatedAt: new Date().toISOString() }
+              : t,
           ),
         );
       },

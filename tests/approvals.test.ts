@@ -45,6 +45,30 @@ test('초안: 사장님이 직접 답해 회신 대기가 끝났으면 뺀다', 
   assert.equal(g.drafts.length, 0);
 });
 
+test('사장님이 부탁한 메일 카드(#230): 회신 대기가 없어도 보낼 때까지 보이고, 보냈거나 취소·이틀 지나면 빠진다', () => {
+  const m = (id: string, extra: object = {}) => ({ id, kind: 'gmail', to: 'buyer@a.example', subject: 'Re: 문의', body: '다시 여쭙니다', threadId: 'me@kf.example|~|T1', cat: 'chat', ...extra });
+  const g = approvalGroups(
+    {
+      chat: [
+        turn('t1', NOW - 2 * H, [m('live')]),
+        turn('t2', NOW - H, [m('sent', { status: 'sent', mail: { sentAt: iso(NOW - H) } }), m('cancelled', { status: 'cancelled' })]),
+        turn('t3', NOW - DRAFT_TTL_MS - 1, [m('old')]),
+        // 도로시가 먼저 올린 메일 재촉(cat 없음)은 예전 규칙 그대로: 받을 것이 없으면 뺀다.
+        turn('t4', NOW - H, [{ id: 'nudge', kind: 'gmail', to: 'x@y.example', subject: 'Re: a', body: 'b', who: '없는상대' }]),
+      ],
+      followups: [],
+      todoCandidates: [],
+      memoryQueue: [],
+    } as never,
+    NOW,
+  );
+  assert.deepEqual(g.drafts.map((d) => d.draft.id), ['live']);
+  assert.equal(g.drafts[0].nudge, false);
+  assert.equal(g.drafts[0].who, 'buyer@a.example');
+  assert.equal(g.drafts[0].turnId, 't1');
+  assert.equal(g.total, 1);
+});
+
 test('기한 지난 받을 것: 재촉 초안이 이미 있으면 그쪽(초안)에만, 기한 순', () => {
   const g = approvalGroups(
     {

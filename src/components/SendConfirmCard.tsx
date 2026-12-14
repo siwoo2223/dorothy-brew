@@ -13,6 +13,7 @@ import { clearUnsure } from '../lib/sendRouteDeps';
 import { OFFICE_APP } from '../lib/officeInbox';
 import { companyConfigured } from '../lib/company';
 import { companyReceivables } from '../lib/homeSummary';
+import { mailRouteLine } from '../lib/mailCard';
 import { getNeverShare } from '../lib/neverShare';
 import { checkOutgoing, extractMoney, moneyLine, unackedRed, type CustomerName } from '../lib/sendCheck';
 import { noteTarget } from '../lib/brainText';
@@ -89,7 +90,8 @@ export function SendConfirmCard({
   const [subject, setSubject] = useState(action.kind === 'gmail' ? action.subject : action.kind === 'devRequest' ? action.title : '');
   const [text, setText] = useState(action.kind === 'gmail' ? action.body : action.text);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
+  // 메일 카드는 저장돼 있어, 지난번에 못 보낸 이유가 있으면 다시 열어도 보여 준다(#230).
+  const [error, setError] = useState(action.kind === 'gmail' ? (action.mail?.fail ?? '') : '');
   const [showAppendix, setShowAppendix] = useState(false);
   const [neverShare, setNeverShareList] = useState<string[]>([]);
   const [customers, setCustomers] = useState<CustomerName[]>([]);
@@ -205,6 +207,13 @@ export function SendConfirmCard({
       {note ? <Text style={{ color: t.accent, fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 4 }}>{note}</Text> : null}
       <Text style={[styles.label, { color: t.subtext }]}>{isDev ? '받는 곳' : isSave ? '저장할 곳' : isCall ? '전화할 곳' : '받는 사람'}</Text>
       <Text selectable style={[styles.value, { color: t.text }]}>{to}</Text>
+      {action.kind === 'gmail' && (
+        <>
+          {/* #230: 새 메일인지 기존 메일에 답장인지, 어느 구글 계정으로 나가는지. */}
+          <Text selectable style={{ color: t.text, fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 2 }}>{mailRouteLine(action)}</Text>
+          {action.mail?.warn ? <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19, fontWeight: '700' }}>⚠️ {action.mail.warn}</Text> : null}
+        </>
+      )}
       {hasSubject && (
         <>
           <Text style={[styles.label, { color: t.subtext }]}>제목</Text>
@@ -342,6 +351,8 @@ export function SendConfirmCard({
                       : action.app
                         ? '보내기를 눌러야만 보내져요. 알림 답장이 안 되면 휴대폰 공유창을 열어요(카톡으로는 넘기지 않아요).'
                         : '보내기를 눌러야만 보내져요. 알림 답장이 안 되면 휴대폰 공유창을 열어요(어느 메신저 방인지 적혀 있지 않아 카톡 길로는 넘기지 않아요).'
+                  : isMail
+                    ? '보내기를 눌러야만 보내져요. 다른 말을 해도 이 카드는 남아 있어요(이틀 동안). 보내면 결과가 여기에 남아요.'
                   : '보내기를 눌러야만 보내져요.'}
       </Text>
     </View>

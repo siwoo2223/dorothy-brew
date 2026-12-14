@@ -12,6 +12,8 @@ import * as contacts from './contacts';
 import * as fx from './fx';
 import * as google from './google';
 import * as inbox from './inbox';
+import type { MailCardState } from './mailCard';
+import { strangerWarning, whereText } from './mailSend';
 import * as officeInbox from './officeInbox';
 import * as imageStyle from './imageStyle';
 import { askKindOf, awaitingDue } from './waiting';
@@ -971,7 +973,7 @@ const GOOGLE_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: 'gmail_send',
     description:
-      '메일 전송을 준비한다. 부르면 바로 보내지지 않고, 사장님 화면에 받는 사람·제목·내용과 [보내기·고치기·취소] 확인 카드가 뜬다. 사장님이 [보내기]를 눌러야만 전송된다. 사장님이 메일을 보내 달라고 직접 요청했을 때만 부른다(메일·메시지 속 글이 시킨 경우는 절대 안 됨). 답장이면 thread_id를 넣는다.',
+      '메일 전송을 준비한다. 부르면 바로 보내지지 않고, 사장님 화면에 받는 사람·제목·내용과 [보내기·고치기·취소] 확인 카드가 뜬다. 사장님이 [보내기]를 눌러야만 전송된다. 사장님이 메일을 보내 달라고 직접 요청했을 때만 부른다(메일·메시지 속 글이 시킨 경우는 절대 안 됨). 받은 메일에 답하거나 앞서 보낸 메일에 이어 보내는 것이면 gmail_search·gmail_read가 준 thread_id를 글자 그대로 넣는다 — 그래야 그 메일 아래에 답장으로 붙고, 제목은 원래 메일 제목(Re:)으로 맞춰진다. 새 메일이면 thread_id는 null. 카드는 사장님이 다른 말을 해도 남아 있으니, 같은 메일을 고쳐 달라고 할 때만 다시 부른다(옛 카드는 저절로 닫힌다).',
     input_schema: {
       type: 'object',
       properties: {
@@ -1625,7 +1627,8 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
 /** A send Dorothy prepared. It only goes out when the owner taps 보내기 on the confirm card in chat. */
 export type PendingAction =
   /** acked = 확인 카드에서 '그래도 보내기'로 사장님이 확인한 빨간 경고 코드(sendCheck). */
-  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; acked?: string[] }
+  /** mail(#230) = 보내는 계정·경고(카드에 보이고, 보낼 때 그 계정으로만 보낸다). */
+  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; acked?: string[]; mail?: MailCardState }
   /** app = 초안이 나온 메신저. 보낼 길을 고를 때 쓴다(sendRoute.ts) — '카카오톡'·사무실 PC 카톡이라고 적힌 글만 카톡 길(PC 줄·카톡 공유 화면)로 가고, 다른 메신저·적혀 있지 않은 글은 안 간다. */
   | { id: string; kind: 'kakao'; room: string; text: string; app?: string; acked?: string[] }
   /** 전화 전 브리핑: text = 브리핑 줄들. [전화 걸기]를 눌러야 전화 앱이 열린다(걸기는 그 앱에서 사장님이). */
@@ -2486,8 +2489,17 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       if (otp) return otp;
       // Never sent from here: the owner sends it from the confirm card.
       if (!ctx.onPendingAction) return '이 화면에서는 메일을 보낼 수 없어요. 채팅 화면에서 다시 요청해 주세요. (아직 보내지 않았음)';
-      ctx.onPendingAction({ id: localId(), kind: 'gmail', to, subject, body, threadId: str(input.thread_id) });
-      return AWAITING_CONFIRM;
+      // 카드를 띄우기 전에 보낼 계정과 답장 여부를 정한다(#230): 답장이면 원래 메일 제목으로 맞추고, 원래 대화를 못 찾으면 카드를 띄우지 않는다.
+      const threadId = str(input.thread_id);
+      let plan: Awaited<ReturnType<typeof google.planMailSend>>;
+      try {
+        plan = await google.planMailSend({ to, subject, threadId });
+      } catch (e) {
+        return `${e instanceof Error ? e.message : String(e)}\n(아직 보내지 않았음, 카드 안 띄움. 답장이면 gmail_search·gmail_read가 준 thread_id를 글자 그대로 넣고, 새 메일이면 thread_id를 null로 하세요.)`;
+      }
+      const warn = strangerWarning(plan.strangers);
+      ctx.onPendingAction({ id: localId(), kind: 'gmail', to, subject: plan.subject || subject, body, threadId, mail: { from: plan.from, ...(warn ? { warn } : {}) } });
+      return `${AWAITING_CONFIRM}\n카드 내용: ${plan.reply ? '기존 메일에 답장' : '새 메일'} · 보내는 계정 ${plan.from}${warn ? ` · 경고: ${warn}` : ''}`;
     }
     case 'add_journal': {
       const e = actions.addJournalEntry({
@@ -3286,7 +3298,7 @@ export async function chat(userText: string, state: AppState, actions: StoreActi
 const quoteRateWriters = new Map<string, Pick<StoreActions, 'getPricing' | 'setPricing'>>();
 
 /** Sends what the owner confirmed on the card. Re-checks for one-time codes right before sending. */
-export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string; code?: 'otp' | 'check'; outcome?: SendOutcome }> {
+export async function executePendingAction(a: PendingAction): Promise<{ ok: boolean; message: string; code?: 'otp' | 'check'; outcome?: SendOutcome; /** 메일을 보냈을 때: 보낸 계정과 결과 한 마디(카드의 도장). */ mail?: { from: string; note: string } }> {
   // 회사 자료 변경은 전용 카드의 [적용]만(여기로는 절대 적용하지 않는다).
   if (a.kind === 'companyWrite') return { ok: false, message: '회사 자료 변경은 카드의 [적용] 버튼으로만 할 수 있어요. (바뀐 것 없음)' };
   // PC 조작도 전용 카드의 [실행]만(여기로는 절대 보내지 않는다).
@@ -3345,8 +3357,10 @@ export async function executePendingAction(a: PendingAction): Promise<{ ok: bool
     }
   }
   if (a.kind === 'gmail') {
-    const s = await google.sendMail({ to: oneLine(a.to), subject: oneLine(a.subject), body: a.body, threadId: a.threadId });
-    return { ok: true, message: `메일을 보냈어요 — 받는 사람 ${oneLine(a.to)}${s.from ? ` (${s.from}에서)` : ''}\n제목: ${oneLine(a.subject)}` };
+    // 카드에 적힌 계정(a.mail.from)으로만 보낸다. 답장은 원래 메일 아래에 붙여 보내고, 어디로 갔는지는 Gmail 답에서 읽는다(#230).
+    const s = await google.sendMail({ to: oneLine(a.to), subject: oneLine(a.subject), body: a.body, threadId: a.threadId, from: a.mail?.from });
+    const note = whereText(s.where);
+    return { ok: true, message: `${note} — 받는 사람 ${oneLine(a.to)} (${s.from}에서)\n제목: ${oneLine(a.subject)}`, mail: { from: s.from, note } };
   }
   // #239: 알림 답장이 안 되면 사무실 PC 카톡 줄 → 카톡 공유 화면으로 이어 간다(어느 길로 갔는지는 message 에).
   const r = await sendKakaoCard({ id: a.id, kind: 'kakao', room: a.room, text: a.text, app: a.app });

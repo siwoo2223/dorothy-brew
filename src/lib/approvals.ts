@@ -56,7 +56,8 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
       if (!d || d.status || d.kind === 'brainNote') continue;
       const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? d.to : '') || '').trim();
       // 먼저 보내는 글(주문 전달·화물 진행 안내)은 받을 것과 상관없이 늘 보인다.
-      const proactive = d.cat === 'order' || d.cat === 'notice';
+      // 사장님이 부탁해 만든 메일 카드(#230, cat 'chat')도 회신 대기와 상관없이 보낼 때까지 보인다.
+      const proactive = d.cat === 'order' || d.cat === 'notice' || (d.cat === 'chat' && d.kind === 'gmail');
       const nudge = !d.followupId && !proactive;
       if (proactive) {
         // 받을 것·회신 대기와 무관
