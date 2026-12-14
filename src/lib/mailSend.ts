@@ -25,8 +25,10 @@ export type MailDeps = {
   accounts: () => Promise<string[]>;
   /** 그 계정에서 원래 대화의 메일들(머리글만). 실패하면 status(구글 응답 코드)가 달린 오류를 던진다. */
   thread: (email: string, threadId: string) => Promise<ThreadMessage[]>;
+  /** 그 계정의 보내기 열쇠(토큰). 보내기 요청 전에 받는다 — 여기서 실패하면(로그인 만료·계정 해제) 아무것도 나가지 않은 것이다. */
+  token: (email: string) => Promise<string>;
   /** 그 계정으로 한 통 보낸다(한 번만 부른다). */
-  post: (email: string, payload: { raw: string; threadId?: string }) => Promise<{ id?: string; threadId?: string }>;
+  post: (email: string, token: string, payload: { raw: string; threadId?: string }) => Promise<{ id?: string; threadId?: string }>;
 };
 
 /** sent: 'no' = 확실히 안 나감(다시 눌러도 됨) · 'unknown' = 나갔는지 모름(보낸편지함 확인 뒤에만 다시). */
@@ -43,6 +45,13 @@ const statusOf = (e: unknown): number | undefined => {
   const s = (e as { status?: unknown } | null)?.status;
   return typeof s === 'number' && s > 0 ? s : undefined;
 };
+/** 구글이 알려 준 거절 이유들(GoogleApiError.reasons). 없으면 빈 목록. */
+const reasonsOf = (e: unknown): string[] => {
+  const r = (e as { reasons?: unknown } | null)?.reasons;
+  return Array.isArray(r) ? r.map((x) => String(x ?? '').toLowerCase()) : [];
+};
+/** 403 가운데 '이 계정에 메일 읽기 권한(체크)이 없음'만. 잠깐 막힘·한도·API 꺼짐 같은 다른 403은 아니다. */
+const noReadScope = (e: unknown) => reasonsOf(e).some((r) => r === 'insufficientpermissions' || r === 'access_token_scope_insufficient');
 const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0].slice(0, 200);
 
 export type MailInput = { to: string; subject: string; body?: string; threadId?: string; /** 카드에 적힌 보내는 계정(있으면 그 계정으로만). */ from?: string };
@@ -100,11 +109,12 @@ export async function planMail(input: MailInput, deps: MailDeps): Promise<MailPl
     if (status === 404 || status === 400) {
       throw new MailSendError(`${from} 계정에서 원래 메일 대화를 찾지 못했어요(지워졌거나 다른 계정의 메일일 수 있어요). 엉뚱한 곳에 붙지 않게 보내지 않았어요.`);
     }
-    if (status === 403) {
+    if (status === 403 && noReadScope(e)) {
       // 메일 읽기 권한이 없는 계정: 머리글은 못 붙이지만 Gmail 대화 번호로는 묶어 보낸다(결과에 그대로 알린다).
+      // 다른 403(잠깐 막힘·한도)은 아래로: 답장 머리글 없이 내보내지 않고 멈춘다 — 조금 뒤 다시 하면 진짜 답장으로 나간다.
       return { from, reply: true, threadId: routed.realId, subject: String(input.subject ?? '').trim(), references: [], headers: false, strangers: [] };
     }
-    throw new MailSendError(`원래 메일을 확인하지 못해서 보내지 않았어요 — ${reasonOf(e)} 잠시 뒤 다시 눌러 주세요.`);
+    throw new MailSendError(`원래 메일을 확인하지 못해서 보내지 않았어요 — ${reasonOf(e)} 잠시 뒤 다시 해 주세요.`);
   }
   const picked = pickReplyHeaders(messages);
   if (!picked) throw new MailSendError(`${from} 계정에서 원래 메일 대화가 비어 있어요(지워졌을 수 있어요). 보내지 않았어요.`);
@@ -144,9 +154,16 @@ export async function sendPlannedMail(input: MailInput & { body: string }, deps:
   } catch (e) {
     throw new MailSendError(reasonOf(e));
   }
+  // 보내기 열쇠를 먼저 받는다: 여기서 막히면(로그인 만료·계정 해제·새로 받기 실패) 요청 자체를 안 한 것이라 확실히 안 나갔다.
+  let token: string;
+  try {
+    token = await deps.token(plan.from);
+  } catch (e) {
+    throw new MailSendError(`보내지 못했어요(아무것도 나가지 않았어요) — ${reasonOf(e)}`);
+  }
   let res: { id?: string; threadId?: string };
   try {
-    res = await deps.post(plan.from, { raw: toBase64Url(raw), ...(plan.threadId ? { threadId: plan.threadId } : {}) });
+    res = await deps.post(plan.from, token, { raw: toBase64Url(raw), ...(plan.threadId ? { threadId: plan.threadId } : {}) });
   } catch (e) {
     // 구글이 답을 준 거절(코드 있음)은 확실히 안 나간 것. 답을 못 받았으면(통신 끊김 등) 나갔는지 알 수 없다.
     // 구글 서버 오류(5xx)도 나갔는지 장담할 수 없다.

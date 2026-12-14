@@ -24,9 +24,10 @@ function fake(over: Partial<MailDeps> & { accountList?: string[] } = {}) {
       reads.push({ email, threadId });
       return over.thread ? over.thread(email, threadId) : THREAD;
     },
-    post: async (email, payload) => {
+    token: async (email) => (over.token ? over.token(email) : `tok-${email}`),
+    post: async (email, token, payload) => {
       posts.push({ email, payload });
-      return over.post ? over.post(email, payload) : { id: 'sent1', threadId: payload.threadId ?? 'newThread' };
+      return over.post ? over.post(email, token, payload) : { id: 'sent1', threadId: payload.threadId ?? 'newThread' };
     },
   };
   return { deps, posts, reads };
@@ -129,12 +130,39 @@ test('원래 메일을 확인 못 하면(통신 끊김) 보내지 않는다 — 
 });
 
 test('메일 읽기 권한이 없는 계정: 대화 번호로만 묶어 보내고, 상대 쪽에서는 새 메일일 수 있다고 알린다', async () => {
-  const f = fake({ thread: async () => { throw withStatus(403); } });
-  const r = await sendPlannedMail({ to: 'buyer@buyer.example', subject: 'Re: x', body: 'b', threadId: `${WORK}|~|T77` }, f.deps);
-  assert.equal(r.where, 'thread-own');
-  assert.equal(f.posts[0].payload.threadId, 'T77');
-  assert.ok(!/In-Reply-To/.test(rawOf(f.posts[0])));
-  assert.match(whereText(r.where), /새 메일로 보일 수 있어요/);
+  for (const reasons of [['insufficientPermissions'], ['ACCESS_TOKEN_SCOPE_INSUFFICIENT', 'PERMISSION_DENIED']]) {
+    const f = fake({ thread: async () => { throw Object.assign(withStatus(403), { reasons }); } });
+    const r = await sendPlannedMail({ to: 'buyer@buyer.example', subject: 'Re: x', body: 'b', threadId: `${WORK}|~|T77` }, f.deps);
+    assert.equal(r.where, 'thread-own');
+    assert.equal(f.posts[0].payload.threadId, 'T77');
+    assert.ok(!/In-Reply-To/.test(rawOf(f.posts[0])));
+    assert.match(whereText(r.where), /새 메일로 보일 수 있어요/);
+  }
+});
+
+test('다른 403(잠깐 막힘·한도·이유 없음)으로 원래 메일을 못 읽으면 답장 머리글 없이 내보내지 않는다 — 안 보내고 멈춘다', async () => {
+  for (const reasons of [['userRateLimitExceeded'], ['rateLimitExceeded'], ['dailyLimitExceeded'], ['accessNotConfigured'], undefined]) {
+    const f = fake({ thread: async () => { throw Object.assign(withStatus(403, '구글이 잠깐 요청을 막았어요'), reasons ? { reasons } : {}); } });
+    await fails(sendPlannedMail({ to: 'buyer@buyer.example', subject: 'Re: x', body: 'b', threadId: `${WORK}|~|T77` }, f.deps), 'no', /확인하지 못해서 보내지 않았어요/);
+    assert.equal(f.posts.length, 0);
+    // 카드를 띄울 때도 같은 규칙이고, 그때는 누를 카드가 없으니 '눌러'라고 하지 않는다.
+    await fails(planMail({ to: 'buyer@buyer.example', subject: 'Re: x', threadId: `${WORK}|~|T77` }, f.deps), 'no', /다시 해 주세요/);
+    await assert.rejects(planMail({ to: 'buyer@buyer.example', subject: 'Re: x', threadId: `${WORK}|~|T77` }, f.deps), (e: Error) => !/눌러/.test(e.message));
+  }
+});
+
+test('보내기 전에 막히면(로그인 만료·계정 해제로 토큰을 못 받음) 확실히 안 나간 것 — "나갔는지 모름"이 아니다', async () => {
+  const f = fake({ token: async () => { throw new Error('work@kf.example 연결이 만료됐어요. 설정 → 구글 연결에서 다시 연결해 주세요.'); } });
+  await fails(sendPlannedMail({ to: 'a@b.example', subject: 's', body: 'b' }, f.deps), 'no', /아무것도 나가지 않았어요.*다시 연결/);
+  assert.equal(f.posts.length, 0, '요청하지 않는다');
+  // 구글이 401로 거절했고 새 토큰도 못 받은 경우(google.ts가 401을 붙여 준다)도 안 나간 것.
+  const rejected = fake({ post: async () => { throw withStatus(401, '로그인이 풀렸어요'); } });
+  await fails(sendPlannedMail({ to: 'a@b.example', subject: 's', body: 'b' }, rejected.deps), 'no', /보내지 못했어요/);
+  // 보낼 때는 받은 그 토큰을 그대로 쓴다.
+  let used = '';
+  const ok = fake({ post: async (_e, token, p) => { used = token; return { id: 'x', threadId: p.threadId }; } });
+  await sendPlannedMail({ to: 'a@b.example', subject: 's', body: 'b' }, ok.deps);
+  assert.equal(used, `tok-${HOME}`);
 });
 
 test('Gmail이 다른 대화에 넣었으면 "붙었다"고 하지 않는다', async () => {

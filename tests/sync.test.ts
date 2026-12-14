@@ -28,6 +28,7 @@ import {
   cleanBlob,
   cleanPairSettings,
   emptyTombstones,
+  keepDraftMarks,
   mergeData,
   mergeList,
   mergeSettings,
@@ -122,6 +123,28 @@ test('대화는 createdAt, 같으면 id 순으로 합친다', () => {
   const local = data({ chat: [turn('b', '2026-11-01T00:00:02.000Z'), turn('d', '2026-11-01T00:00:04.000Z')] });
   const remote = data({ chat: [turn('a', '2026-11-01T00:00:02.000Z'), turn('c', '2026-11-01T00:00:03.000Z'), turn('b', '2026-11-01T00:00:02.000Z')] });
   assert.deepEqual(mergeData(local, remote, NOW).chat.map((t) => t.id), ['a', 'b', 'c', 'd']);
+});
+
+test('초안 카드의 보냄·취소 표시는 합칠 때 되돌아가지 않는다(#230: 보낸 메일 카드가 다른 기기 변경에 덮여 되살아나지 않게)', () => {
+  const at = '2026-11-30T00:00:00.000Z';
+  const m = (id: string, over: object = {}) => ({ id, kind: 'gmail' as const, to: 'buyer@a.example', subject: 'Re: 문의', body: 'x', cat: 'chat' as const, ...over });
+  const t = (drafts: object[], updatedAt: string): ChatTurn => ({ id: 't1', role: 'assistant', text: '카드', createdAt: at, updatedAt, drafts } as ChatTurn);
+  const sentCard = m('c1', { status: 'sent', subject: 'Re: 문의 (수정)', mail: { from: 'me@kf.example', sentAt: '2026-11-30T01:00:00.000Z', note: '기존 메일에 답장으로 보냈어요' } });
+  // 폰: 카드 1을 보냄(01:00). PC: 그걸 모른 채 카드 2를 취소(01:05, 더 최근) → PC 말이 통째로 이기지만 카드 1의 '보냄'은 남는다.
+  const phone = [t([sentCard, m('c2')], '2026-11-30T01:00:00.000Z')];
+  const pc = [t([m('c1'), m('c2', { status: 'cancelled' })], '2026-11-30T01:05:00.000Z')];
+  const empty = { memories: [], tasks: [], followups: [], documents: [], journal: [], expenses: [], tombstones: emptyTombstones() };
+  for (const [local, remote] of [[phone, pc], [pc, phone]]) {
+    const out = mergeData({ ...empty, chat: local }, { chat: remote }, NOW).chat[0].drafts!;
+    assert.deepEqual(out.map((d) => [d.id, d.status]), [['c1', 'sent'], ['c2', 'cancelled']]);
+    assert.deepEqual(out[0], sentCard, '보낸 결과(도장)와 실제로 나간 제목이 따라온다');
+  }
+  // 보냄은 취소보다 앞선다(한쪽에서 취소, 다른 쪽에서 이미 보냄 → 보낸 것이 사실).
+  const a = [t([m('c1', { status: 'cancelled' })], '2026-11-30T02:00:00.000Z')];
+  const b = [t([sentCard], '2026-11-30T01:00:00.000Z')];
+  assert.equal(mergeData({ ...empty, chat: a }, { chat: b }, NOW).chat[0].drafts![0].status, 'sent');
+  // 바뀔 게 없으면 받은 말을 그대로 돌려준다(쓸데없이 다시 저장하지 않게).
+  assert.equal(keepDraftMarks(phone, phone, [t([m('c1'), m('c2')], at)])[0], phone[0]);
 });
 
 test('이 기기 대화가 꽉 찼으면(보관함으로 옮긴 옛 대화) 그보다 오래된 원격 대화는 다시 들이지 않는다', () => {

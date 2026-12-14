@@ -1444,13 +1444,13 @@ function useStoreValue() {
           ),
         );
       },
-      /** 메일 카드(#230)의 보내는 중·실패 이유·보낸 결과를 초안에 적는다. status 가 오면 같이 적는다(보냄). */
-      setChatDraftMail: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState }) => {
+      /** 메일 카드(#230)의 보내는 중·실패 이유·보낸 결과를 초안에 적는다. status 가 오면 같이 적는다(보냄). 보냈으면 실제로 나간 제목·내용도. */
+      setChatDraftMail: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState; subject?: string; body?: string }) => {
         update(
           'chat',
           ref.current.chat.map((t) =>
             t.id === turnId && Array.isArray(t.drafts)
-              ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'gmail' ? { ...d, ...(patch.status ? { status: patch.status } : {}), mail: patch.mail } : d)), updatedAt: new Date().toISOString() }
+              ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'gmail' ? { ...d, ...(patch.status ? { status: patch.status } : {}), ...(patch.subject != null ? { subject: patch.subject } : {}), ...(patch.body != null ? { body: patch.body } : {}), mail: patch.mail } : d)), updatedAt: new Date().toISOString() }
               : t,
           ),
         );

@@ -67,6 +67,9 @@ test('사장님이 부탁한 메일 카드(#230): 회신 대기가 없어도 보
   assert.equal(g.drafts[0].who, 'buyer@a.example');
   assert.equal(g.drafts[0].turnId, 't1');
   assert.equal(g.total, 1);
+  // '이름 <주소>'로 쓴 받는 사람은 제목에 이름만 보인다.
+  const named = approvalGroups({ chat: [turn('t1', NOW - H, [m('n', { to: 'Kim Buyer <buyer@a.example>' })])], followups: [], todoCandidates: [], memoryQueue: [] } as never, NOW);
+  assert.equal(named.drafts[0].who, 'Kim Buyer');
 });
 
 test('기한 지난 받을 것: 재촉 초안이 이미 있으면 그쪽(초안)에만, 기한 순', () => {

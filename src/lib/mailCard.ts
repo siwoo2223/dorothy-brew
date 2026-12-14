@@ -21,7 +21,7 @@ export type MailCardState = {
   note?: string;
 };
 
-type Draft = { id: string; kind: string; to?: string; threadId?: string; status?: 'sent' | 'cancelled'; cat?: string; mail?: MailCardState };
+type Draft = { id: string; kind: string; to?: string; subject?: string; threadId?: string; status?: 'sent' | 'cancelled'; cat?: string; mail?: MailCardState };
 type Turn = { id: string; role: string; createdAt: string; drafts?: (Draft | null | undefined)[] };
 
 export const MAIL_CARD_TTL_MS = 48 * 3600_000;
@@ -74,7 +74,8 @@ export type MailCardSendDeps<A, R extends SendResult> = {
   /** 지금 저장된 대화(누른 그 순간). */
   chat: () => readonly Turn[];
   /** 초안에 상태를 적는다(바로 저장된다). mail 은 통째로 바꾼다. */
-  patch: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState }) => void;
+  /** subject·body 는 보냈을 때만 온다: 카드에서 고쳐 보낸 그대로를 초안에 적어, 도장이 실제로 나간 제목을 보여 주게. */
+  patch: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState; subject?: string; body?: string }) => void;
   /** 실제 보내기(대화 카드와 같은 executePendingAction). 보냈으면 mail 에 결과가 온다. */
   execute: (a: A) => Promise<R>;
   now: () => number;
@@ -116,7 +117,10 @@ export async function sendMailCard<A, R extends SendResult>(turnId: string, draf
       deps.patch(turnId, draftId, { mail: keep });
       return res;
     }
-    deps.patch(turnId, draftId, { status: 'sent', mail: { ...keep, ...(res.mail?.from ? { from: res.mail.from } : {}), sentAt: new Date(deps.now()).toISOString(), note: res.mail?.note } });
+    // 카드에서 [고치기]로 바꿔 보냈으면 그 제목·내용이 나간 것이다 — 저장된 초안도 나간 그대로 맞춘다.
+    const went = action as { subject?: unknown; body?: unknown } | null;
+    const asSent = { ...(typeof went?.subject === 'string' ? { subject: went.subject } : {}), ...(typeof went?.body === 'string' ? { body: went.body } : {}) };
+    deps.patch(turnId, draftId, { status: 'sent', ...asSent, mail: { ...keep, ...(res.mail?.from ? { from: res.mail.from } : {}), sentAt: new Date(deps.now()).toISOString(), note: res.mail?.note } });
     return res;
   } finally {
     sending.delete(key);
@@ -126,12 +130,22 @@ export async function sendMailCard<A, R extends SendResult>(turnId: string, draf
 const norm = (s: string | undefined) => String(s ?? '').toLowerCase().replace(/\s+/g, '');
 
 /**
- * 새 메일 카드가 올라올 때 정리할 옛 카드: 사장님이 고쳐 달라고 해서 같은 곳(같은 원래 메일, 새 메일이면 같은 받는 사람)으로
- * 다시 쓴 초안이면, 아직 안 보낸 옛 초안은 닫는다(옛 글이 실수로 나가지 않게). 다른 곳으로 가는 카드는 그대로 둔다.
- * 사장님 부탁으로 만든 카드(cat 'chat')만 본다 — 도로시가 먼저 올린 재촉·답장 초안은 건드리지 않는다.
+ * '같은 메일'인지 가리는 열쇠. 답장은 같은 원래 메일(대화)이면 같은 메일이다. 새 메일은 받는 사람과 제목이 모두 같아야 한다 —
+ * 받는 사람만 보면 한 거래처에 보내는 서로 다른 메일(견적 안내와 출항 일정)이 하나로 합쳐져 하나가 사라진다.
  */
-export function supersededMailCards(chat: readonly Turn[], fresh: readonly { id: string; to?: string; threadId?: string }[], now: number): { turnId: string; draftId: string }[] {
-  const target = (d: { to?: string; threadId?: string }) => (String(d.threadId ?? '').trim() ? `t:${String(d.threadId).trim()}` : `n:${norm(d.to)}`);
+export function mailTarget(d: { to?: string; subject?: string; threadId?: string }): string {
+  const thread = String(d.threadId ?? '').trim();
+  return thread ? `t:${thread}` : `n:${norm(d.to)}${SEP}${norm(d.subject)}`;
+}
+
+/**
+ * 새 메일 카드가 올라올 때 정리할 옛 카드: 사장님이 고쳐 달라고 해서 같은 메일(같은 원래 메일, 새 메일이면 같은 받는 사람·같은 제목)을
+ * 다시 쓴 초안이면, 아직 안 보낸 옛 초안은 닫는다(옛 글이 실수로 나가지 않게). 다른 메일 카드는 그대로 둔다.
+ * 사장님 부탁으로 만든 카드(cat 'chat')만 본다 — 도로시가 먼저 올린 재촉·답장 초안은 건드리지 않는다.
+ * 닫을 때는 화면이 supersededNote 로 그 사실을 대화에 적는다(말없이 사라지지 않게).
+ */
+export function supersededMailCards(chat: readonly Turn[], fresh: readonly { id: string; to?: string; subject?: string; threadId?: string }[], now: number): { turnId: string; draftId: string }[] {
+  const target = mailTarget;
   const targets = new Set(fresh.map(target));
   const ids = new Set(fresh.map((f) => f.id));
   const out: { turnId: string; draftId: string }[] = [];
@@ -146,14 +160,20 @@ export function supersededMailCards(chat: readonly Turn[], fresh: readonly { id:
   return out;
 }
 
+/** 옛 초안을 닫았을 때 그 답 끝에 붙이는 한 줄(닫은 게 없으면 ''). */
+export function supersededNote(count: number): string {
+  return count > 0 ? `✋ 같은 메일을 새로 썼어요. 아직 안 보낸 옛 초안 ${count}개는 닫았어요(옛 글은 나가지 않아요).` : '';
+}
+
 type MailAction = { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; mail?: MailCardState };
 
 /**
  * 이번 답에서 도로시가 준비한 메일 카드들 → 그 말에 저장할 초안(cat 'chat' = 사장님 부탁으로 만든 것).
- * 같은 곳으로 두 번 준비했으면 마지막 것만 남긴다. 저장하는 것은 받는 사람·제목·내용·보내는 계정뿐이다.
+ * 같은 메일(mailTarget)을 두 번 준비했으면 마지막 것만 남긴다 — 받는 사람이 같아도 제목이 다른 새 메일은 따로 남는다.
+ * 저장하는 것은 받는 사람·제목·내용·보내는 계정뿐이다.
  */
 export function mailCardDrafts(actions: readonly MailAction[]) {
-  const target = (a: MailAction) => (String(a.threadId ?? '').trim() ? `t:${String(a.threadId).trim()}` : `n:${norm(a.to)}`);
+  const target = mailTarget;
   return actions
     .filter((a, i) => !actions.slice(i + 1).some((later) => target(later) === target(a)))
     .map((a) => ({

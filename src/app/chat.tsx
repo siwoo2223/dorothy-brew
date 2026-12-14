@@ -12,7 +12,7 @@ import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuActio
 import { markExternalLaunch } from '../lib/appReturn';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { prepareImage } from '../lib/imageShrink';
-import { mailCardDrafts, sendMailCard, sentStampText, supersededMailCards } from '../lib/mailCard';
+import { mailCardDrafts, sendMailCard, sentStampText, supersededMailCards, supersededNote } from '../lib/mailCard';
 import { MailSentStamp } from '../components/MailSentStamp';
 import { askShotPermission, clipboardImage, findRecentShot, readShot, type ShotState } from '../lib/recentShot';
 import { plainText, widestTable } from '../lib/markdown';
@@ -1314,12 +1314,17 @@ export default function Chat() {
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
     // 메일 확인 카드(#230)는 화면 기억이 아니라 이 답(대화 턴)에 저장한다 — 다음 말을 보내도, 앱을 다시 열어도 남게.
     const mailCards: Extract<PendingAction, { kind: 'gmail' }>[] = [];
-    const keepMailCards = () => {
+    const keepMailCards = (text: string) => {
       const drafts = mailCardDrafts(mailCards);
-      if (!drafts.length) return {};
-      // 같은 곳으로 다시 쓴 메일이면 아직 안 보낸 옛 카드는 닫는다(옛 글이 실수로 나가지 않게).
-      for (const old of supersededMailCards(getState().chat, drafts, Date.now())) actions.setChatDraftStatus(old.turnId, old.draftId, 'cancelled');
-      return { drafts };
+      if (!drafts.length) return { text };
+      // 같은 메일을 다시 쓴 것이면 아직 안 보낸 옛 카드는 닫는다(옛 글이 실수로 나가지 않게). 닫은 것은 이 답 끝과 '도로시가 한 일'에 적는다.
+      const closed = supersededMailCards(getState().chat, drafts, Date.now());
+      for (const old of closed) {
+        actions.setChatDraftStatus(old.turnId, old.draftId, 'cancelled');
+        logActivity({ kind: 'cancelled', what: '안 보냄 — 메일을 새로 써서 옛 초안을 닫음', turnId: old.turnId }).catch(() => {});
+      }
+      const note = supersededNote(closed.length);
+      return { text: note ? `${text}\n\n${note}` : text, drafts };
     };
     try {
       // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
@@ -1377,7 +1382,7 @@ export default function Chat() {
       const capNote = takeCapNotice();
       const full = capNote ? `${reply}\n\n${capNote}` : reply;
       const costTurnId = sentTurn?.role === 'user' ? sentTurn.id : undefined;
-      actions.appendChat({ role: 'assistant', text: full, model: usedModel, ...(costTurnId ? { costTurnId } : {}), ...keepMailCards() });
+      actions.appendChat({ role: 'assistant', model: usedModel, ...(costTurnId ? { costTurnId } : {}), ...keepMailCards(full) });
       // 도트 + '한 글자씩': 흘러나오며 이미 보인 곳부터 이어서 친다(스트리밍 없이 한 번에 온 답은 처음부터).
       const arrived = getState().chat[getState().chat.length - 1];
       if (t.pixel && getSkinPref().typing && arrived?.role === 'assistant' && typedSoFar < full.length) setTyping({ id: arrived.id, from: typedSoFar });
@@ -1395,7 +1400,7 @@ export default function Chat() {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
       const msg = describeError(e);
-      actions.appendChat({ role: 'assistant', text: `⚠️ ${msg}`, ...keepMailCards() });
+      actions.appendChat({ role: 'assistant', ...keepMailCards(`⚠️ ${msg}`) });
       if (!draggedSinceSend.current) stickToEnd();
       if (voiceReply) speak(msg, afterReply);
     } finally {

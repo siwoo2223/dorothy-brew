@@ -91,7 +91,8 @@ export default function Approvals() {
             <DraftItem key={d.key} d={d} note={autoNoteOf({ id: d.turnId, createdAt: new Date(d.createdAt).toISOString() }, d.draft)}>
               <Act label="대화에서 보내기" primary onPress={() => openDraft(d)} />
               <Act label="안 보냄" onPress={() => dropDraft(d)} />
-              {d.who ? <Act label="거래처" onPress={() => openCustomer(d.who)} /> : null}
+              {/* 사장님이 부탁한 메일 카드는 거래처 이름이 아니라 받는 주소뿐이라, 빈 거래처 화면으로 보내지 않는다(#230). */}
+              {d.who && (d.draft.who || d.draft.kind !== 'gmail' || d.draft.cat !== 'chat') ? <Act label="거래처" onPress={() => openCustomer(d.who)} /> : null}
             </DraftItem>
           ))}
         </Group>

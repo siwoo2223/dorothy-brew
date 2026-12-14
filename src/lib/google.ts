@@ -397,6 +397,7 @@ export function describeGoogleError(status: number, body: string, email: string,
   const who = email ? `${email} 계정` : '구글 계정';
   const err = (m: string) => new GoogleApiError(m, status, reasons);
   if (has('insufficientpermissions', 'access_token_scope_insufficient') || /insufficient authentication scopes/i.test(message)) {
+    if (!has('insufficientpermissions', 'access_token_scope_insufficient')) reasons.push('insufficientPermissions');
     return err(`${who}에 ${service} 권한이 없어요. 설정 → 구글 연결에서 이 계정을 "해제"하고 다시 연결할 때, 구글 화면의 '${service}' 항목에 꼭 체크해 주세요.`);
   }
   if (has('storagequotaexceeded')) return err('구글 드라이브 용량이 가득 찼어요. 드라이브에서 필요 없는 파일(오래된 통화 녹음 등)을 지우거나 용량을 늘린 뒤 다시 해 주세요.');
@@ -427,7 +428,14 @@ async function api<T>(token: string, url: string, init: RequestInit = {}, reauth
   let res = await call(token);
   // A token Google rejects (401) though our clock thinks it is fresh — force a new one and retry once.
   // (토큰을 쓴 그 계정을 새로 고친다 — 예전엔 늘 첫 계정을 새로 고쳐, 두 번째 계정은 계속 401이었다.)
-  if (res.status === 401) res = await call(await freshToken(reauthEmail, true));
+  // 새 토큰을 못 받으면 구글의 답은 여전히 401(거절)이다 — 그 코드를 붙여 둔다(메일 보내기가 '안 나감'으로 읽게, #230).
+  if (res.status === 401) {
+    res = await call(
+      await freshToken(reauthEmail, true).catch((e: unknown) => {
+        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { status: 401 });
+      }),
+    );
+  }
   if (!res.ok) throw describeGoogleError(res.status, await res.text().catch(() => ''), reauthEmail, serviceOf(url));
   return res.json() as Promise<T>;
 }
@@ -691,8 +699,9 @@ const gmailDeps: MailDeps = {
     const t = await api<{ messages?: { id: string; labelIds?: string[]; payload?: RawPart }[] }>(await tokenForExactly(email), `${GMAIL}/threads/${encodeURIComponent(threadId)}?${q}`, {}, email);
     return (t.messages ?? []).map((m) => ({ id: m.id, labelIds: m.labelIds, headers: m.payload?.headers }));
   },
-  post: async (email, payload) =>
-    api<{ id?: string; threadId?: string }>(await tokenForExactly(email), `${GMAIL}/messages/send`, { method: 'POST', body: JSON.stringify(payload) }, email),
+  token: tokenForExactly,
+  post: async (email, token, payload) =>
+    api<{ id?: string; threadId?: string }>(token, `${GMAIL}/messages/send`, { method: 'POST', body: JSON.stringify(payload) }, email),
 };
 
 /** 카드를 띄우기 전에: 어느 계정으로, 새 메일인지 답장인지(답장이면 원래 제목·낯선 받는 사람). 보내지 않는다. */

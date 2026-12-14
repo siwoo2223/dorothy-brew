@@ -9,7 +9,7 @@
  */
 import type { AppState } from './store';
 import type { ChatDraft } from './types';
-import { sameName } from './waiting';
+import { mailName, sameName } from './waiting';
 
 export const DRAFT_TTL_MS = 48 * 3600_000;
 
@@ -54,7 +54,8 @@ export function approvalGroups(s: S, now = Date.now()): ApprovalGroups {
     if (!(now - at < DRAFT_TTL_MS)) continue;
     for (const d of turn.drafts) {
       if (!d || d.status || d.kind === 'brainNote') continue;
-      const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? d.to : '') || '').trim();
+      // 사장님이 부탁한 메일 카드(cat 'chat')는 거래처 이름이 없다: '이름 <주소>'면 이름만, 아니면 주소를 제목에 쓴다.
+      const who = String(d.who || (d.kind === 'kakao' ? d.room : d.kind === 'gmail' ? (d.cat === 'chat' && mailName(d.to)) || d.to : '') || '').trim();
       // 먼저 보내는 글(주문 전달·화물 진행 안내)은 받을 것과 상관없이 늘 보인다.
       // 사장님이 부탁해 만든 메일 카드(#230, cat 'chat')도 회신 대기와 상관없이 보낼 때까지 보인다.
       const proactive = d.cat === 'order' || d.cat === 'notice' || (d.cat === 'chat' && d.kind === 'gmail');
