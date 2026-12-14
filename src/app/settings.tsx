@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { ReactNode, useState } from 'react';
 import { Alert, LayoutAnimation, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, UIManager, View } from 'react-native';
 
+import { DepositMatchCard } from '../components/DepositMatchCard';
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
 import { CompanyCard } from '../components/CompanyCard';
@@ -234,6 +235,7 @@ export default function Settings() {
         <DunningCard />
         <OrderRelayCard />
         <ShipNoticeCard />
+        <DepositMatchCard />
         <ProactiveCard />
         <SelfProfileCard />
         <StyleLearnCard />
