@@ -141,6 +141,12 @@ export async function runBackgroundJobs(): Promise<void> {
       const sn: typeof import('./shipNoticeTask') = require('./shipNoticeTask');
       await sn.runShipNotice();
     });
+    // 입금 확인 → 미수 정리: 30분마다 은행 문자·알림에서 들어온 돈을 찾아 미수와 맞춘다(꺼져 있으면 아무것도 안 함).
+    await step('depositMatch', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const dm: typeof import('./depositMatchTask') = require('./depositMatchTask');
+      await dm.runDepositMatch();
+    });
     // 단계적 위임: 사장님이 맡긴 일(답장·재촉) 중 유예가 지난 초안을 휴대폰 카톡 답장으로 대신 보낸다(꺼져 있으면 아무것도 안 함).
     await step('delegation', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
