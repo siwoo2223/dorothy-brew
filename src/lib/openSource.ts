@@ -5,6 +5,7 @@
 import { Alert, Linking, Platform, ToastAndroid } from 'react-native';
 
 import { markExternalLaunch } from './appReturn';
+import { phoneAppFor } from './sendRoute';
 import { mailWebUrl, type SrcRef } from './srcLink';
 
 /** 짧은 안내 한 줄(안드로이드는 토스트, PC는 브라우저 알림창). */
@@ -51,11 +52,13 @@ export async function openSource(ref: SrcRef): Promise<void> {
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inbox: typeof import('./inbox') = require('./inbox');
-  if (await inbox.openConversation(ref.app, ref.room).catch(() => false)) return;
-  const scheme = APP_SCHEMES[ref.app];
+  // #232: 사무실 PC 카톡에서 본 방은 휴대폰 카카오톡(같은 계정)으로 연다 — '카카오톡(사무실 PC) 앱을 열지 못했어요'로 끝나지 않게.
+  const app = phoneAppFor(ref.app);
+  if (await inbox.openConversation(app, ref.room).catch(() => false)) return;
+  const scheme = APP_SCHEMES[app];
   if (scheme) {
     markExternalLaunch();
     if (await Linking.openURL(scheme).then(() => true, () => false)) return;
   }
-  notice(`${appObject(ref.app)} 열지 못했어요`);
+  notice(`${appObject(app)} 열지 못했어요`);
 }

@@ -8,6 +8,7 @@ import { callScript, countryOfE164 } from '../lib/aiCall';
 import { redactForPublic } from '../lib/devRequestLogic';
 import { shareToKakao } from '../lib/inbox';
 import { OTP_REFUSAL } from '../lib/otp';
+import { SEND_UNSURE, shareViaFor } from '../lib/sendRoute';
 import { companyConfigured } from '../lib/company';
 import { companyReceivables } from '../lib/homeSummary';
 import { getNeverShare } from '../lib/neverShare';
@@ -39,7 +40,7 @@ export function SendConfirmCard({
   action,
   onSend,
   onCancel,
-  shareVia = 'system',
+  shareVia: shareViaProp,
   onShared,
   quote,
   note,
@@ -48,7 +49,7 @@ export function SendConfirmCard({
   /** Sends the (possibly edited) action. Throws with a Korean message when it could not be sent. */
   onSend: (a: PendingAction) => Promise<void>;
   onCancel: (a: PendingAction) => void;
-  /** 바로 답장이 안 될 때 '공유로 보내기'가 여는 곳: kakao = 카톡 공유 화면(방은 사장님이 고름), system = 휴대폰 공유창. */
+  /** 바로 답장이 안 될 때 '공유로 보내기'가 여는 곳: kakao = 카톡 공유 화면(방은 사장님이 고름), system = 휴대폰 공유창. 안 주면 카드 종류로 정한다(카톡 글 = 카톡 공유 화면). */
   shareVia?: 'kakao' | 'system';
   /** 공유 화면을 연 뒤(보내기는 거기서 사장님이 누름). */
   onShared?: (a: PendingAction) => void;
@@ -58,6 +59,7 @@ export function SendConfirmCard({
   note?: string | null;
 }) {
   const t = useTheme();
+  const shareVia = shareViaProp ?? (action.kind === 'kakao' ? shareViaFor(action.app) : action.kind === 'kakaoPc' ? 'kakao' : 'system');
   const isMail = action.kind === 'gmail';
   const isDev = action.kind === 'devRequest';
   // 견적 단가 변경: 밖으로 보내지 않고 이 폰 설정에만 저장(고치기 없음 — 다르면 다시 말하거나 설정에서).
@@ -117,6 +119,8 @@ export function SendConfirmCard({
   };
   // 인증번호로 막힌 건 공유로도 보내지 않는다(우회 길을 숨김).
   const otpRefused = error === OTP_REFUSAL;
+  // 나갔는지 몰라 멈춘 것(sendRoute)도 공유 줄을 숨긴다 — 확인 전에 공유로 또 보내면 두 번 나갈 수 있다.
+  const unsureStop = error.startsWith(SEND_UNSURE);
 
   const current = (): PendingAction =>
     action.kind === 'gmail'
@@ -237,7 +241,7 @@ export function SendConfirmCard({
       {!!error && (
         <View style={{ gap: 6 }}>
           <Text style={{ color: t.danger, fontSize: 13, lineHeight: 19 }}>{error}</Text>
-          {!isMail && !otpRefused && !isSave && !isCall && (
+          {!isMail && !otpRefused && !unsureStop && !isSave && !isCall && (
             <Pressable
               onPress={async () => {
                 // 공유로 넘기기 전에도 인증번호를 한 번 더 확인한다(확인 카드의 보내기와 같은 규칙).
@@ -293,8 +297,12 @@ export function SendConfirmCard({
                 ? '전화 걸기를 누르면 전화 앱이 열려요. 통화 버튼은 사장님이 누르세요. 취소하면 전화 앱을 열지 않아요.'
                 : '전화 걸기를 눌러야만 걸려요. 내용 = 통화 목적(고치기로 바꿀 수 있음). 상대가 끊거나 안 받을 수 있어요.'
               : action.kind === 'kakaoPc'
-                ? '보내기를 누르면 사무실 PC 보낼 줄에 들어가요(PC가 꺼지면 20분 뒤 저절로 취소). 결과는 대화에 알려 드려요.'
-                : '보내기를 눌러야만 보내져요.'}
+                ? '보내기를 누르면 사무실 PC 보낼 줄에 들어가요(PC가 꺼지면 20분 뒤 저절로 취소). PC가 안 되면 휴대폰 알림 답장 → 카톡 공유 화면으로 이어 가요. 결과는 대화에 알려 드려요.'
+                : action.kind === 'kakao'
+                  ? shareVia === 'kakao'
+                    ? '보내기를 눌러야만 보내져요. 휴대폰 알림 답장이 안 되면 사무실 PC 카톡 줄 → 카톡 공유 화면으로 이어 가고, 어느 길로 갔는지 대화에 알려 드려요.'
+                    : '보내기를 눌러야만 보내져요. 알림 답장이 안 되면 휴대폰 공유창을 열어요(카톡으로는 넘기지 않아요).'
+                  : '보내기를 눌러야만 보내져요.'}
       </Text>
     </View>
   );

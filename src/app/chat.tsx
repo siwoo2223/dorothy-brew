@@ -1421,10 +1421,18 @@ export default function Chat() {
   /** 신뢰 계기판: 메시지·메일 확인 카드의 글(메일은 제목+본문). 다른 종류(전화·회사 자료 등)는 세지 않는다. */
   const msgText = (a: PendingAction): string | null =>
     a.kind === 'gmail' ? `${a.subject}\n${a.body}` : a.kind === 'kakao' || a.kind === 'kakaoPc' ? a.text : null;
+  /** 대화 중 확인 카드를 공유 화면으로 넘겼을 때: 카드는 닫고, 보내기는 그 화면에서 사장님이. */
+  const sharedPending = (a: PendingAction, message = '공유 화면을 열었어요 — 방을 고르고 전송을 눌러 주세요.') => {
+    setPending((p) => p.filter((x) => x.id !== a.id));
+    actions.appendChat({ role: 'assistant', text: `📤 ${message}` });
+    stickToEnd();
+  };
   /** 확인 카드의 [보내기]: 사장님이 누른 그때만 실제로 보낸다. 실패하면 카드에 이유를 보여 준다. */
   const confirmSend = async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
+    // #239: 다른 길이 다 막혀 공유 화면을 연 경우 — 보낸 것으로 적지 않고 카드만 닫는다(전송은 그 화면에서 사장님이).
+    if (res.outcome === 'shared') return sharedPending(a, res.message);
     logSent(a);
     const orig = pending.find((x) => x.id === a.id);
     const [before, after] = [orig ? msgText(orig) : null, msgText(a)];
@@ -1442,11 +1450,17 @@ export default function Chat() {
         : d.cat === 'order' && d.app === OFFICE_APP
           ? // 주문 전달: 받는 방이 사무실 PC 카톡에 있으면 PC 카톡으로(그 방 휴대폰 알림이 없어도 보냄).
             { id: d.id, kind: 'kakaoPc', room: d.room, text: d.text, agentNote: '사무실 PC 카톡으로 보냄' }
-          : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
+          : { id: d.id, kind: 'kakao', room: d.room, text: d.text, ...(d.app ? { app: d.app } : {}) };
   /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
   const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
     const res = await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
+    // #239: 다른 길이 다 막혀 공유 화면을 연 경우 — 보낸 것으로 세지 않고(나갔는지 알 수 없음) 카드만 닫는다.
+    if (res.outcome === 'shared') {
+      actions.setChatDraftStatus(turnId, d.id, 'sent');
+      actions.appendChat({ role: 'assistant', text: `📤 ${res.message}` });
+      return;
+    }
     logSent(a, turnId);
     actions.setChatDraftStatus(turnId, d.id, 'sent');
     recordDraftSent(turnId, d, msgText(a) ?? '').catch(() => {});
@@ -1484,7 +1498,6 @@ export default function Chat() {
         action={draftAction(d)}
         onSend={sendPrepared(item.id, d)}
         onCancel={cancelPrepared(item.id, d)}
-        shareVia={d.kind === 'kakao' && (!d.app || d.app === '카카오톡') ? 'kakao' : 'system'}
         onShared={sharedPrepared(item.id, d)}
         quote={d.quote}
         note={autoNoteOf(item, d)}
@@ -1986,7 +1999,7 @@ export default function Chat() {
                   onDraftMessage={companyDocDraft}
                 />
               ) : (
-                <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} />
+                <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} onShared={sharedPending} />
               ),
             )}
             {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
