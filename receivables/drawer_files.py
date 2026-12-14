@@ -649,6 +649,7 @@ def open_drawer(guard, log) -> int | None:
             log(f"📎 서랍: 서랍을 열려고 '{DRAWER_OPEN_ROOM}' 방을 열지 못했습니다: {e}")
         chats = [h for h, t in drv._kakao_windows().items() if t not in SKIP_TITLES]
     if not chats:
+        log("📎 서랍: 열려 있는 카톡 방 창이 없어 서랍을 열지 못했습니다.")
         return None
 
     def menus() -> set[int]:
@@ -668,6 +669,7 @@ def open_drawer(guard, log) -> int | None:
     time.sleep(1.0)
     first = list(menus() - before)
     if not first:
+        log("📎 서랍: 방 창의 ≡ 메뉴가 열리지 않았습니다.")
         return None
     ml, mt, _mr, _mb = win32gui.GetWindowRect(first[0])
     win32api.SetCursorPos((ml + 60, mt + 80))  # '채팅방 서랍' 위에 올리면 하위 메뉴가 열림
@@ -675,7 +677,14 @@ def open_drawer(guard, log) -> int | None:
     time.sleep(1.2)
     sub = list(menus() - before - set(first))
     if not sub:
+        # 2026-12-14: 전에는 Esc 를 누르기만 하고 떼지 않았다. 눌린 채 남은 Esc 는 발송 쪽(control.escape_held)이
+        # '발송 중지'로 읽는다 - 12-13 15:32 ~ 12-14 09:42 에 보내는 메시지가 모두 대기로 돌아간 원인으로 보인다
+        # (로그의 시각이 서랍 열기 실패와 맞는다). 누른 키는 반드시 뗀다.
         win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+        time.sleep(0.05)
+        win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
+        guard.mark()
+        log("📎 서랍: ≡ 메뉴에서 '채팅방 서랍' 하위 메뉴가 열리지 않았습니다.")
         return None
     lp = win32api.MAKELONG(40, 40)  # 하위 메뉴 두 번째 줄 '파일'(창 안 좌표)
     win32gui.PostMessage(sub[0], win32con.WM_MOUSEMOVE, 0, lp)
@@ -689,6 +698,7 @@ def open_drawer(guard, log) -> int | None:
         h = find_drawer()
         if h:
             return h
+    log("📎 서랍: 메뉴의 '파일'을 눌렀지만 '채팅방 서랍' 창이 뜨지 않았습니다.")
     return None
 
 

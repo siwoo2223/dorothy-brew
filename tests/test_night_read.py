@@ -213,16 +213,17 @@ def test_run_writes_status_for_skip_and_error(tmp_path, monkeypatch):
     monkeypatch.setenv("KF_BRAIN_RAW_DIR", str(raw))
     monkeypatch.setattr(nr, "STATE_FILE", tmp_path / "s.json")
 
-    def kakao(*a):
+    def kakao(*a, **k):
         raise RuntimeError("창 없음")
 
-    def viber(*a):
+    def viber(*a, **k):
         raise nr.NotOpen("바이버 창을 찾지 못함")
 
     monkeypatch.setattr(nr, "kakao_read", kakao)
     monkeypatch.setattr(nr, "viber_read", viber)
     r = NightReader(lambda t: None, now=lambda: dt.datetime(2026, 12, 14, 0, 40))
     r.state = nr.NightState(tmp_path / "s.json")
+    r.rooms = nr.RoomState(tmp_path / "rooms.json")
     r.run(dt.date(2026, 12, 13), tick=lambda: 0)
     k = (raw / "카카오톡" / "_대화" / "2026-12-13.md").read_text(encoding="utf-8")
     v = (raw / "바이버" / "_대화" / "2026-12-13.md").read_text(encoding="utf-8")
