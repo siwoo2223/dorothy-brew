@@ -13,7 +13,7 @@ import type { ServerBrainConfig } from './serverBrain';
 import type { ChatTurn, Expense, Followup, JournalEntry, Memory, MemorySource, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
 import { archiveChatTurns } from './chatArchive';
 import { sanitizeChat } from './chatWindow';
-import { addRoomTurn, appendTarget, clearRoomTurns, emptyRooms, isRoomsState, MAIN_ROOM, markSeen, mergeRooms, overflowTurns, patchRoomTurn, removeRoomTurn, sanitizeRooms, type RoomsState } from './rooms';
+import { addRoomTurn, appendTarget, clearRoomTurns, createTalk, deleteTalk, isTalkRoom, newTalkId, renameTalk, withAutoTitle, emptyRooms, isRoomsState, MAIN_ROOM, markSeen, mergeRooms, overflowTurns, patchRoomTurn, removeRoomTurn, sanitizeRooms, type RoomsState } from './rooms';
 import { loadRooms, makeRoomSaver, type RoomKv } from './roomStorage';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
@@ -1471,9 +1471,12 @@ function useStoreValue() {
        * 모르는 방이면 말을 잃지 않게 main 으로 간다.
        */
       appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>, room?: string) {
-        const target = appendTarget(room);
+        let target = appendTarget(room);
+        // 지운 새 대화로 늦게 온 답은 잃지 않게 main 으로.
+        if (isTalkRoom(target) && !ref.current.rooms.info[target]) target = MAIN_ROOM;
         if (target !== MAIN_ROOM) {
-          update('rooms', addRoomTurn(ref.current.rooms, target, { ...turn, room: target, id: newId(), createdAt: new Date().toISOString() }));
+          const next = addRoomTurn(ref.current.rooms, target, { ...turn, room: target, id: newId(), createdAt: new Date().toISOString() });
+          update('rooms', withAutoTitle(next, target, turn));
           jobs.current.trimRooms();
           return;
         }
@@ -1485,6 +1488,22 @@ function useStoreValue() {
       markRoomSeen: (room: string) => {
         if (!room || room === MAIN_ROOM) return;
         const next = markSeen(ref.current.rooms, room, new Date().toISOString());
+        if (next !== ref.current.rooms) update('rooms', next);
+      },
+      /** [새 대화]: 빈 도로시 대화를 하나 만들고 그 id 를 돌려준다. 맥락은 그 대화의 말뿐(알림·자동 카드는 main 으로). */
+      newTalk: (): string => {
+        const id = newTalkId();
+        update('rooms', createTalk(ref.current.rooms, id, new Date().toISOString()));
+        return id;
+      },
+      /** 새 대화 제목 고치기(빈 제목 = 첫 말에서 자동). */
+      renameTalk: (id: string, title: string) => {
+        const next = renameTalk(ref.current.rooms, id, title);
+        if (next !== ref.current.rooms) update('rooms', withAutoTitle(next, id, ref.current.rooms.turns[id]?.find((t) => t.role === 'user') ?? { role: 'assistant', text: '' }));
+      },
+      /** 새 대화 지우기(도로시 대화·팀 방은 못 지움). */
+      deleteTalk: (id: string) => {
+        const next = deleteTalk(ref.current.rooms, id);
         if (next !== ref.current.rooms) update('rooms', next);
       },
       /** 대화방 하나의 말을 비운다(main 은 clearChat). */

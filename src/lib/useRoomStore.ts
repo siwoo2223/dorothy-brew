@@ -4,17 +4,8 @@
  */
 import { useMemo } from 'react';
 
-import { MAIN_ROOM } from './rooms';
-import { useStore, type AppState, type Store } from './store';
-import type { ChatTurn } from './types';
-
-const NONE: ChatTurn[] = [];
-
-/** 그 방 기준으로 본 상태(main 이면 그대로). */
-export function scopeState(s: AppState, room: string): AppState {
-  if (room === MAIN_ROOM) return s;
-  return { ...s, chat: s.rooms?.turns?.[room] ?? NONE, chatSummary: '', chatSummaryUpto: 0 };
-}
+import { MAIN_ROOM, scopeState } from './rooms';
+import { useStore, type Store } from './store';
 
 export function useRoomStore(room: string = MAIN_ROOM): Store {
   const store = useStore();
