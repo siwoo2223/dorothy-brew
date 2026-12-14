@@ -3,16 +3,18 @@ import { useCallback, useLayoutEffect, useState, type ReactNode } from 'react';
 import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Markdown } from '../components/Markdown';
+import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
 import { TeamRoutineList } from '../components/TeamRoutineList';
 import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
 import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
+import { RANKS, rankOf, TEAM_XP, type TeamLevel } from '../lib/teamLevel';
 import { bubbleText, inkOf, moodOf, TEAM_LOOK } from '../lib/teamLook';
 import { STATUS_LABEL, type ProgressItem, type TeamProgress } from '../lib/teamProgress';
 import { routineById } from '../lib/teamRoutine';
-import { teamProgressNow } from '../lib/teams';
+import { teamLevelsNow, teamProgressNow } from '../lib/teams';
 import { useTheme } from '../lib/theme';
 
 const when = (iso: string) => {
@@ -29,7 +31,7 @@ const KIND: Record<ProgressItem['kind'], { label: string; bg: string; fg: string
 type RunView = { at: string; task: string; ok: boolean; text: string; ms: number; tools?: string[] };
 
 /**
- * 비서 팀원 한 명(/team-member?id=logistics): 귀여운 캐릭터와 함께 ①지금 하고 있는 것 ②해야 할 일 ③꺼져 있는 자동 업무
+ * 비서 팀원 한 명(/team-member?id=logistics): 귀여운 캐릭터·레벨과 함께 ⓪지금까지 한 일(보고서·끝낸 할 일·회신) ①지금 하고 있는 것 ②해야 할 일 ③꺼져 있는 자동 업무
  * ④정기 업무 켜기 ⑤할 수 있는 것 ⑥이렇게 시켜 보세요(누르면 대화로) ⑦최근 보고서. 읽기만 — 켜기·시키기는 사장님이 누를 때만.
  */
 export default function TeamMemberScreen() {
@@ -40,6 +42,7 @@ export default function TeamMemberScreen() {
   const { state } = useStore();
   const { tasks, followups } = state;
   const [p, setP] = useState<TeamProgress | null>(null);
+  const [lv, setLv] = useState<TeamLevel | null>(null);
   const [reports, setReports] = useState<RunView[]>([]);
   const [openReport, setOpenReport] = useState(0);
 
@@ -51,6 +54,9 @@ export default function TeamMemberScreen() {
     (id: TeamMemberId, alive: () => boolean) => {
       teamProgressNow({ tasks, followups })
         .then((list) => alive() && setP(list.find((x) => x.id === id) ?? null))
+        .catch(() => {});
+      teamLevelsNow({ tasks, followups })
+        .then((all) => alive() && setLv(all[id]))
         .catch(() => {});
       readTeamLog().then((runs: TeamRunEntry[]) => {
         if (!alive()) return;
@@ -113,12 +119,46 @@ export default function TeamMemberScreen() {
           {p?.division ?? ''} 부서 · {member.name}
         </Text>
         <Text style={{ color: t.text, fontSize: 14, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>{look.intro}</Text>
+        {lv ? (
+          <View style={{ alignSelf: 'stretch', marginTop: 10, gap: 4 }}>
+            <LevelBar info={lv} color={look.color} cells={12} big />
+            <Text style={{ color: t.subtext, fontSize: 12, textAlign: 'center', fontFamily: PIXEL_FONT }}>
+              {rankOf(lv.level).icon} {rankOf(lv.level).name} · 다음 레벨까지 {lv.need - lv.into}
+              {lv.today ? ` · 오늘 +${lv.today}` : ''}
+            </Text>
+          </View>
+        ) : null}
         {p ? (
           <View style={[styles.chip, { backgroundColor: t.card, marginTop: 8 }]}>
             <Text style={{ color: t.text, fontSize: 12, fontWeight: '800' }}>{STATUS_LABEL[p.status]}</Text>
           </View>
         ) : null}
       </View>
+
+      {lv ? (
+        <Section icon="🏅" title="지금까지 한 일" color={look.color}>
+          <Row left="📝" text={`보고서 ${lv.reports}번`} sub={`맡긴 일을 끝내고 돌려준 보고서 · 한 번에 +${TEAM_XP.report}`} />
+          <Row left="✅" text={`끝낸 할 일 ${lv.tasks}개`} sub={`이 팀 일로 나뉜 할 일 · 하나에 +${TEAM_XP.task}`} />
+          <Row left="💬" text={`처리한 회신 ${lv.followups}개`} sub={`답할 것·받을 것 · 하나에 +${TEAM_XP.followup}`} />
+          <Text style={{ color: t.text, fontSize: 13, fontWeight: '800', marginTop: 2 }}>
+            모은 경험치 {lv.xp}
+            {lv.today ? ` · 오늘 +${lv.today}` : ''}
+          </Text>
+          <View style={styles.ranks}>
+            {RANKS.map((r) => {
+              const here = rankOf(lv.level).from === r.from;
+              return (
+                <View key={r.name} style={[styles.rank, { borderColor: here ? look.color : t.border, backgroundColor: here ? soft : t.card }]}>
+                  <Text style={{ color: here ? t.text : t.subtext, fontSize: 11, fontFamily: PIXEL_FONT, fontWeight: here ? '700' : '400' }}>
+                    {r.icon} {r.name} Lv{r.from}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+          <Text style={[styles.note, { color: t.subtext }]}>일을 맡길수록, 할 일·회신을 끝낼수록 레벨이 올라요. 할 일·회신은 낱말로 팀을 나눈 추정이라 다른 팀 몫이 섞일 수 있어요.</Text>
+        </Section>
+      ) : null}
 
       <Section icon="🟢" title="지금 하고 있어요" color={look.color}>
         {doing.length ? (
@@ -269,6 +309,8 @@ const styles = StyleSheet.create({
   itemRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   kind: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, marginTop: 1 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  ranks: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 },
+  rank: { borderWidth: 1.5, paddingHorizontal: 6, paddingVertical: 3 },
   canChip: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 5 },
   ask: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 12, paddingVertical: 10 },
   report: { borderRadius: 14, borderWidth: 1, padding: 10 },

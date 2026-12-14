@@ -52,9 +52,45 @@ export async function readTeamLog(): Promise<TeamRunEntry[]> {
   }
 }
 
+/** 팀별 '끝낸 보고서' 누적 수(레벨용, teamLevel.ts). 기록은 20번까지만 남으니 수는 따로 모은다 — 안 그러면 레벨이 내려간다. */
+const TALLY_KEY = 'dorothy.teamReports.v1';
+export type ReportTally = Record<string, number>;
+
+/** 기록에서 팀별 성공한 보고서 수를 세어 base에 더한다(실패한 가동은 안 셈). */
+export function countReports(entries: readonly TeamRunEntry[], base: ReportTally = {}): ReportTally {
+  const out: ReportTally = { ...base };
+  for (const e of entries) for (const m of e?.members ?? []) if (m?.ok && m.id) out[m.id] = (out[m.id] ?? 0) + 1;
+  return out;
+}
+
+export function parseTally(raw: string | null | undefined): ReportTally | null {
+  try {
+    const v = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out: ReportTally = {};
+    for (const [k, n] of Object.entries(v)) if (typeof n === 'number' && Number.isFinite(n) && n > 0) out[k] = Math.floor(n);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** 팀별 보고서 누적 수. 아직 모은 적이 없으면(이 기능 전 기록) 남아 있는 기록으로 센다. */
+export async function readReportTally(): Promise<ReportTally> {
+  const saved = parseTally(await AsyncStorage.getItem(TALLY_KEY).catch(() => null));
+  return saved ?? countReports(await readTeamLog());
+}
+
 export async function saveTeamRun(e: TeamRunEntry): Promise<void> {
   try {
-    await AsyncStorage.setItem(KEY, JSON.stringify(pushEntry(await readTeamLog(), e)));
+    const list = await readTeamLog();
+    // 처음 모을 때는 새 기록을 넣기 '전' 목록으로 시작해야 두 번 세지 않는다.
+    const tally = parseTally(await AsyncStorage.getItem(TALLY_KEY)) ?? countReports(list);
+    const fresh = !list.some((x) => x?.id === e.id);
+    await AsyncStorage.multiSet([
+      [KEY, JSON.stringify(pushEntry(list, e))],
+      [TALLY_KEY, JSON.stringify(fresh ? countReports([e], tally) : tally)],
+    ]);
   } catch {
     // 기록 실패는 대화에 영향 없음.
   }

@@ -4,15 +4,17 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card } from '../components/ui';
 import { Markdown } from '../components/Markdown';
+import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
 import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
-import { DIVISIONS, toolTrail } from '../lib/team';
+import { DIVISIONS, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
+import { teamTotal, topTeam, type TeamLevel } from '../lib/teamLevel';
 import { bubbleText, LEADER_LOOK, moodCounts, moodOf, TEAM_LOOK } from '../lib/teamLook';
 import type { TeamProgress } from '../lib/teamProgress';
 import { routineById } from '../lib/teamRoutine';
-import { teamProgressNow } from '../lib/teams';
+import { teamLevelsNow, teamProgressNow } from '../lib/teams';
 import { useTheme } from '../lib/theme';
 
 const when = (iso: string) => {
@@ -22,7 +24,7 @@ const when = (iso: string) => {
 
 /**
  * 비서 팀(/team): 팀장 도로시와 팀원 10명을 귀여운 캐릭터로. 캐릭터 표정·움직임이 지금 상태(일하는 중·할 일 있음·쉬는 중)를
- * 보여 주고, 누르면 그 팀 화면(/team-member?id=…)에서 하는 일·해야 할 일·할 수 있는 것·정기 업무·보고서를 본다.
+ * 보여 주고, 캐릭터 아래 레벨 막대는 지금까지 한 일(teamLevel.ts, 팀장은 팀 전체 합). 누르면 그 팀 화면(/team-member?id=…)에서 하는 일·해야 할 일·할 수 있는 것·정기 업무·보고서를 본다.
  * 아래에는 최근 가동 기록(이 폰에만, 최근 20번). 팀원은 읽기·조사·초안만 한다(보내기·저장은 팀장이 확인 카드로).
  */
 export default function Team() {
@@ -30,6 +32,7 @@ export default function Team() {
   const [runs, setRuns] = useState<TeamRunEntry[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [progress, setProgress] = useState<TeamProgress[]>([]);
+  const [levels, setLevels] = useState<Partial<Record<TeamMemberId, TeamLevel>>>({});
   const { state } = useStore();
   const { tasks, followups } = state;
 
@@ -38,6 +41,7 @@ export default function Team() {
       let live = true;
       readTeamLog().then((v) => live && setRuns(v));
       teamProgressNow({ tasks, followups }).then((v) => live && setProgress(v)).catch(() => {});
+      teamLevelsNow({ tasks, followups }).then((v) => live && setLevels(v)).catch(() => {});
       return () => {
         live = false;
       };
@@ -45,6 +49,8 @@ export default function Team() {
   );
 
   const counts = moodCounts(progress);
+  const total = teamTotal(levels);
+  const top = topTeam(levels);
   const soft = (c: string, light: string) => (t.dark ? `${c}2E` : light);
 
   return (
@@ -55,6 +61,13 @@ export default function Team() {
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={{ color: t.text, fontSize: 19, fontFamily: PIXEL_FONT, fontWeight: '700' }}>우리 비서 팀</Text>
           <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 18 }}>팀장 도로시 · {LEADER_LOOK.intro}</Text>
+          <View style={{ marginTop: 2 }}>
+            <LevelBar info={total} color={LEADER_LOOK.color} cells={10} />
+          </View>
+          <Text style={{ color: t.subtext, fontSize: 12 }}>
+            팀 전체 레벨{total.today ? ` · 오늘 +${total.today}` : ''}
+            {top ? ` · 🏆 1등 ${TEAM_LOOK[top].nickname} Lv.${levels[top]?.level ?? 1}` : ''}
+          </Text>
           <View style={styles.pills}>
             <Pill bg="#E3F6E5" fg="#2E7D32" label={`✨ 일하는 중 ${counts.working}`} />
             <Pill bg="#FFF0E0" fg="#B04500" label={`📋 할 일 있음 ${counts.waiting}`} />
@@ -77,12 +90,13 @@ export default function Team() {
                 const look = TEAM_LOOK[p.id];
                 const autos = p.autos.filter((a) => !routineById(a.id));
                 const routines = p.autos.filter((a) => routineById(a.id));
+                const lv = levels[p.id];
                 return (
                   <Pressable
                     key={p.id}
                     onPress={() => router.push({ pathname: '/team-member', params: { id: p.id } })}
                     accessibilityRole="button"
-                    accessibilityLabel={`${p.name} 자세히`}
+                    accessibilityLabel={`${p.name} 자세히${lv ? `, 레벨 ${lv.level}` : ''}`}
                     style={({ pressed }) => [
                       styles.tile,
                       { backgroundColor: soft(look.color, look.soft), borderColor: `${look.color}55`, transform: [{ scale: pressed ? 0.97 : 1 }] },
@@ -96,6 +110,11 @@ export default function Team() {
                     <TeamMascot id={p.id} color={look.color} mood={moodOf(p.status)} size={64} badge={p.emoji} />
                     <Text style={{ color: t.text, fontSize: 16, fontFamily: PIXEL_FONT, fontWeight: '700', marginTop: 8 }}>{look.nickname}</Text>
                     <Text style={{ color: t.subtext, fontSize: 12 }}>{p.name}</Text>
+                    {lv ? (
+                      <View style={{ alignSelf: 'stretch', marginTop: 6, paddingHorizontal: 4 }}>
+                        <LevelBar info={lv} color={look.color} />
+                      </View>
+                    ) : null}
                     <View style={styles.stats}>
                       {autos.length ? <Stat label={`⚙️ ${autos.filter((a) => a.on).length}/${autos.length}`} /> : null}
                       {routines.length ? <Stat label={`⏰ ${routines.filter((a) => a.on).length}/${routines.length}`} /> : null}
@@ -111,7 +130,7 @@ export default function Team() {
 
       <Card>
         <Body muted>
-          ⚙️ 자동 업무 켜짐/전체 · ⏰ 정기 업무 켜짐/전체 · 📋 맡은 일(할 일·답할 것·받을 것을 낱말로 나눈 추정).{'\n'}
+          Lv = 지금까지 한 일(보고서 +20 · 끝낸 할 일 +10 · 처리한 회신 +15). ⚙️ 자동 업무 켜짐/전체 · ⏰ 정기 업무 켜짐/전체 · 📋 맡은 일(할 일·답할 것·받을 것을 낱말로 나눈 추정).{'\n'}
           도로시에게 &quot;물류운영팀은 FROZEN25, 정산팀은 이번 달 미수 정리해&quot;처럼 말해도 나눠 맡겨요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
         </Body>
       </Card>

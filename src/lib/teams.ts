@@ -21,8 +21,10 @@ import {
   type TeamRoom,
   type TeamTask,
 } from './teamsText';
-import { readTeamLog } from './teamLog';
+import { readReportTally, readTeamLog } from './teamLog';
+import { teamLevels, type TeamLevel } from './teamLevel';
 import { buildProgress, progressText, type AutoStates, type TeamProgress } from './teamProgress';
+import type { TeamMemberId } from './team';
 import type { Followup, Task } from './types';
 
 const MAP_KEY = 'dorothy.teams.map';
@@ -149,4 +151,10 @@ export async function teamProgressNow(state: { tasks: Task[]; followups: Followu
   const [runs, autos, on] = await Promise.all([readTeamLog(), readAutoStates(), readRoutineOn()]);
   const routines = ROUTINES.map((r) => ({ team: r.team, id: r.id, name: `정기: ${r.label}(${whenLabel(r.when)})`, on: !!on[r.id] }));
   return buildProgress({ tasks: state.tasks, followups: state.followups, runs, autos, routines, now });
+}
+
+/** 지금의 팀별 레벨(보고서 누적 수 + 끝낸 할 일·회신). */
+export async function teamLevelsNow(state: { tasks: Task[]; followups: Followup[] }, now = Date.now()): Promise<Record<TeamMemberId, TeamLevel>> {
+  const [reports, runs] = await Promise.all([readReportTally(), readTeamLog()]);
+  return teamLevels({ reports, runs, tasks: state.tasks, followups: state.followups, now });
 }
