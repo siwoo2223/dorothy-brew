@@ -157,6 +157,7 @@ export function ANavigator() {
         <Tabs.Screen name="settings" options={{ title: '설정' }} />
         <Tabs.Screen name="journal" options={{ title: '여행 일지' }} />
         <Tabs.Screen name="tasks" options={{ title: '할 일' }} />
+        <Tabs.Screen name="topics" options={{ title: '주제별 대화' }} />
         <Tabs.Screen name="memory" options={{ title: '기억' }} />
         {/* 전체 화면 카메라: 머리줄 없음. */}
         <Tabs.Screen name="camera" options={{ headerShown: false, sceneStyle: { backgroundColor: theme.bg } }} />

@@ -769,7 +769,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     input_schema: {
       type: 'object',
       properties: {
-        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·links(거래처 연결: 거래처↔카톡 방·메일·전화 확정 — code에 거래처 이름 또는 null)·rules(회사 규칙집: 사장님이 정한 운임·할인·직접 볼 것·하지 말 것)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)·team(비서 팀 기록: 팀원에게 나눠 준 일과 보고서)' },
+        screen: { type: 'string', enum: SCREEN_NAMES, description: 'camera·schedule·finance(회사 돈)·receivables(미수금)·company·shipments(화물 목록)·shipment(화물 한 건)·tasks·topics(주제별 대화: 대화를 주제 폴더로 나눠 보기 — code에 폴더 이름 또는 null)·memory·journal·documents·expenses·meeting(회의 녹음)·today·activity(도로시가 한 일·회사 변경 기록)·skills(스킬 목록·켜기 끄기)·approvals(결재함: 초안·후보·기억 승인)·explore(둘러보기: 맡길 만한 일 제안)·connections(앱·서비스 연결 상태)·customer(거래처 한 장 — code에 거래처·사람 이름)·links(거래처 연결: 거래처↔카톡 방·메일·전화 확정 — code에 거래처 이름 또는 null)·rules(회사 규칙집: 사장님이 정한 운임·할인·직접 볼 것·하지 말 것)·trust(신뢰 계기판: 도로시 초안을 그대로/고쳐/안 보낸 비율)·team(비서 팀 기록: 팀원에게 나눠 준 일과 보고서)' },
         code: { type: ['string', 'null'], description: 'shipment면 조회번호, shipments면 항차 코드, customer면 거래처·사람 이름. 없으면 null.' },
         status: { type: ['string', 'null'], description: 'shipments를 상태로 거를 때(예: 배송완료). 없으면 null.' },
       },

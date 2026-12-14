@@ -10,6 +10,7 @@ export const SCREENS = {
   shipments: '/shipments',
   shipment: '/shipment',
   tasks: '/tasks',
+  topics: '/topics',
   memory: '/memory',
   journal: '/journal',
   documents: '/documents',
@@ -55,6 +56,8 @@ export function screenHref(req: ScreenReq): ScreenHref | null {
   if (screen === 'customer') return code ? { pathname: SCREENS.customer, params: { name: code } } : null;
   // 거래처 연결: code가 있으면 그 거래처를 펼쳐서.
   if (screen === 'links') return code ? { pathname: SCREENS.links, params: { name: code } } : { pathname: SCREENS.links };
+  // 주제별 대화: code가 있으면 그 이름의 폴더를 펼쳐서(없으면 폴더 목록).
+  if (screen === 'topics') return { pathname: SCREENS.topics, params: { folder: code } };
   if (screen === 'shipments' && (code || status)) {
     const voyage = code.toUpperCase();
     const title = [voyage, status].filter(Boolean).join(' · ') + ' 화물';
@@ -97,6 +100,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   explore: '둘러보기',
   connections: '앱·서비스 연결',
   approvals: '결재함',
+  topics: '주제별 대화',
   customer: '거래처 한 장',
   trust: '신뢰 계기판',
   links: '거래처 연결',
