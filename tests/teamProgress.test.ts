@@ -61,3 +61,10 @@ test('보고서 첫 줄: 제목 기호·표 줄 건너뜀', () => {
   assert.equal(firstLine('\n# 결론\n| a | b |'), '결론');
   assert.equal(firstLine('| a |\n- 첫 항목'), '첫 항목');
 });
+
+test('정기 업무를 켜면 그 팀은 일하는 중, 자동 업무 줄에 같이 보임', () => {
+  const list = buildProgress({ tasks: [], followups: [], runs: [], autos: {}, routines: [{ team: 'content', id: 'content-weekly', name: '정기: 이번 주 블로그 주제(매주 월 10시)', on: true }], now: NOW });
+  const content = list.find((p) => p.id === 'content')!;
+  assert.equal(content.status, 'active');
+  assert.match(progressText(list), /정기: 이번 주 블로그 주제\(매주 월 10시\)\(켜짐\)/);
+});

@@ -18,9 +18,10 @@ import { useTheme } from '../lib/theme';
 import { pullDorothyEvents } from '../lib/watches';
 import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
-import { noteFromInput, quickHaiku, quickVision } from '../lib/assistant';
+import { noteFromInput, quickHaiku, quickVision, runTeamMember } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
+import { runTeamRoutines } from '../lib/teamRoutineTask';
 import { teamPageIfDue } from '../lib/teams';
 import { unidentifiedPageIfDue } from '../lib/unidentified';
 import { ownerHuntIfDue, syncOwnerHuntNative } from '../lib/ownerHunt';
@@ -126,6 +127,14 @@ export function AppStartJobs() {
         if (companyConfigured()) await step('watchEvents', () => pullDorothyEvents());
         // 폰에 쌓인 기록(오류·자동 작업 결과)을 회사 서버 기록장으로(가벼워서 매번; 인터넷이 없으면 다음에).
         if (companyConfigured()) flushServerLog().catch(() => {});
+        // 팀 정기 업무(사장님이 켠 것만, 지침서의 '매일 아침·매주 월…'): 앱이 앞에 올 때마다 확인하고, 돌 차례면
+        // 기다리지 않고 따로 돌린다(팀원 가동은 1~2분 걸려서 다른 일을 막지 않게). 같은 업무는 하루 한 번.
+        if (Platform.OS !== 'web') {
+          runTeamRoutines({
+            run: (member, task) => runTeamMember(member, task, getState(), actions),
+            post: (text) => actions.appendChat({ role: 'assistant', text }),
+          }).catch((e) => logError('appJobs.teamRoutines', e));
+        }
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
         if (Date.now() - last < EVERY_MS) return;
         await AsyncStorage.setItem(LAST_RUN_KEY, String(Date.now())).catch(() => {});
