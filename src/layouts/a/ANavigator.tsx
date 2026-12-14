@@ -76,17 +76,22 @@ function ChatHeader() {
 
 /** 다른 화면 머리줄 왼쪽 ‹: 대화로(안드로이드 뒤로 가기와 같다). */
 function BackToChat() {
+  return <BackTo href="/chat" label="대화" />;
+}
+
+/** 머리줄 왼쪽 '‹ 이름' 버튼: 그 화면으로 돌아간다(팀원 화면 → 비서 팀). */
+function BackTo({ href, label }: { href: '/chat' | '/team'; label: string }) {
   const t = useTheme();
   return (
     <Pressable
-      onPress={() => router.navigate('/chat')}
+      onPress={() => router.navigate(href)}
       hitSlop={10}
       accessibilityRole="button"
-      accessibilityLabel="대화로"
+      accessibilityLabel={`${label}로`}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 2, paddingLeft: 8, paddingRight: 6, paddingVertical: 4 }}
     >
       <AIcon name="back" size={24} color={t.text} />
-      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', fontFamily: t.font }}>대화</Text>
+      <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', fontFamily: t.font }}>{label}</Text>
     </Pressable>
   );
 }
@@ -172,6 +177,7 @@ export function ANavigator() {
         <Tabs.Screen name="links" options={{ title: '거래처 연결' }} />
         <Tabs.Screen name="rules" options={{ title: '회사 규칙집' }} />
         <Tabs.Screen name="team" options={{ title: '비서 팀' }} />
+        <Tabs.Screen name="team-member" options={{ title: '팀원', headerLeft: () => <BackTo href="/team" label="비서 팀" /> }} />
         <Tabs.Screen name="customer" options={{ title: '거래처' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
