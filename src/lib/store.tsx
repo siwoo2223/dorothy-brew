@@ -1544,6 +1544,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }
 
+/** 가게 밖(따로 그리는 화면)에서도 깨지지 않게: 없으면 null. */
+export function useStoreOptional(): Store | null {
+  return useContext(StoreContext);
+}
+
 export function useStore(): Store {
   const store = useContext(StoreContext);
   if (!store) throw new Error('useStore must be used inside <StoreProvider>');
