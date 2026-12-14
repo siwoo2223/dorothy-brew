@@ -16,7 +16,7 @@ import type { ChatDraft, ChatTurn } from './types';
 export type DelegateMode = 'ask' | 'auto';
 export type Delegation = Partial<Record<DraftCat, DelegateMode>>;
 
-export const DELEGABLE: readonly DraftCat[] = ['reply', 'nudge'];
+export const DELEGABLE: readonly DraftCat[] = ['reply', 'nudge', 'notice'];
 export const GRACE_MS = 30 * 60_000;
 export const AUTO_MAX_AGE_MS = 24 * 3600_000;
 export const DAILY_CAP = 5;
