@@ -109,6 +109,7 @@ export const COPY_KEYS = [
   'dorothy.callHistory', // 통화 기록 — calls.ts
   'dorothy.sheets', // 연결한 구글 시트 목록 — sheets.ts
   'dorothy.devRequests', // 개발 요청 목록(GitHub에서 받아 둔 것) — devRequest.ts
+  'dorothy.topics', // 주제별 대화: 사장님이 만든 폴더·낱말·직접 옮긴 기록(대화 글은 없음) — topics.ts
   'dorothy.costMeter', // 사용료 계기판(추정)·월 한도 — costMeter.ts
   RECEIVABLES_WEEKDAY_KEY, // 주간 미수금 알림 요일 — notifications.ts
 ] as const;
