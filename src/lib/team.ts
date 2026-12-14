@@ -63,7 +63,7 @@ export const TEAM: readonly TeamMember[] = [
   {
     id: 'logistics', division: 'work', name: '물류운영팀', emoji: '🚢',
     role: 'KF로지스틱 화물·항차·통관·세부 배송·한국 배대지 담당. 회사 서버 자료와 메일·메시지를 읽고 상태·날짜를 정확히 확인한다.',
-    tools: [...COMMON, ...COMPANY_READ, ...MAIL_MSG, ...DOCS, 'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts', 'list_watches', 'kakao_room_lookup', 'team_overview'],
+    tools: [...COMMON, ...COMPANY_READ, 'company_departure_check', ...MAIL_MSG, ...DOCS, 'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts', 'list_watches', 'kakao_room_lookup', 'team_overview'],
   },
   {
     id: 'finance', division: 'work', name: '정산팀', emoji: '💰',

@@ -2,8 +2,10 @@ import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from '
 import { useCallback, useLayoutEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { DepartureCheckCard } from '../components/DepartureCheckCard';
 import { Body } from '../components/ui';
 import { companyConfigured, loadCompanyConfig } from '../lib/company';
+import { normalizeVoyageCode } from '../lib/departureCheck';
 import { boxLabel, Shipment, shipmentsPage } from '../lib/homeSummary';
 import { useTheme } from '../lib/theme';
 
@@ -101,6 +103,9 @@ export default function Shipments() {
             {' · '}불러온 {rows.length}건{total !== null && serverFiltered ? ` / 전체 ${total}` : ''}
           </Text>
         )}
+
+        {/* 항차 하나의 화물 목록일 때만: 출항 확인(조회만, 누를 때만 조회) */}
+        {configured && !!normalizeVoyageCode(params.code) && <DepartureCheckCard code={normalizeVoyageCode(params.code)} />}
 
         {!configured ? (
           <Body muted>회사 서버가 아직 연결되지 않았어요. 설정 → 회사·구글에서 주소와 토큰을 넣어 주세요.</Body>
