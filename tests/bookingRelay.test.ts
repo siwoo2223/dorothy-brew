@@ -77,7 +77,7 @@ const MSG = { app: '카카오톡', conversation: 'KF - 오선영', sender: '오�
 
 test('bookingRelayIfDue: AI 오류·보내기 실패는 사유를 남기고 알린 뒤 다음 실행 때 다시 한다(3번까지)', async () => {
   const { bookingRelayIfDue, bookingRelayLast, lastLine } = await import('../src/lib/bookingRelay');
-  const { store } = memStore();
+  const { store, mem } = memStore();
   const posts: string[] = [];
   const alerts: string[] = [];
   const errors: string[] = [];
@@ -111,6 +111,8 @@ test('bookingRelayIfDue: AI 오류·보내기 실패는 사유를 남기고 알�
   await bookingRelayIfDue(deps, new Date('2026-12-07T11:05:00+08:00'));
   assert.deepEqual(ids.at(-1), 'br-2026-12-07-11'); // 놓친 메시지까지 다음 차례에 보냄
   assert.match(lastLine(await bookingRelayLast(store as never)), /11시 차례 · 1건 보냄/);
+  // 팀 레벨: 실제로 보낸 1건만 물류운영팀 자동 업무로 센다(실패한 시도는 안 셈).
+  assert.deepEqual(JSON.parse(mem.get('dorothy.teamAutos.v1') ?? '{}').total, { bookingRelay: 1 });
 });
 
 test('bookingRelayIfDue: 예약 없음도 마지막 실행에 남고, PC 실패는 같은 차례를 다음 실행 때 다시 넣는다', async () => {

@@ -7,6 +7,7 @@ import { linkFor, parseLinks } from './customerLinks';
 import { BANK_APP, canClose, depositMoney, hitLine, matchDeposits, mergeSeen, parseDeposit, thanksText, type Deposit, type RawNote } from './depositMatch';
 import { logError } from './errorLog';
 import { pushIncoming, pushIncomingChat } from './incoming';
+import { bumpAutoWork } from './teamLog';
 import type { ChatDraft, Followup } from './types';
 import { sameName } from './waiting';
 
@@ -104,6 +105,7 @@ export async function runDepositMatch(opts: { force?: boolean; now?: number } = 
   if (pick.hits.some(canClose)) await AsyncStorage.setItem(DUNNED, JSON.stringify(dunned)).catch(() => {});
   // 본 것으로 기억(다시 알리지 않게).
   await AsyncStorage.setItem(SEEN, JSON.stringify(mergeSeen(seen, deposits.map((d) => d.key), now))).catch(() => {});
+  await bumpAutoWork('depositMatch', deposits.length, AsyncStorage, now);
 
   const unk = pick.unknown.map((d) => `- ${depositMoney(d)} · ${d.source} · 누가 보냈는지 모름`);
   const parts = [

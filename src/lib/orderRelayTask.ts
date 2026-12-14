@@ -7,6 +7,7 @@ import { logError } from './errorLog';
 import { pushIncomingChat } from './incoming';
 import { dayStart, isDue, isLate, manilaYmd, orderSystem, orderText, parseOrder, parseRelays, parseTable, kakaoNameTime, roomMessages, SETTLE_MS, settled, tableProblems, tableSystem, totalsText, unverified, WEEKDAY, type OrderRelay } from './orderRelay';
 import { roomKey } from './roomMatch';
+import { bumpAutoWork } from './teamLog';
 import type { ChatDraft } from './types';
 
 export const RELAYS_KEY = 'dorothy.orderRelays';
@@ -228,6 +229,7 @@ async function deliver(r: OrderRelay, text: string, n: number, bad: string[], so
       act.logActivity({ kind: 'sent', what: `🤖 ${r.label} 전달: ${n}가지`, to: r.to, turnId }).catch(() => {});
       await pushIncomingChat({ id: turnId, role: 'assistant', createdAt: new Date(now).toISOString(), text: `🥛 "${r.from}" ${r.label}을 정리해 "${r.to}"에 보냈어요 (${s.via})\n\n${text}\n\n잘못된 게 있으면 말씀해 주세요.` });
       await notify(`🥛 ${r.label} 전달함 — ${r.to}`, `${n}가지 · ${s.via}`, `/chat?turn=${turnId}`);
+      await bumpAutoWork('orderRelay', 1, AsyncStorage, now);
       return `${n}가지를 "${r.to}"에 보냈어요(${s.via}).`;
     }
     // 못 보냈으면 결재함 초안으로 남긴다.
@@ -248,6 +250,7 @@ async function deliver(r: OrderRelay, text: string, n: number, bad: string[], so
     drafts: [draft],
   });
   await notify(`🥛 ${r.label} 정리됨 — 보내기 확인`, `${r.from} → ${r.to} · ${n}가지${bad.length ? ' · ⚠️ 확인 필요' : ''}`, '/approvals');
+  await bumpAutoWork('orderRelay', 1, AsyncStorage, now);
   return `${n}가지를 정리해 결재함에 올렸어요${bad.length ? '(⚠️ 확인 필요)' : ''}.`;
 }
 

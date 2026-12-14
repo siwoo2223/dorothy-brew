@@ -24,6 +24,7 @@ import {
   type HuntTokens,
   type OwnerCandidate,
 } from './ownerHuntText';
+import { bumpAutoWork } from './teamLog';
 import { itemTokens, type ChatLine, type UnidItem } from './unidentifiedText';
 import type { ChatDraft } from './types';
 
@@ -159,6 +160,7 @@ export async function ownerHuntIfDue(post: Post, now = Date.now()): Promise<numb
     posted += 1;
   }
   await AsyncStorage.setItem(DONE_KEY, JSON.stringify(done.slice(-100))).catch(() => {});
+  await bumpAutoWork('ownerHunt', posted, AsyncStorage, now);
   await AsyncStorage.setItem(SINCE_KEY, String(Math.max(since, ...msgs.map((m) => m.time), now - 6 * 3600_000))).catch(() => {});
   return posted;
 }

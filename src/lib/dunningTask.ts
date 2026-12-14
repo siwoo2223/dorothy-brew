@@ -8,6 +8,7 @@ import { parseLinks } from './customerLinks';
 import { DEFAULT_DUNNING, dunningText, parseDunningSettings, pickDunning, type DunningSettings } from './dunning';
 import { logError } from './errorLog';
 import { pushIncoming, pushIncomingChat } from './incoming';
+import { bumpAutoWork } from './teamLog';
 import type { ChatDraft, Followup } from './types';
 import { sameName } from './waiting';
 
@@ -115,6 +116,7 @@ export async function runDunningCheck(opts: { force?: boolean; now?: number } = 
     drafts,
   });
   await AsyncStorage.setItem(DUNNED, JSON.stringify(dunned)).catch(() => {});
+  await bumpAutoWork('dunning', picks.length, AsyncStorage, now);
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const notifications: typeof import('./notifications') = require('./notifications');

@@ -14,6 +14,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as brain from './brain';
 import * as inbox from './inbox';
 import { maskText } from './secretMask';
+import { bumpAutoWork } from './teamLog';
 import { unidentifiedReport, type ChatLine, type UnidItem } from './unidentifiedText';
 
 export const UNID_PAGE_DIR = 'wiki/팀';
@@ -134,4 +135,5 @@ export async function unidentifiedPageIfDue(now = new Date()): Promise<void> {
   ].join('\n');
   await brain.writeWikiPage(UNID_PAGE_DIR, UNID_PAGE_NAME, text);
   await AsyncStorage.setItem(PAGE_AT_KEY, String(now.getTime())).catch(() => {});
+  await bumpAutoWork('unidentified', 1, AsyncStorage, now.getTime());
 }

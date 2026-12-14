@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { TEAM } from '../src/lib/team';
-import { rankOf, TEAM_XP, teamLevels, teamTotal, topTeam, levelLine } from '../src/lib/teamLevel';
-import { countReports, parseTally, type TeamRunEntry } from '../src/lib/teamLog';
+import { MAX_LEVEL, nextRank, RANKS, rankOf, TEAM_XP, teamLevelFor, teamLevels, teamTotal, topTeam, levelLine } from '../src/lib/teamLevel';
+import { addAuto, bumpAutoWork, countReports, parseAutoTally, parseTally, type TeamRunEntry } from '../src/lib/teamLog';
 import { levelFor } from '../src/lib/xp';
 
 const NOW = Date.parse('2026-12-14T12:00:00+08:00');
@@ -90,6 +90,75 @@ test('팀 전체(도로시)·1등·레벨 이름', () => {
   assert.equal(rankOf(4).name, '일꾼');
   assert.equal(rankOf(5).name, '숙련');
   assert.equal(rankOf(11).name, '에이스');
-  assert.equal(rankOf(40).name, '전설');
+  assert.equal(rankOf(40).name, '달인');
+  assert.equal(rankOf(95).name, '전설');
+  assert.equal(rankOf(99).name, '만렙');
+  assert.equal(nextRank(4)?.name, '숙련');
+  assert.equal(nextRank(99), null);
+  // 이름은 낮은 레벨부터 차례로, 마지막은 99.
+  assert.ok(RANKS.every((r, i) => i === 0 || r.from > RANKS[i - 1].from));
+  assert.equal(RANKS[RANKS.length - 1].from, MAX_LEVEL);
   assert.match(levelLine(lv.finance), /^Lv\.\d+ \S+ · 보고서 9 · 끝낸 일 0 · 회신 0$/);
+});
+
+test('레벨은 99에서 멈춤(만렙이면 막대가 꽉 참)', () => {
+  assert.equal(teamLevelFor(0).level, 1);
+  assert.equal(teamLevelFor(0).max, false);
+  const top = teamLevelFor(10_000_000);
+  assert.equal(top.level, MAX_LEVEL);
+  assert.equal(top.max, true);
+  assert.equal(top.into, top.need);
+  // 98 바로 위는 아직 만렙 아님.
+  let xp = 0;
+  while (teamLevelFor(xp).level < 98) xp += 500;
+  assert.equal(teamLevelFor(xp).max, false);
+  const lv = teamLevels({ reports: { logistics: 1_000_000 }, runs: [], tasks: [], followups: [], now: NOW });
+  assert.equal(lv.logistics.level, 99);
+  assert.equal(teamTotal(lv).level, 99);
+});
+
+test('자동 업무: 1건 +5, 맡은 팀에 붙고, 종류별로 보임 — 오늘 것은 오늘만', () => {
+  const autos = { total: { bookingRelay: 10, shipNotice: 2, dunning: 3, orderRelay: 4, unknownJob: 9 }, day: '2026-12-14', today: { bookingRelay: 2 } };
+  const lv = teamLevels({ reports: {}, autos, runs: [], tasks: [], followups: [], now: NOW });
+  assert.equal(lv.logistics.autos, 12);
+  assert.equal(lv.logistics.xp, 12 * TEAM_XP.auto);
+  assert.equal(lv.logistics.today, 2 * TEAM_XP.auto);
+  assert.equal(lv.finance.autos, 3);
+  assert.equal(lv.kingsfood.autos, 4);
+  assert.equal(lv.sales.autos, 0);
+  assert.deepEqual(lv.sales.autoJobs, []); // 자동 업무가 없는 팀
+  assert.deepEqual(
+    lv.logistics.autoJobs.map((j) => `${j.name} ${j.n}`),
+    ['예약 자동 전달 10', '화물 진행 안내 2', '신원미상 화물 매칭 0', '"누구 화물?" 주인 찾기 0'],
+  );
+  assert.equal(teamTotal(lv).autos, 19); // 모르는 종류는 안 셈
+  // 어제 기록이면 오늘 0.
+  const old = teamLevels({ reports: {}, autos: { ...autos, day: '2026-12-13' }, runs: [], tasks: [], followups: [], now: NOW });
+  assert.equal(old.logistics.today, 0);
+  assert.equal(old.logistics.autos, 12);
+  assert.match(levelLine(lv.logistics), / · 자동 12$/);
+});
+
+test('자동 업무 수 모으기: 날짜가 바뀌면 오늘은 새로, 이상한 값은 버림', () => {
+  const a = addAuto(parseAutoTally(null), 'dunning', 2, NOW);
+  assert.deepEqual(a, { total: { dunning: 2 }, day: '2026-12-14', today: { dunning: 2 } });
+  const b = addAuto(a, 'dunning', 1, NOW + 86_400_000);
+  assert.deepEqual(b, { total: { dunning: 3 }, day: '2026-12-15', today: { dunning: 1 } });
+  assert.deepEqual(parseAutoTally('{"total":{"x":"a","y":2},"day":3,"today":[1]}'), { total: { y: 2 }, day: '', today: {} });
+  assert.deepEqual(parseAutoTally('깨짐'), { total: {}, day: '', today: {} });
+});
+
+test('자동 업무 수 적기: 동시에 불려도 수가 안 빠짐, 0건은 안 적음', async () => {
+  const map = new Map<string, string>();
+  const store = {
+    getItem: async (k: string) => map.get(k) ?? null,
+    setItem: async (k: string, v: string) => {
+      await new Promise((r) => setTimeout(r, 1));
+      map.set(k, v);
+    },
+  };
+  await Promise.all([bumpAutoWork('ownerHunt', 1, store, NOW), bumpAutoWork('ownerHunt', 2, store, NOW), bumpAutoWork('depositMatch', 1, store, NOW)]);
+  await bumpAutoWork('shipNotice', 0, store, NOW);
+  const t = parseAutoTally(map.get('dorothy.teamAutos.v1'));
+  assert.deepEqual(t.total, { ownerHunt: 3, depositMatch: 1 });
 });
