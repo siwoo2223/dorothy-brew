@@ -7,6 +7,7 @@ import { DepositMatchCard } from '../components/DepositMatchCard';
 import { Body, Button, Card, Input, Title } from '../components/ui';
 import { SetupCard } from '../components/SetupCard';
 import { CompanyCard } from '../components/CompanyCard';
+import { ShipsGoCard } from '../components/ShipsGoCard';
 import { SyncCard } from '../components/SyncCard';
 import { TelegramCard } from '../components/TelegramCard';
 import { MailboxCard } from '../components/MailboxCard';
@@ -203,6 +204,7 @@ export default function Settings() {
         <BackupCard />
         <SheetsCard />
         <CompanyCard />
+        <ShipsGoCard />
         <Card>
           <Title>🖥️ PC 원격 조작</Title>
           <Body muted>사무실 PC 화면을 보고 휴대폰으로 누르고 입력해요. 빨간 [중지]로 바로 멈출 수 있고, 모든 동작은 기록돼요. 회사 현황 연결이 필요해요.</Body>
