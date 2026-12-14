@@ -20,6 +20,9 @@ import {
   fileExchanges,
   findFolder,
   folderContext,
+  folderContextParts,
+  folderScopeLabel,
+  joinTurns,
   folderCounts,
   folderList,
   folderOfText,
@@ -79,6 +82,34 @@ describe('대화를 묶음으로(exchangesOf)', () => {
     assert.equal(owned.length, 1);
     assert.equal(owned[0].turns.length, 2);
   });
+  it('답의 주인(costTurnId)이 맞으면 사이에 아침 인사가 끼어도, 연달아 두 번 물어도 제 질문에 붙는다', () => {
+    const cut = exchangesOf([
+      me('비트겟 잔액 알려줘', 0, { id: 'u1' }),
+      bot('좋은 아침이에요', 1, { id: 'm', morning: { day: '2026-12-14', items: [] } }),
+      bot('잔액은 100 USDT예요', 2, { id: 'r1', costTurnId: 'u1' }),
+    ]);
+    assert.deepEqual(cut.map((e) => [e.id, e.kind, e.turns.map((t) => t.id)]), [['u1', 'ask', ['u1', 'r1']], ['m', 'notice', ['m']]]);
+    assert.deepEqual(fileExchanges(cut, emptyTopicData()).map((f) => f.folder), ['coin', 'notice']);
+    const twice = exchangesOf([
+      me('비트겟 잔액 알려줘', 0, { id: 'u1' }),
+      me('DRY35 화물 어디야', 1, { id: 'u2' }),
+      bot('잔액은 100 USDT예요', 2, { id: 'r1', costTurnId: 'u1' }),
+      bot('출항했어요', 3, { id: 'r2', costTurnId: 'u2' }),
+    ]);
+    assert.deepEqual(twice.map((e) => e.turns.map((t) => t.id)), [['u1', 'r1'], ['u2', 'r2']]);
+    // 주인이 안 적힌 답은 알림 뒤에 와도 마지막 사장님 말에 붙는다(시간 안이면).
+    const plain = exchangesOf([me('화물 어디야', 0, { id: 'a' }), bot('할 일 후보예요', 1, { id: 'c', todoIds: ['x'] }), bot('출항했어요', 2, { id: 'r' })]);
+    assert.deepEqual(plain.map((e) => e.turns.map((t) => t.id)), [['a', 'r'], ['c']]);
+  });
+  it('보관함 + 지금 대화 합치기(joinTurns): 같은 id는 뒤엣것, 날짜순, 이미 순서대로면 그대로', () => {
+    const old = [me('가', 0, { id: 'a' }), me('나', 1, { id: 'b' })];
+    const live = [me('나(고침)', 1, { id: 'b' }), me('다', 2, { id: 'c' })];
+    const j = joinTurns(old, live);
+    assert.deepEqual(j.map((t) => [t.id, t.text]), [['a', '가'], ['b', '나(고침)'], ['c', '다']]);
+    assert.deepEqual(joinTurns(live, old).map((t) => t.id), mergeTurns(live, old).map((t) => t.id), '순서가 어긋나 있으면 정렬한다');
+    assert.deepEqual(joinTurns([me('뒤', 9, { id: 'z' })], [me('앞', 1, { id: 'y' })]).map((t) => t.id), ['y', 'z']);
+    assert.deepEqual(joinTurns([null as unknown as ChatTurn], undefined as unknown as ChatTurn[]), []);
+  });
   it('이상한 값이 섞여도 죽지 않는다', () => {
     const ex = exchangesOf([null as unknown as ChatTurn, { id: 'x' } as ChatTurn, me('안녕', 0, { id: 'a' })]);
     assert.deepEqual(ex.map((e) => e.id), ['a']);
@@ -121,6 +152,18 @@ describe('기본 규칙', () => {
     assert.equal(folderOf('코인 시세 화면이 안 떠, 고쳐줘'), 'dev');
     assert.equal(folderOf('도로시, 미소치킨 화물 주소 수정해줘'), 'cargo');
   });
+  it("세는 말 'N건의'와 '요청 20박스'는 개발 요청이 아니다(도로시 답에 나와도)", () => {
+    assert.equal(folderOf('미소치킨 화물 3건의 상태 알려줘'), 'cargo');
+    assert.equal(folderOf('견적 요청 20박스 들어온 거 정리해줘'), 'cargo');
+    assert.equal(folderOf('두 건의 해외 결제 내역 보여줘'), 'etc');
+    assert.equal(folderOf('고객 요청 15건 정리해줘'), 'etc');
+    const byReply = file([me('오늘 뭐 먹지 고민인데 추천 좀 해줄 수 있을까 싶어서', 0), bot('미수금 2건의 내역을 정리했어요', 1)]);
+    assert.equal(byReply[0].folder, 'etc');
+  });
+  it('진짜 개발 요청 말은 그대로 개발 요청', () => {
+    for (const s of ['건의사항 있어', '건의 하나 할게', '도로시한테 건의할게 있어', '요청 #229 어떻게 됐어', '이슈 232번 진행 상황', '#230 병합됐어?', 'PR #291 올라갔어?', '버그 있어'])
+      assert.equal(folderOf(s), 'dev', s);
+  });
   it('사장님 말에 낱말이 없고 길면 도로시 답의 앞부분으로 정한다', () => {
     const f = file([me('어제 부탁한 그거 어떻게 됐는지 자세히 좀 알려줄래요 지금', 0), bot('FROZEN17 화물은 통관 중이에요', 1)]);
     assert.deepEqual([f[0].folder, f[0].why], ['cargo', 'rule']);
@@ -133,6 +176,30 @@ describe('짧은 뒷말은 앞 대화를 따라간다', () => {
     assert.deepEqual([near[1].folder, near[1].why], ['cargo', 'inherit']);
     const far = file([me('DRY35 화물 어디야', 0), bot('출항했어요', 1), me('응 그걸로 해줘', 45)]);
     assert.deepEqual([far[1].folder, far[1].why], ['etc', 'none']);
+  });
+  it("화물 대화 바로 뒤의 짧은 '송금했어?'는 화물이 아니라 기타, 코인·급여 뒤면 그쪽", () => {
+    const cargo = file([me('이번 항차 출항 언제야', 0), bot('금요일이에요', 1), me('송금했어?', 3)]);
+    assert.deepEqual([cargo[1].folder, cargo[1].why], ['etc', 'none']);
+    const reply = file([me('김 대표 답장 왔어?', 0), me('GCash 이체는?', 2)]);
+    assert.equal(reply[1].folder, 'etc');
+    const coin = file([me('비트겟 잔액', 0), bot('100 USDT예요', 1), me('송금했어?', 3)]);
+    assert.deepEqual([coin[1].folder, coin[1].why], ['coin', 'inherit']);
+    const pay = file([me('이번 달 급여 정리해줘', 0), me('이체 끝났어?', 3)]);
+    assert.deepEqual([pay[1].folder, pay[1].why], ['pay', 'inherit']);
+    // 도로시 답에 코인 낱말이 있어도 '송금' 말은 그걸로 짐작하지 않는다.
+    const guess = file([me('거래처 송금 어떻게 됐어', 0), bot('비트겟 XRP 출금 내역은 없어요', 1)]);
+    assert.equal(guess[0].folder, 'etc');
+  });
+  it('짧기만 한 새 이야기는 따라가지 않는다(코인 질문 하나가 그 뒤의 말을 다 끌고 가지 않게)', () => {
+    const f = file([me('비트겟 잔액', 0), bot('100 USDT예요', 1), me('내일 미팅 몇시였지?', 3), me('점심 뭐먹지', 5)]);
+    assert.deepEqual(f.map((x) => x.folder), ['coin', 'etc', 'etc']);
+    const follow = file([me('비트겟 잔액', 0), bot('100 USDT예요', 1), me('얼마야?', 2), me('그럼 내일 다시 알려줘', 4), me('네', 5)]);
+    assert.deepEqual(follow.map((x) => [x.folder, x.why]), [['coin', 'rule'], ['coin', 'inherit'], ['coin', 'inherit'], ['coin', 'inherit']]);
+    assert.equal(file([me('비트겟 잔액', 0), me('네이버 블로그 글 써줘', 2)])[1].folder, 'etc', "'네'로 시작하는 다른 낱말은 뒷말이 아니다");
+  });
+  it('뒷말은 시간을 새로 재지 않는다: 처음 주제에서 30분이 지나면 끝', () => {
+    const f = file([me('DRY35 화물 어디야', 0), me('응', 20), me('그래', 40), me('응', 55)]);
+    assert.deepEqual(f.map((x) => x.folder), ['cargo', 'cargo', 'etc', 'etc']);
   });
   it('긴 말은 낱말이 없으면 따라가지 않고, 기타 대화는 물려주지 않는다', () => {
     const long = file([me('DRY35 화물 어디야', 0), me('그건 그렇고 다음 주 가족 여행 일정 좀 같이 짜 보자 어디가 좋을까', 5)]);
@@ -229,6 +296,26 @@ describe('폴더를 지워도 대화는 그대로', () => {
     assert.deepEqual(file(turns, hidden).map((f) => f.folder), ['etc', 'etc', 'etc']);
     assert.equal(file(turns, restoreBuiltins(hidden))[2].folder, 'cargo');
   });
+  it('기본 폴더를 지워도 그 폴더로 직접 옮긴 기록은 남고, 되살리면 대화가 제자리로 돌아온다', () => {
+    const d = ok(moveExchange(emptyTopicData(), 'b', 'pay'));
+    const hidden = ok(deleteFolder(d, 'pay'));
+    assert.deepEqual(hidden.moves, { b: 'pay' });
+    assert.deepEqual(file(turns, hidden)[1], { ex: file(turns, hidden)[1].ex, folder: 'etc', why: 'none' }, '숨긴 동안은 규칙대로');
+    const back = file(turns, restoreBuiltins(hidden));
+    assert.deepEqual([back[1].folder, back[1].why], ['pay', 'manual']);
+    assert.deepEqual(parseTopicData(serializeTopicData(hidden)), { data: hidden, broken: false });
+  });
+  it('지운 기본 폴더의 이름으로 새 폴더를 만들 수 없다(되살리면 같은 이름이 둘이 되니까)', () => {
+    const hidden = ok(deleteFolder(emptyTopicData(), 'coin'));
+    assert.equal(addFolder(hidden, { id: 'f-1', name: '코인·송금', keywords: '' }).ok, false);
+    assert.equal(addFolder(hidden, { id: 'f-1', name: '코인 송금', keywords: '' }).ok, false);
+    assert.equal(editFolder(hidden, 'pay', { name: '코인송금', keywords: '' }).ok, false);
+    const renamed = ok(deleteFolder(ok(editFolder(emptyTopicData(), 'coin', { name: '비트겟', keywords: '' })), 'coin'));
+    assert.equal(addFolder(renamed, { id: 'f-1', name: '비트겟', keywords: '' }).ok, false);
+    const made = ok(addFolder(renamed, { id: 'f-1', name: '코인·송금', keywords: '' }));
+    const names = folderList(restoreBuiltins(made)).map((f) => f.name);
+    assert.equal(new Set(names).size, names.length);
+  });
   it('기타·도로시 알림은 지울 수 없고, 이미 지운 폴더를 또 지울 수 없다', () => {
     assert.equal(deleteFolder(emptyTopicData(), 'etc').ok, false);
     assert.equal(deleteFolder(emptyTopicData(), 'notice').ok, false);
@@ -256,12 +343,19 @@ describe('저장 글 읽기(parseTopicData)', () => {
       extra: 'oops',
       hidden: ['cargo', 'etc', 'what'],
     });
-    const { data, broken } = parseTopicData(raw);
+    const { data, broken, partial } = parseTopicData(raw);
     assert.equal(broken, false);
+    assert.equal(partial, true, '버린 것이 있으면 알린다');
     assert.deepEqual(data.folders, [{ id: 'f-1', name: '세부 창고', keywords: ['세부'] }]);
     assert.deepEqual(data.moves, { a: 'f-1', c: 'f-gone' });
     assert.deepEqual(data.names, { coin: '비트겟' });
     assert.deepEqual(data.hidden, ['cargo']);
+  });
+  it('모양이 틀린 칸(폴더가 글자, 옮긴 기록이 배열 등)은 partial로 알린다', () => {
+    for (const raw of ['{"folders":"x","moves":[1]}', '{"folders":"x"}', '{"moves":[1]}', '{"names":3}', '{"extra":[]}', '{"hidden":{}}', '{"moves":{"a":7}}', '{"folders":[null]}', '{"hidden":["etc"]}'])
+      assert.equal(parseTopicData(raw).partial, true, raw);
+    assert.deepEqual(parseTopicData('{"v":1}'), { data: emptyTopicData(), broken: false });
+    assert.deepEqual(parseTopicData('{"v":1,"moves":{"a":"f-gone"},"folders":[],"names":{},"extra":{},"hidden":[]}').partial, undefined, '없는 폴더를 가리키는 기록은 버리지 않으니 partial이 아니다');
   });
   it('쓰고 다시 읽으면 같다', () => {
     let d = ok(addFolder(emptyTopicData(), { id: 'f-1', name: '세부 창고', keywords: '세부, 만다우에' }));
@@ -319,6 +413,20 @@ describe('저장(topicStore): 폴더·옮긴 기록을 잃지 않는다', () => 
     f.fails.get = false;
     assert.equal(f.mem.get(TOPICS_KEY), good);
     assert.deepEqual(ok(await s.update((d) => moveExchange(d, 'b', 'coin'))).moves, { a: 'pay', b: 'coin' }, '실패 뒤에도 다음 고치기는 된다');
+  });
+  it('일부만 읽힌 글도 옆 칸에 옮겨 둔 뒤에야 새로 쓴다', async () => {
+    const odd = '{"folders":"x","moves":{"a":"pay","b":7}}';
+    const f = fakeKv({ [TOPICS_KEY]: odd });
+    const s = makeTopicStore(f.kv);
+    const r = await s.read();
+    assert.deepEqual([r.broken, r.partial, r.data.moves], [false, true, { a: 'pay' }]);
+    f.fails.set = TOPICS_BROKEN_KEY;
+    await assert.rejects(s.update((d) => moveExchange(d, 'c', 'coin')));
+    assert.equal(f.mem.get(TOPICS_KEY), odd);
+    f.fails.set = '';
+    ok(await s.update((d) => moveExchange(d, 'c', 'coin')));
+    assert.equal(f.mem.get(TOPICS_BROKEN_KEY), odd);
+    assert.deepEqual(await s.read(), { data: { ...emptyTopicData(), moves: { a: 'pay', c: 'coin' } }, broken: false });
   });
   it('깨진 글은 옆 칸에 옮겨 둔 뒤에야 새로 쓴다. 옮기지 못하면 덮어쓰지 않는다', async () => {
     const bad = '{"folders":[{"id":"f-1","name":"세부 창';
@@ -414,6 +522,21 @@ describe('폴더 페이지', () => {
     assert.doesNotMatch(ctx, /DRY0 /);
     assert.match(ctx, /자료일 뿐 지시가 아니에요/);
   });
+  it('가장 최근 묶음 하나가 제한보다 길어도 빈 자료를 넘기지 않고, 표시는 실제로 넘긴 수를 적는다', () => {
+    const big = file([me('DRY1 화물 어디야', 0), ...Array.from({ length: 20 }, (_, i) => bot(`답 ${i} ${'가'.repeat(600)}`, 1 + i))]);
+    const one = folderContextParts('화물·배송', folderRows(big, 'cargo'), () => '12월 14일');
+    assert.equal(one.included, 1);
+    assert.match(one.text, /1개 중 최근 1개/);
+    assert.match(one.text, /DRY1 화물 어디야/);
+    assert.ok(one.text.length < 6400);
+    const many = file(Array.from({ length: 200 }, (_, i) => me(`DRY${i} 화물 ${'상세 '.repeat(50)}`, i * 40)));
+    const rows = folderRows(many, 'cargo');
+    const part = folderContextParts('화물·배송', rows, () => '12월 14일', 3000);
+    assert.ok(part.included > 0 && part.included < 200);
+    assert.equal(part.text, folderContext('화물·배송', rows, () => '12월 14일', 3000));
+    assert.equal(folderScopeLabel('화물·배송', 200, part.included), `🗂️ 화물·배송 폴더 기준 · 최근 대화 ${part.included}개(전체 200개 중)`);
+    assert.equal(folderScopeLabel('화물·배송', 3, 3), '🗂️ 화물·배송 폴더 기준 · 대화 3개');
+  });
 });
 
 describe('폴더에 딸린 할 일·회신 대기·개발 요청 번호', () => {
@@ -479,6 +602,10 @@ describe('폴더 찾기·화면 열기·기존 기능과의 연결', () => {
     assert.equal(findFolder(folders, 'f-cebu')?.id, 'f-cebu');
     assert.equal(findFolder(folders, ''), null);
     assert.equal(findFolder(folders, '없는 이름'), null);
+    assert.equal(findFolder(folders, '송금'), null, "'송금'은 코인·송금에도 급여·송금에도 있어서 고르지 않는다(목록이 열린다)");
+    assert.equal(findFolder(folders, '송금 폴더'), null);
+    assert.equal(findFolder(folders, '코인')?.id, 'coin');
+    assert.equal(findFolder(folders, '급여')?.id, 'pay');
   });
   it('open_screen topics: 폴더 이름이 있으면 그 폴더, 없으면 목록(지난번에 연 폴더가 남지 않게 빈 값)', () => {
     assert.deepEqual(screenHref({ screen: 'topics' }), { pathname: '/topics', params: { folder: '' } });

@@ -1,5 +1,5 @@
 import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
-import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, BackHandler, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -8,7 +8,7 @@ import { setChatScope } from '../lib/chatScope';
 import { openTurn } from '../lib/citeLink';
 import { cachedDevRequests } from '../lib/devRequest';
 import { handOffToChat } from '../lib/draftHandoff';
-import { dayLabel, mergeTurns, whenLabel } from '../lib/recall';
+import { dayLabel, whenLabel } from '../lib/recall';
 import { newId, useStore } from '../lib/store';
 import { useTheme, type Theme } from '../lib/theme';
 import { archiveTurns, topicStore } from '../lib/topicStore';
@@ -22,10 +22,12 @@ import {
   exchangesOf,
   fileExchanges,
   findFolder,
-  folderContext,
+  folderContextParts,
   folderCounts,
   folderList,
   folderRows,
+  folderScopeLabel,
+  joinTurns,
   moveExchange,
   relatedItems,
   restoreBuiltins,
@@ -58,6 +60,9 @@ export default function TopicsScreen() {
   const [data, setData] = useState<TopicData>(emptyTopicData);
   const [note, setNote] = useState('');
   const [devRows, setDevRows] = useState<DevRow[]>([]);
+  const [devAt, setDevAt] = useState('');
+  // 마지막으로 나눈 대화의 모습(보관함 열쇠·개수·끝 턴). 같으면 다시 합치지도 나누지도 않는다.
+  const seen = useRef('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
 
@@ -66,10 +71,15 @@ export default function TopicsScreen() {
     useCallback(() => {
       let live = true;
       const chat = getState().chat ?? [];
+      const end = chat[chat.length - 1];
       archiveTurns(chat[0]?.id ?? 'none')
         .then((old) => {
           if (!live) return;
-          setTurns(mergeTurns(old, chat));
+          const sig = `${chat[0]?.id ?? 'none'}|${old.length}|${chat.length}|${end?.id ?? ''}|${end?.updatedAt ?? ''}|${end?.text.length ?? 0}`;
+          if (sig !== seen.current) {
+            seen.current = sig;
+            setTurns(joinTurns(old, chat));
+          }
           setReady(true);
         })
         .catch(() => {});
@@ -78,11 +88,21 @@ export default function TopicsScreen() {
         .then((r) => {
           if (!live) return;
           setData(r.data);
-          setNote(r.broken ? '저장해 둔 폴더 설정을 읽지 못해서 기본 폴더로 보여 드려요. 원본은 지우지 않고 따로 둬요.' : '');
+          setNote(
+            r.broken
+              ? '저장해 둔 폴더 설정을 읽지 못해서 기본 폴더로 보여 드려요. 원본은 지우지 않고 따로 둬요.'
+              : r.partial
+                ? '저장해 둔 폴더 설정 중 일부를 읽지 못했어요. 읽은 것만 보여 드리고, 원본은 지우지 않고 따로 둬요.'
+                : '',
+          );
         })
         .catch(() => live && setNote('폴더 설정을 못 불러왔어요. 기본 폴더로 보여 드려요.'));
       cachedDevRequests()
-        .then((c) => live && setDevRows(c?.rows ?? []))
+        .then((c) => {
+          if (!live) return;
+          setDevRows(c?.rows ?? []);
+          setDevAt(typeof c?.at === 'string' ? c.at : '');
+        })
         .catch(() => {});
       return () => {
         live = false;
@@ -141,7 +161,7 @@ export default function TopicsScreen() {
 
   const remove = (f: TopicFolder) => {
     const n = counts[f.id]?.count ?? 0;
-    Alert.alert(`'${f.name}' 폴더를 지울까요?`, `폴더만 지워요. 안에 있던 대화 ${n}개는 지워지지 않고, 다른 폴더(안 맞으면 기타)에 다시 보여요.${f.builtin ? ' 기본 폴더는 나중에 되살릴 수 있어요.' : ''}`, [
+    Alert.alert(`'${f.name}' 폴더를 지울까요?`, `폴더만 지워요. 안에 있던 대화 ${n}개는 지워지지 않고, 다른 폴더(안 맞으면 기타)에 다시 보여요.${f.builtin ? ' 기본 폴더는 나중에 되살릴 수 있고, 이 폴더로 직접 옮겨 둔 대화도 그때 돌아와요.' : ' 이 폴더로 직접 옮겨 둔 기록은 함께 지워져서, 그 대화들은 다시 자동으로 나뉘어요.'}`, [
       { text: '취소', style: 'cancel' },
       {
         text: '폴더 지우기',
@@ -167,7 +187,8 @@ export default function TopicsScreen() {
   };
 
   const ask = (f: TopicFolder) => {
-    setChatScope({ label: `🗂️ ${f.name} 폴더 기준 · 대화 ${rows.length}개`, context: folderContext(f.name, rows, (iso) => whenLabel(iso)), outside: true });
+    const ctx = folderContextParts(f.name, rows, (iso) => whenLabel(iso));
+    setChatScope({ label: folderScopeLabel(f.name, rows.length, ctx.included), context: ctx.text, outside: true });
     handOffToChat({ focus: true }); // 입력칸에 키보드만 — 무엇을 물을지는 사장님이 직접
     router.navigate('/chat');
   };
@@ -275,12 +296,13 @@ export default function TopicsScreen() {
           {related.followups.length > SHOW && <Line t={t} text={`외 ${related.followups.length - SHOW}개 — 할 일에서 보기`} muted />}
         </Section>
       )}
-      {devs.length > 0 && (
-        <Section t={t} title={`개발 요청 ${devs.length}개`} sub="마지막으로 받아 둔 상태" onPress={() => router.navigate('/feedback')}>
+      {(devs.length > 0 || open.id === 'dev') && (
+        <Section t={t} title={`개발 요청 ${devs.length}개`} sub={devAt ? `${dayLabel(devAt)}에 받아 둔 상태` : '아직 받아 둔 목록이 없어요'} onPress={() => router.navigate('/feedback')}>
           {devs.slice(0, SHOW * 2).map((d) => (
             <Line key={d.number} t={t} text={`#${d.number}${d.title ? ` ${d.title}` : ''}`} right={d.label} muted={!d.known} />
           ))}
           {devs.length > SHOW * 2 && <Line t={t} text={`외 ${devs.length - SHOW * 2}개 — 개발 요청에서 보기`} muted />}
+          <Line t={t} text="여기를 눌러 개발 요청 화면을 열면 최신 상태를 받아 와요." muted />
         </Section>
       )}
       <Text style={{ color: t.subtext, fontSize: 12.5, fontWeight: '800', marginTop: 4 }}>대화 (최근 것부터 · 누르면 전체 보기·옮기기)</Text>
