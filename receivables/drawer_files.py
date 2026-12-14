@@ -462,8 +462,9 @@ def _pane_gray(pane: int):
 
 
 def room_photos(drawer: int, guard, log, room: str, index: "DriveIndex", night: dict,
-                folders: list[Path]) -> tuple[int, int]:
-    """사진/동영상 탭에서 새로 늘어난 만큼 맨 위부터 골라 ↓(PHOTO_BATCH 장씩). 반환 (새로 남긴 수, 실패 수)."""
+                folders: list[Path], first_max: int = FIRST_PHOTOS_MAX) -> tuple[int, int]:
+    """사진/동영상 탭에서 새로 늘어난 만큼 맨 위부터 골라 ↓(PHOTO_BATCH 장씩). 반환 (새로 남긴 수, 실패 수).
+    first_max: 처음 보는 방에서 고를 최근 장수(방 사진 받기 room_photo 는 몇 장만)."""
     import win32gui
 
     from .kakao_names import _scroll
@@ -472,7 +473,7 @@ def room_photos(drawer: int, guard, log, room: str, index: "DriveIndex", night: 
         return 0, 0
     counts = night.setdefault("photo_counts", {})
     last = counts.get(room)
-    want = (count - last + PHOTO_MARGIN if count > last else 0) if last is not None else min(count, FIRST_PHOTOS_MAX)
+    want = (count - last + PHOTO_MARGIN if count > last else 0) if last is not None else min(count, first_max)
     want = min(want, count)
     if want <= 0:
         counts[room] = count  # 지워져서 줄어든 경우도 지금 수로
