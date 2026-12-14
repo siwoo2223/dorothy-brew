@@ -7,7 +7,7 @@ import { pushEntry, TEAM_LOG_MAX, toEntry } from '../src/lib/teamLog';
 const WRITE_TOOLS = [
   'team_dispatch', 'remember', 'add_task', 'gmail_send', 'send_kakao_reply', 'send_kakao_pc', 'share_message', 'create_file', 'call_phone', 'sms_draft',
   'company_set_shipment_status', 'company_record_payment', 'company_create_quote', 'company_create_txn', 'company_delete_txn',
-  'brain_note', 'brain_log', 'brain_lesson', 'kf_sync', 'skill_save', 'add_watch', 'pc_action', 'dev_request',
+  'brain_note', 'brain_log', 'brain_lesson', 'kf_sync', 'skill_save', 'add_watch', 'pc_action', 'wp_post', 'dev_request',
 ];
 
 test('팀원은 보내기·저장·바꾸기 도구와 team_dispatch를 쓸 수 없다', () => {

@@ -10,6 +10,7 @@ import { CompanyCard } from '../components/CompanyCard';
 import { SyncCard } from '../components/SyncCard';
 import { TelegramCard } from '../components/TelegramCard';
 import { MailboxCard } from '../components/MailboxCard';
+import { WordPressCard } from '../components/WordPressCard';
 import { AiCallCard } from '../components/AiCallCard';
 import { WeeklyReportCard } from '../components/WeeklyReportCard';
 import { GoogleCard } from '../components/GoogleCard';
@@ -210,6 +211,7 @@ export default function Settings() {
         </Card>
         <TelegramCard />
         <MailboxCard />
+        <WordPressCard />
         <AiCallCard />
         <PricingCard />
         <WeeklyReportCard />

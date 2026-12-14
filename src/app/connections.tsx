@@ -11,6 +11,7 @@ import { openPhoneControlSettings, phoneControlEnabled, phoneControlSupported } 
 import { pcState } from '../lib/pcRemote';
 import { readPriceWatches } from '../lib/priceWatch';
 import { useTheme } from '../lib/theme';
+import { getWpInfo } from '../lib/wordpress';
 
 type Row = { icon: string; name: string; what: string; on: boolean | null; status: string; href?: Href; action?: string; onPress?: () => void; note?: string };
 
@@ -39,6 +40,7 @@ export default function ConnectionsScreen() {
       readPriceWatches().catch(() => []),
     ]);
     const pcSeen = pc?.agent.lastSeenSec;
+    const wpOn = await getWpInfo().then((i) => i.connected).catch(() => false);
     setRows([
       { icon: '🔵', name: '구글', what: 'Gmail·캘린더·드라이브', on: emails.length > 0, status: emails.length ? `계정 ${emails.length}개 연결` : '연결 안 됨', href: '/settings', action: '설정에서 연결' },
       { icon: '🏢', name: '회사 서버', what: '화물·미수금·감시·택배 조회', on: company, status: company ? '연결됨' : '연결 안 됨', href: '/settings', action: '설정에서 연결' },
@@ -73,6 +75,7 @@ export default function ConnectionsScreen() {
         action: phoneControlSupported() ? (phoneControlEnabled() ? '접근성 설정 열기(끄기)' : '접근성 설정 열기(켜기)') : undefined,
       },
       { icon: '📞', name: '대신 전화', what: 'AI가 대신 통화(필리핀·한국 번호, 한국 1588 같은 대표번호는 안 됨)', on: callOn, status: callOn ? '켜짐 — 걸 때마다 확인 카드' : '꺼짐(보류·준비 중)', href: '/settings', action: '설정에서 켜기' },
+      { icon: '📝', name: '워드프레스', what: '블로그 글을 확인 카드에서 눌러 홈페이지에 게시', on: wpOn, status: wpOn ? '연결됨 — 올릴 때마다 확인 카드' : '연결 안 됨', href: '/settings', action: '설정에서 연결' },
       { icon: '💸', name: '가격 감시', what: '숙소·항공·상품 가격 내려가면 알림', on: prices.length > 0, status: prices.length ? `${prices.length}개 감시 중` : '대화에서 "이 페이지 가격 내려가면 알려줘"' },
       { icon: '📦', name: '택배 조회', what: 'CJ대한통운·한진·롯데·로젠·우체국 배송 위치', on: company, status: company ? '사용 가능' : '회사 서버가 먼저 필요해요' },
       { icon: '🔎', name: '웹 검색', what: '최신 정보·시세 찾기', on: true, status: '항상 사용 가능' },
