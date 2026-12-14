@@ -5,6 +5,7 @@ import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'reac
 import { Markdown } from '../components/Markdown';
 import { TeamMascot } from '../components/TeamMascot';
 import { TeamRoutineList } from '../components/TeamRoutineList';
+import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
 import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
@@ -104,10 +105,10 @@ export default function TeamMemberScreen() {
       {/* 캐릭터 */}
       <View style={[styles.hero, { backgroundColor: soft, borderColor: `${look.color}66` }]}>
         <View style={[styles.bubble, { backgroundColor: t.card, borderColor: `${look.color}66` }]}>
-          <Text style={{ color: t.text, fontSize: 13, fontWeight: '800' }}>{p ? bubbleText(p) : '…'}</Text>
+          <Text style={{ color: t.text, fontSize: 13, fontFamily: PIXEL_FONT }}>{p ? bubbleText(p) : '…'}</Text>
         </View>
-        <TeamMascot color={look.color} mood={p ? moodOf(p.status) : 'idle'} size={120} badge={member.emoji} />
-        <Text style={{ color: t.text, fontSize: 22, fontWeight: '900', marginTop: 6 }}>{look.nickname}</Text>
+        <TeamMascot id={member.id} color={look.color} mood={p ? moodOf(p.status) : 'idle'} size={112} badge={member.emoji} />
+        <Text style={{ color: t.text, fontSize: 24, fontFamily: PIXEL_FONT, fontWeight: '700', marginTop: 12 }}>{look.nickname}</Text>
         <Text style={{ color: t.subtext, fontSize: 13 }}>
           {p?.division ?? ''} 부서 · {member.name}
         </Text>

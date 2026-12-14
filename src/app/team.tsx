@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Body, Card } from '../components/ui';
 import { Markdown } from '../components/Markdown';
 import { TeamMascot } from '../components/TeamMascot';
+import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
 import { DIVISIONS, toolTrail } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
@@ -50,9 +51,9 @@ export default function Team() {
     <ScrollView contentContainerStyle={styles.container}>
       {/* 팀장 */}
       <View style={[styles.hero, { backgroundColor: soft(LEADER_LOOK.color, LEADER_LOOK.soft), borderColor: `${LEADER_LOOK.color}55` }]}>
-        <TeamMascot color={LEADER_LOOK.color} mood={counts.working ? 'working' : 'idle'} size={84} crown />
+        <TeamMascot id="leader" color={LEADER_LOOK.color} mood={counts.working ? 'working' : 'idle'} size={80} />
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={{ color: t.text, fontSize: 19, fontWeight: '900' }}>우리 비서 팀</Text>
+          <Text style={{ color: t.text, fontSize: 19, fontFamily: PIXEL_FONT, fontWeight: '700' }}>우리 비서 팀</Text>
           <Text style={{ color: t.subtext, fontSize: 13, lineHeight: 18 }}>팀장 도로시 · {LEADER_LOOK.intro}</Text>
           <View style={styles.pills}>
             <Pill bg="#E3F6E5" fg="#2E7D32" label={`✨ 일하는 중 ${counts.working}`} />
@@ -88,12 +89,12 @@ export default function Team() {
                     ]}
                   >
                     <View style={[styles.bubble, { backgroundColor: t.card, borderColor: `${look.color}66` }]}>
-                      <Text style={{ color: t.text, fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
+                      <Text style={{ color: t.text, fontSize: 11, fontFamily: PIXEL_FONT }} numberOfLines={1}>
                         {bubbleText(p)}
                       </Text>
                     </View>
-                    <TeamMascot color={look.color} mood={moodOf(p.status)} size={70} badge={p.emoji} />
-                    <Text style={{ color: t.text, fontSize: 15, fontWeight: '900', marginTop: 4 }}>{look.nickname}</Text>
+                    <TeamMascot id={p.id} color={look.color} mood={moodOf(p.status)} size={64} badge={p.emoji} />
+                    <Text style={{ color: t.text, fontSize: 16, fontFamily: PIXEL_FONT, fontWeight: '700', marginTop: 8 }}>{look.nickname}</Text>
                     <Text style={{ color: t.subtext, fontSize: 12 }}>{p.name}</Text>
                     <View style={styles.stats}>
                       {autos.length ? <Stat label={`⚙️ ${autos.filter((a) => a.on).length}/${autos.length}`} /> : null}

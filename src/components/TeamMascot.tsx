@@ -1,111 +1,84 @@
-import { useEffect, useState } from 'react';
-import { Animated, Easing, Platform, Text, View } from 'react-native';
-import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Animated, Platform, Text, View } from 'react-native';
+import Svg, { Rect } from 'react-native-svg';
 
-import { shade, type Mood } from '../lib/teamLook';
+import { PIXEL_FONT } from '../lib/skins';
+import { inkOf, type Mood } from '../lib/teamLook';
+import { MOOD_MARK, teamSpriteRuns, type SpriteId } from '../lib/teamSprite';
 
 const NATIVE = Platform.OS !== 'web';
 
+/** 16×16 도트 한 장(막대로 묶어 그림). size는 16의 배수(64·80·112)라야 칸 경계가 또렷하다. */
+const PixelBody = memo(function PixelBody({ id, color, mood, size }: { id: SpriteId; color: string; mood: Mood; size: number }) {
+  const runs = useMemo(() => teamSpriteRuns(id, color, mood), [id, color, mood]);
+  return (
+    <Svg width={size} height={size} viewBox="0 0 16 16">
+      {runs.map((r, i) => (
+        <Rect key={i} x={r.x} y={r.y} width={r.w} height={1.02} fill={r.color} />
+      ))}
+    </Svg>
+  );
+});
+
 /**
- * 비서 팀 캐릭터: 동글동글한 젤리 몸 + 큰 눈 + 볼터치. 기분(mood)에 따라 표정과 움직임이 다르다.
- *  - working(일하는 중): 눈 반짝, 활짝 웃음, 통통 뛰고 반짝이가 깜빡
- *  - waiting(할 일 있음): 눈이 위를 봄, 갸웃갸웃 흔들
- *  - idle(쉬는 중): 눈 감음, 숨 쉬듯 천천히 커졌다 작아짐 + Zzz
- * badge: 팀을 나타내는 작은 그림(🚢·💰…), crown: 팀장 왕관.
+ * 비서 팀 도트 캐릭터: 팀 색 젤리 몸 + 팀마다 다른 모자(팀장은 왕관). 기분(mood)에 따라 표정과 움직임이 다르다.
+ * 움직임도 도트 게임처럼 한 칸씩 '툭툭' 끊어서:
+ *  - working(일하는 중): 반짝 눈·활짝 웃음, 한 칸 위로 통통 + ♪
+ *  - waiting(할 일 있음): 눈을 위로 굴리고 땀방울, 좌우로 한 칸씩 동동 + !
+ *  - idle(쉬는 중): 눈 감고 천천히 한 칸 내려앉았다 올라옴 + z
+ * badge: 팀을 나타내는 작은 그림(🚢·💰…).
  */
-export function TeamMascot({ color, mood, size = 72, badge, crown }: { color: string; mood: Mood; size?: number; badge?: string; crown?: boolean }) {
+export function TeamMascot({ id, color, mood, size = 64, badge }: { id: SpriteId; color: string; mood: Mood; size?: number; badge?: string }) {
   const [t] = useState(() => new Animated.Value(0));
+  const unit = size / 16;
 
   useEffect(() => {
-    const dur = mood === 'working' ? 520 : mood === 'waiting' ? 900 : 1800;
+    const beat = mood === 'working' ? 280 : mood === 'waiting' ? 420 : 1100;
+    // duration 0 + delay = 부드럽게 미끄러지지 않고 칸 단위로 '툭' 바뀜(도트 느낌).
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(t, { toValue: 1, duration: dur, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE }),
-        Animated.timing(t, { toValue: 0, duration: dur, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE }),
+        Animated.timing(t, { toValue: 1, duration: 0, delay: beat, useNativeDriver: NATIVE }),
+        Animated.timing(t, { toValue: 0, duration: 0, delay: beat, useNativeDriver: NATIVE }),
       ]),
     );
     loop.start();
     return () => loop.stop();
   }, [mood, t]);
 
-  const motion =
-    mood === 'working'
-      ? { transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [0, -size * 0.08] }) }] }
-      : mood === 'waiting'
-        ? { transform: [{ rotate: t.interpolate({ inputRange: [0, 1], outputRange: ['-6deg', '6deg'] }) }] }
-        : { transform: [{ scale: t.interpolate({ inputRange: [0, 1], outputRange: [1, 1.04] }) }] };
-  const sparkle = { opacity: t.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }) };
+  const shift = t.interpolate({ inputRange: [0, 1], outputRange: mood === 'working' ? [0, -unit] : [0, unit] });
+  const motion = { transform: mood === 'waiting' ? [{ translateX: shift }] : [{ translateY: shift }] };
+  const blink = { opacity: t.interpolate({ inputRange: [0, 1], outputRange: [1, 0.25] }) };
+  const markSize = Math.round(size * 0.24);
+  const markColor = mood === 'working' ? inkOf(color) : mood === 'waiting' ? '#E8590C' : '#8A8FA3';
 
-  const dark = shade(color, -0.35);
-  const ink = '#3A3046';
   return (
-    <View style={{ width: size, height: size }} accessibilityRole="image">
-      <Animated.View style={[{ width: size, height: size }, motion]}>
-        <Svg width={size} height={size} viewBox="0 0 100 100">
-          {/* 바닥 그림자 */}
-          <Ellipse cx={50} cy={93} rx={25} ry={4} fill="#000" opacity={0.1} />
-          {/* 머리 위 새싹 */}
-          <Path d="M50 16 C48 8 42 6 38 8 C42 10 46 12 50 16 Z" fill={shade(color, -0.15)} />
-          <Path d="M50 16 C53 7 60 5 64 8 C59 10 54 12 50 16 Z" fill={shade(color, 0.15)} />
-          {/* 몸 */}
-          <Path d="M50 15 C76 15 90 34 90 57 C90 80 73 90 50 90 C27 90 10 80 10 57 C10 34 24 15 50 15 Z" fill={color} />
-          {/* 윗면 반짝임·배 */}
-          <Ellipse cx={36} cy={30} rx={10} ry={5} fill="#fff" opacity={0.35} transform="rotate(-25 36 30)" />
-          <Ellipse cx={50} cy={70} rx={22} ry={14} fill="#fff" opacity={0.18} />
-          {/* 볼터치 */}
-          <Ellipse cx={28} cy={62} rx={7} ry={4.5} fill="#FF7F9E" opacity={0.55} />
-          <Ellipse cx={72} cy={62} rx={7} ry={4.5} fill="#FF7F9E" opacity={0.55} />
-          {/* 눈 */}
-          {mood === 'idle' ? (
-            <>
-              <Path d="M31 51 Q37 57 43 51" stroke={ink} strokeWidth={3.2} fill="none" strokeLinecap="round" />
-              <Path d="M57 51 Q63 57 69 51" stroke={ink} strokeWidth={3.2} fill="none" strokeLinecap="round" />
-            </>
-          ) : (
-            <>
-              <Ellipse cx={37} cy={50} rx={7} ry={8.5} fill="#fff" />
-              <Ellipse cx={63} cy={50} rx={7} ry={8.5} fill="#fff" />
-              <Circle cx={mood === 'waiting' ? 39 : 37.5} cy={mood === 'waiting' ? 46.5 : 51} r={4.6} fill={ink} />
-              <Circle cx={mood === 'waiting' ? 65 : 63.5} cy={mood === 'waiting' ? 46.5 : 51} r={4.6} fill={ink} />
-              <Circle cx={mood === 'waiting' ? 40.6 : 39.2} cy={mood === 'waiting' ? 44.8 : 49.2} r={1.6} fill="#fff" />
-              <Circle cx={mood === 'waiting' ? 66.6 : 65.2} cy={mood === 'waiting' ? 44.8 : 49.2} r={1.6} fill="#fff" />
-            </>
-          )}
-          {/* 입 */}
-          {mood === 'working' ? (
-            <Path d="M43 63 Q50 72 57 63 Z" fill={dark} stroke={ink} strokeWidth={2} strokeLinejoin="round" />
-          ) : mood === 'waiting' ? (
-            <Path d="M45 66 Q48 63 50 66 Q52 69 55 66" stroke={ink} strokeWidth={2.4} fill="none" strokeLinecap="round" />
-          ) : (
-            <Ellipse cx={50} cy={66} rx={3} ry={2.4} fill={dark} />
-          )}
-        </Svg>
-        {crown ? <Text style={{ position: 'absolute', top: -size * 0.12, alignSelf: 'center', fontSize: size * 0.3 }}>👑</Text> : null}
+    <View style={{ width: size, height: size }} accessible accessibilityRole="image" accessibilityLabel={mood === 'working' ? '일하는 중' : mood === 'waiting' ? '할 일 있음' : '쉬는 중'}>
+      <Animated.View style={motion}>
+        <PixelBody id={id} color={color} mood={mood} size={size} />
       </Animated.View>
-      {mood === 'working' ? (
-        <Animated.Text style={[{ position: 'absolute', top: 0, right: 0, fontSize: size * 0.22 }, sparkle]}>✨</Animated.Text>
-      ) : mood === 'idle' ? (
-        <Animated.Text style={[{ position: 'absolute', top: 2, right: 2, fontSize: size * 0.17, color: '#8A8FA3', fontWeight: '800' }, sparkle]}>Zz</Animated.Text>
-      ) : (
-        <Text style={{ position: 'absolute', top: 0, right: 2, fontSize: size * 0.22, color: '#FF7043', fontWeight: '900' }}>!</Text>
-      )}
+      <Animated.Text
+        style={[{ position: 'absolute', top: -markSize * 0.2, right: -markSize * 0.1, fontSize: markSize, lineHeight: markSize + 2, color: markColor, fontFamily: PIXEL_FONT }, mood === 'waiting' ? null : blink]}
+        importantForAccessibility="no"
+      >
+        {MOOD_MARK[mood]}
+      </Animated.Text>
       {badge ? (
         <View
           style={{
             position: 'absolute',
-            bottom: 0,
-            right: 0,
-            width: size * 0.36,
-            height: size * 0.36,
-            borderRadius: size * 0.18,
+            bottom: -unit,
+            right: -unit,
+            width: unit * 6,
+            height: unit * 6,
+            borderRadius: unit,
             backgroundColor: '#fff',
             alignItems: 'center',
             justifyContent: 'center',
-            borderWidth: 2,
+            borderWidth: Math.max(2, Math.round(unit / 2)),
             borderColor: color,
           }}
         >
-          <Text style={{ fontSize: size * 0.19 }}>{badge}</Text>
+          <Text style={{ fontSize: unit * 3 }}>{badge}</Text>
         </View>
       ) : null}
     </View>
