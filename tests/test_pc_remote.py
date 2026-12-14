@@ -8,9 +8,20 @@ from receivables.pc_remote import PcRemote, block_terms, match_block, parse_keys
 
 
 class FakeBackend:
-    def __init__(self, title="메모장", proc="notepad.exe", password=False, size=(3200, 1800)):
+    """monitors=None 이면 모니터 목록을 못 읽은 것처럼(주 모니터 하나 = screen_size)."""
+
+    def __init__(self, title="메모장", proc="notepad.exe", password=False, size=(3200, 1800), monitors=None, at=None):
         self.title, self.proc, self.password, self.size = title, proc, password, size
+        self.mons = monitors
+        self.at = at or {}  # {(x, y): (제목, 프로그램)} — 그 자리 창
         self.calls = []
+        self.shots = []
+
+    def monitors(self):
+        return self.mons
+
+    def window_at(self, x, y):
+        return self.at.get((x, y), ("", ""))
 
     def foreground(self):
         return self.title, self.proc
@@ -21,9 +32,11 @@ class FakeBackend:
     def screen_size(self):
         return self.size
 
-    def screenshot(self):
-        w, h = shot_size(*self.size)
-        return b"\xff\xd8fakejpeg", w, h, self.size[0], self.size[1]
+    def screenshot(self, bbox=None, max_w=pc_remote.SHOT_MAX_W, quality=pc_remote.SHOT_QUALITY):
+        self.shots.append((bbox, max_w, quality))
+        rw, rh = (bbox[2] - bbox[0], bbox[3] - bbox[1]) if bbox else self.size
+        w, h = shot_size(rw, rh, max_w)
+        return b"\xff\xd8fakejpeg", w, h, rw, rh
 
     def click(self, x, y, button="left", double=False):
         self.calls.append(("click", x, y, button, double))
@@ -315,3 +328,149 @@ def test_site_api_pc_methods():
     assert sent[1] == {"action": "pc_report", "id": 5, "status": "done", "note": "", "window_title": "메모장",
                        "w": 1600, "h": 900, "screen_b64": "QUJD"}
     assert "screen_b64" not in sent[2]
+
+
+# ── 여러 모니터 ──
+DUAL = [(0, 0, 1920, 1080, True), (1920, 0, 4480, 1440, False)]  # 주 1920x1080 + 오른쪽 2560x1440
+LEFT = [(0, 0, 1920, 1080, True), (-2560, -360, 0, 1080, False)]  # 왼쪽 모니터는 x·y 가 음수
+
+
+def test_order_monitors_primary_first_then_left_to_right():
+    raw = [(1920, 0, 3840, 1080, False), (-1920, 0, 0, 1080, False), (0, 0, 1920, 1080, True)]
+    assert pc_remote.order_monitors(raw) == [(0, 0, 1920, 1080), (-1920, 0, 0, 1080), (1920, 0, 3840, 1080)]
+    # 주 모니터 표시가 없으면 (0, 0) 에서 시작하는 모니터가 주 모니터
+    assert pc_remote.order_monitors([(1920, 0, 3840, 1080), (0, 0, 1920, 1080)])[0] == (0, 0, 1920, 1080)
+    assert pc_remote.order_monitors([(0, 0, 0, 0, True)]) == []  # 크기 0 은 버림
+
+
+def test_virtual_rect_and_pick_monitor():
+    mons = pc_remote.order_monitors(LEFT)
+    assert pc_remote.virtual_rect(mons) == (-2560, -360, 1920, 1080)
+    assert pc_remote.pick_monitor(mons, 0) == ((-2560, -360, 1920, 1080), 0)
+    assert pc_remote.pick_monitor(mons, 1) == ((0, 0, 1920, 1080), 1)
+    assert pc_remote.pick_monitor(mons, 2) == ((-2560, -360, 0, 1080), 2)
+    assert pc_remote.pick_monitor(mons, 3) == ((0, 0, 1920, 1080), 1)  # 없는 번호 → 주 모니터
+
+
+@pytest.mark.parametrize("v,expected", [(None, None), (True, None), (0, 0), (1, 1), (2.0, 2), ("2", 2), ("x", None),
+                                        (-1, None), (1.5, None), (17, None), (float("nan"), None)])
+def test_parse_monitor(v, expected):
+    assert pc_remote.parse_monitor(v) == expected
+
+
+def test_monitor_tag():
+    mons = pc_remote.order_monitors(DUAL)
+    assert pc_remote.monitor_tag(mons, 2) == "[모니터 2/2: 1920x1080, 2560x1440]"
+    assert pc_remote.monitor_tag(mons, 0) == "[모니터 전체/2: 1920x1080, 2560x1440]"
+    assert pc_remote.monitor_tag(mons[:1], 1) == ""  # 하나면 붙이지 않음
+
+
+def test_abs_input_coords_virtual_desktop():
+    virt = (-2560, -360, 1920, 1080)  # 4480 x 1440
+    nx, ny = pc_remote.abs_input_coords(-2560, -360, virt)
+    assert (nx, ny) == (7, 23)  # 맨 왼쪽 위 픽셀 한가운데
+    nx, ny = pc_remote.abs_input_coords(1919, 1079, virt)
+    assert nx <= 65535 and ny <= 65535
+    # Windows 가 되돌리는 픽셀 = floor(n * 폭 / 65536) → 원래 픽셀
+    for x in (-2560, -1, 0, 1000, 1919):
+        n, _ = pc_remote.abs_input_coords(x, 0, virt)
+        assert -2560 + n * 4480 // 65536 == x
+
+
+def test_screen_default_primary_and_tag():
+    api, be = FakeAPI(), FakeBackend(monitors=DUAL)
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "screen", "args": {}})
+    assert be.shots[-1] == ((0, 0, 1920, 1080), 1600, 70)
+    r = api.reports[-1]
+    assert r["w"] == 1600 and r["h"] == 900 and r["note"] == "[모니터 1/2: 1920x1080, 2560x1440]"
+
+
+def test_screen_second_monitor_and_click_offset():
+    api, be = FakeAPI(), FakeBackend(monitors=DUAL)
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "screen", "args": {"monitor": 2}})
+    assert be.shots[-1][0] == (1920, 0, 4480, 1440)
+    assert (api.reports[-1]["w"], api.reports[-1]["h"]) == (1600, 900)
+    assert api.reports[-1]["note"].startswith("[모니터 2/2")
+    # monitor 없는 클릭 → 마지막 사진(2번) 기준: 1600 → 2560 배율 + 시작점 1920
+    pc.run_one({"id": 2, "kind": "click", "args": {"x": 800, "y": 450}})
+    assert be.calls[-1] == ("click", 1920 + 1280, 720, "left", False)
+    # 클릭 뒤 사진도 2번 모니터
+    assert be.shots[-1][0] == (1920, 0, 4480, 1440)
+
+
+def test_click_on_left_monitor_negative_origin():
+    be = FakeBackend(monitors=LEFT)
+    pc, _ = make(be)
+    pc.run_one({"id": 1, "kind": "click", "args": {"x": 0, "y": 0, "monitor": 2, "w": 1600, "h": 900}})
+    pc.run_one({"id": 2, "kind": "drag", "args": {"x": 800, "y": 450, "x2": 1599, "y2": 899, "monitor": 2, "w": 1600, "h": 900}})
+    assert be.calls[0] == ("click", -2560, -360, "left", False)
+    assert be.calls[1] == ("drag", -2560 + 1280, -360 + 720, -2560 + 2558, -360 + 1438)
+
+
+def test_all_monitors_mode():
+    api, be = FakeAPI(), FakeBackend(monitors=LEFT)
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "screen", "args": {"monitor": 0}})
+    assert be.shots[-1][0] == (-2560, -360, 1920, 1080)  # 4480 x 1440 → 1600 x 514
+    assert (api.reports[-1]["w"], api.reports[-1]["h"]) == (1600, 514)
+    assert "전체/2" in api.reports[-1]["note"]
+    pc.run_one({"id": 2, "kind": "scroll", "args": {"x": 800, "y": 257, "dy": 3}})
+    assert be.calls[-1] == ("scroll", -2560 + 2240, -360 + 720, 3)
+
+
+def test_live_screen_small_and_fast_poll():
+    t = [1000.0]
+    api, be = FakeAPI(), FakeBackend(monitors=DUAL)
+    pc, _ = make(be, api, clock=lambda: t[0])
+    assert pc.poll_delay(True) == pc_remote.FAST_POLL_SECONDS
+    pc.run_one({"id": 1, "kind": "screen", "args": {"monitor": 2, "live": True}})
+    assert be.shots[-1] == ((1920, 0, 4480, 1440), 960, 50)
+    assert (api.reports[-1]["w"], api.reports[-1]["h"]) == (960, 540)
+    assert pc.poll_delay(True) == pc_remote.LIVE_POLL_SECONDS
+    assert pc.poll_delay(False) == pc_remote.IDLE_SLEEP_SECONDS
+    # 실시간 사진(960) 기준 클릭
+    pc.run_one({"id": 2, "kind": "click", "args": {"x": 480, "y": 270}})
+    assert be.calls[-1] == ("click", 1920 + 1280, 720, "left", False)
+    assert be.shots[-1][1] == 1600  # 클릭 뒤 사진은 보통 크기
+    t[0] += pc_remote.LIVE_WINDOW_SECONDS + 1
+    assert pc.poll_delay(True) == pc_remote.FAST_POLL_SECONDS
+
+
+def test_missing_monitor_screen_falls_back_click_fails():
+    api, be = FakeAPI(), FakeBackend(monitors=DUAL)
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "screen", "args": {"monitor": 3}})
+    assert be.shots[-1][0] == (0, 0, 1920, 1080)
+    assert "모니터 3" in api.reports[-1]["note"] and "[모니터 1/2" in api.reports[-1]["note"]
+    pc.run_one({"id": 2, "kind": "click", "args": {"x": 1, "y": 1, "monitor": 3}})
+    assert api.reports[-1]["status"] == "failed" and not [c for c in be.calls if c[0] == "click"]
+
+
+def test_old_backend_without_monitor_list():
+    class OldBackend(FakeBackend):
+        monitors = None  # 모니터 목록 기능 없음
+
+    api, be = FakeAPI(), OldBackend(size=(1920, 1080))
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "screen", "args": {}})
+    assert be.shots[-1][0] == (0, 0, 1920, 1080) and api.reports[-1]["note"] == ""
+    pc.run_one({"id": 2, "kind": "click", "args": {"x": 800, "y": 450}})
+    assert be.calls[-1] == ("click", 960, 540, "left", False)
+
+
+def test_block_window_under_point_on_other_monitor():
+    be = FakeBackend(monitors=DUAL, title="메모장", at={(1920 + 1280, 720): ("BDO Online Banking", "chrome.exe")})
+    api = FakeAPI()
+    pc, _ = make(be, api)
+    pc.run_one({"id": 1, "kind": "click", "args": {"x": 800, "y": 450, "monitor": 2, "w": 1600, "h": 900}})
+    assert api.reports[-1]["status"] == "blocked" and "누를 자리" in api.reports[-1]["note"]
+    assert not [c for c in be.calls if c[0] == "click"]
+
+
+def test_summarize_monitor_and_live():
+    assert pc_remote.summarize_args("screen", {}) == ""
+    assert pc_remote.summarize_args("screen", {"monitor": 2, "live": True}) == "모니터 2 실시간"
+    assert pc_remote.summarize_args("screen", {"monitor": 0}) == "전체 화면"
+    assert pc_remote.summarize_args("click", {"x": 1, "y": 2, "monitor": 2}) == "(1,2) 모니터 2"
