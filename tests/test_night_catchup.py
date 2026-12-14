@@ -18,6 +18,7 @@ def export(saved_at: str, title: str = "KF - 우리우리(세부)") -> str:
 저장한 날짜 : {saved_at}
 
 --------------- 2026년 12월 9일 수요일 ---------------
+[우리우리] [오후 12:30] {title} 방의 첫 말
 [우리우리] [오후 12:36] 9일 말
 --------------- 2026년 12월 11일 금요일 ---------------
 [우리우리] [오후 2:16] 11일 말
@@ -515,7 +516,7 @@ class FakeScreen:
         if kind == "saved":
             if skip(title):
                 return "already", title
-            on_text(title, text)
+            return nr._deliver(on_text, title, text, lambda t: None), title  # 진짜 _kakao_open_and_save 와 같은 길
         return kind, title
 
 
@@ -666,8 +667,9 @@ def test_backfill_does_not_mark_row_saved_when_other_room_opened(tmp_path, monke
     state = nr.BackfillState(tmp_path / "b.json")
     pages = [[row("KF - 조선치킨", "어제"), row("KF - 한강마트 (마닐라)", "어제"), row("KF - 안열림", "어제")],
              [row("KF - 조선치킨", "어제"), row("KF - 한강마트 (마닐라)", "어제"), row("KF - 안열림", "어제")]]
-    opens = {"KF - 조선치킨": ("saved", "KF - 조선치킨", "첫 방 전체"),
-             "KF - 한강마트 (마닐라)": ("saved", "KF - 우리식당 (마닐라)", "옆 방 전체"),  # 한 줄 밀려 옆 방이 열림
+    at = "2026-12-14 00:10:00"
+    opens = {"KF - 조선치킨": ("saved", "KF - 조선치킨", export(at, "KF - 조선치킨")),
+             "KF - 한강마트 (마닐라)": ("saved", "KF - 우리식당 (마닐라)", export(at, "KF - 우리식당 (마닐라)")),  # 한 줄 밀려 옆 방이 열림
              "KF - 안열림": ("not_open", "", "")}
     scr = FakeScreen(monkeypatch, pages, opens)
     seen: list[str] = []
@@ -678,8 +680,8 @@ def test_backfill_does_not_mark_row_saved_when_other_room_opened(tmp_path, monke
     assert b["saved"] == ["KF - 조선치킨", "KF - 우리식당 (마닐라)"]  # 줄 이름 '한강마트'는 저장함에 넣지 않는다
     assert not b["finished"] and b["failed"] == {"KF - 안열림": 1}  # 다시 볼 줄이 남아 끝이 아님
     # 다음 바퀴: 그 줄을 다시 열어 이번에는 제 방이 열린다
-    opens["KF - 한강마트 (마닐라)"] = ("saved", "KF - 한강마트 (마닐라)", "제 방 전체")
-    opens["KF - 안열림"] = ("saved", "KF - 안열림", "열림")
+    opens["KF - 한강마트 (마닐라)"] = ("saved", "KF - 한강마트 (마닐라)", export(at, "KF - 한강마트 (마닐라)"))
+    opens["KF - 안열림"] = ("saved", "KF - 안열림", export(at, "KF - 안열림"))
     scr.clicked.clear()
     scr.page = 0
     nr.kakao_backfill(full, state, nr.Guard(lambda: 0), lambda t: None, time_up=lambda: False, today=D(2026, 12, 14))
@@ -689,7 +691,386 @@ def test_backfill_does_not_mark_row_saved_when_other_room_opened(tmp_path, monke
 
 
 def test_backfill_blank_page_is_not_the_end(tmp_path, monkeypatch):
+    import pytest
     state = nr.BackfillState(tmp_path / "b.json")
     FakeScreen(monkeypatch, [[]], {})
-    nr.kakao_backfill(tmp_path / "_전체", state, nr.Guard(lambda: 0), lambda t: None, time_up=lambda: False, today=D(2026, 12, 14))
+    with pytest.raises(RuntimeError, match="채팅 목록 글자를 읽지 못했습니다"):
+        nr.kakao_backfill(tmp_path / "_전체", state, nr.Guard(lambda: 0), lambda t: None, time_up=lambda: False, today=D(2026, 12, 14))
     assert not state.data["finished"]  # 목록 글자를 못 읽은 것을 '끝'으로 적지 않는다
+
+
+def test_backfill_blank_page_rests_for_the_night(tmp_path, monkeypatch):
+    # 그냥 돌아가면 backfill_due 가 계속 참이라 20초마다 목록을 처음부터 다시 훑었다 - 오늘 밤은 쉬어야 한다
+    now = [dt.datetime(2026, 12, 14, 0, 30)]
+    r, raw, logs = reader(tmp_path, monkeypatch, now)
+    FakeScreen(monkeypatch, [[]], {})
+    assert r.backfill_due()
+    r.run_backfill(tick=lambda: 0)
+    assert not r.backfill_due() and not r.backfill.data["finished"]
+    assert any("전체 방 백업 실패" in x and "채팅 목록 글자를 읽지 못했습니다" in x for x in logs)
+    now[0] = dt.datetime(2026, 12, 15, 0, 30)
+    assert r.backfill_due()  # 다음 밤에 다시
+
+
+# ── 검토에서 나온 구멍들(2026-12-14) ──
+TAIL = [row("KF - 옛방", "2026-12-01"), row("KF - 더옛방", "2026-11-30")]
+
+
+def test_save_outage_is_not_charged_to_rooms(tmp_path, monkeypatch):
+    # Ctrl+S 가 며칠 안 먹는 밤(12-10~12-13 처럼): 밤마다 3번, 번번이 다른 맨 위 방이 '첫 방'으로 실패한다.
+    # 그 방들 탓으로 세면 3밤 뒤 '그만둔 방'이 되어, 저장이 다시 될 때 정작 그 방들을 열지 않았다.
+    import pytest
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-13"
+    names = ["KF - 가", "KF - 나", "KF - 다", "KF - 라"]
+    pages = [[row(n, "어제") for n in names], TAIL]
+    opens = {n: ("no_dialog", n, "") for n in names}
+    for k in range(3):
+        today = D(2026, 12, 15 + k)
+        scr = FakeScreen(monkeypatch, pages, opens)
+        for _try in range(3):
+            with pytest.raises(RuntimeError, match="첫 방에서"):
+                nr.kakao_read(today - dt.timedelta(days=1), daily, [], nr.Guard(lambda: 0), lambda t: None,
+                              rooms=rooms, today=today, full_dir=full)
+        assert scr.clicked == names[:3]  # 한 번에 방 하나씩만 열고 멈춘다(안전 장치는 그대로)
+    failed = rooms.data["failed"]
+    assert [failed[n]["n"] for n in names[:3]] == [0, 0, 0] and rooms.covered == D(2026, 12, 13)
+    assert failed_days(failed, D(2026, 12, 18)) == [D(2026, 12, 14)] * 3  # 다음 밤이 그 날까지 되짚는다
+    # 저장이 다시 되는 밤: 그 방들을 모두 열어 밀린 날을 채운다
+    today = D(2026, 12, 18)
+    opens = {n: ("saved", n, export("2026-12-18 00:10:00", n)) for n in names}
+    scr = FakeScreen(monkeypatch, pages, opens)
+    res = nr.kakao_read(D(2026, 12, 17), daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today, full_dir=full)
+    assert scr.clicked == names and res.saved == 4 and res.complete and res.gave_up == [] and rooms.data["failed"] == {}
+    assert res.since == D(2026, 12, 14) and rooms.covered == D(2026, 12, 17)
+
+
+def test_first_room_failure_is_charged_once_another_room_saves(tmp_path, monkeypatch):
+    # 저장이 되는 밤에 한 줄만 안 되는 것은 그 방 탓 - 다른 방이 저장되는 순간 한 번으로 센다(3밤이면 그만둔다)
+    import pytest
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    pages = [[row("댓글 모아보기", "어제"), row("KF - 잘되는방", "어제")], TAIL]
+    opens = {"댓글 모아보기": ("no_dialog", "댓글 모아보기", ""),
+             "KF - 잘되는방": ("saved", "KF - 잘되는방", export("2026-12-14 00:10:00", "KF - 잘되는방"))}
+    FakeScreen(monkeypatch, pages, opens)
+    with pytest.raises(RuntimeError, match="첫 방에서"):
+        nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today, full_dir=full)
+    f = rooms.data["failed"]["댓글 모아보기"]
+    assert f["n"] == 0 and f["held"] == "2026-12-14" and skip_failed(f, today)
+    nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today, full_dir=full)
+    assert f["n"] == 1 and "held" not in f
+    # 순수 함수: 미뤄 둔 실패는 그 밤에만 센다
+    failed: dict = {}
+    note_failed(failed, "A", day, "no_dialog", today, count=False)
+    nr.charge_held(failed, today + dt.timedelta(days=1))
+    assert failed["A"]["n"] == 0
+    nr.charge_held(failed, today)
+    assert failed["A"]["n"] == 1
+
+
+def test_renamed_room_is_not_written_twice(tmp_path):
+    full, daily = tmp_path / "_전체", tmp_path / "_대화"
+    rooms = RoomState(tmp_path / "rooms.json")
+    floor, now = D(2026, 12, 7), dt.datetime(2026, 12, 14, 0, 43)
+    old_text = export("2026-12-14 00:42:37", "김철수, 이영희, 박민수")
+    save_full(full, "김철수, 이영희, 박민수", old_text, D(2026, 12, 14))
+    book = DayBook(daily)
+    assert len(write_room_days(book, "김철수, 이영희, 박민수", old_text, rooms, floor, now, full_dir=full)) == 3
+    before = {p.name: p.read_bytes() for p in daily.glob("*.md")}
+    # 한 사람이 나가 방 제목이 바뀌고, 남은 사람의 표시 이름도 바뀜. 대화는 그대로이고 14일 몫이 새로 생김
+    new_text = old_text.replace("[우리우리]", "[철수 사장님]").replace("2026-12-14 00:42:37", "2026-12-15 00:10:00")
+    written = write_room_days(DayBook(daily), "김철수, 이영희", new_text, rooms, floor, now, full_dir=full)
+    assert written == [D(2026, 12, 14)]  # 이미 적힌 9·11·13일은 새 제목으로 또 적지 않는다
+    assert before == {p.name: p.read_bytes() for p in daily.glob("*.md") if p.name != "2026-12-14.md"}
+    assert rooms.data["rooms"]["김철수, 이영희"]["was"] == "김철수, 이영희, 박민수"
+    assert rooms.through("김철수, 이영희") == D(2026, 12, 14)
+    # 다른 방인데 그 날 대화만 똑같은 경우(두 방에 같은 공지를 보냄)는 같은 방으로 보지 않는다 - 빠뜨리지 않는다
+    other = export("2026-12-14 00:50:00", "KF - 다른 거래처")  # 대화 첫머리가 다르다
+    days = write_room_days(DayBook(daily), "KF - 다른 거래처", other, rooms, D(2026, 12, 10), now, full_dir=full)
+    assert days == [D(2026, 12, 11), D(2026, 12, 13)]
+    # 예전 제목의 _전체 파일이 없어 확인할 수 없으면 평소대로 적는다
+    assert write_room_days(DayBook(daily), "제목 또 바뀜", new_text, rooms, D(2026, 12, 10), now, full_dir=tmp_path / "없음") != []
+
+
+def test_twin_helpers():
+    day = D(2026, 12, 13)
+    lines = ["[가] [오후 3:00] 말", "둘째 줄", "", "[나] [오후 3:01] 답"]
+    assert nr.body_key(lines) == nr.body_key(["[이름 바뀜] [오후 3:00] 말", "둘째 줄", "", "[나] [오후 3:01] 답", ""])
+    assert nr.body_key(lines) != nr.body_key(lines[:2])
+    text = "# 카톡 대화 전체\n\n설명\n\n## 방A\n\n```\n" + "\n".join(lines) + "\n```\n\n> 밤 읽기 결과 (12-14 00:40 PC 시각): 카톡 1개 방 저장\n\n## 방B\n\n```\n## 제목 아님\n```\n\n"
+    assert nr.section_bodies(text) == {"방A": lines, "방B": ["## 제목 아님"]}
+    assert set(nr.section_bodies(text)) == nr.section_titles(text)
+    keys = {"방A": nr.body_key(lines), "방B": "x"}
+    assert nr.find_twin("새 제목", {day: lines}, [day], lambda d: keys) == ("방A", {day})
+    assert nr.find_twin("방A", {day: lines}, [day], lambda d: keys) == (None, set())
+    both = {"방A": nr.body_key(lines), "방C": nr.body_key(lines)}  # 여러 방에 같은 공지 - 어느 방인지 모른다
+    assert nr.find_twin("새 제목", {day: lines}, [day], lambda d: both) == (None, set())
+    d2 = D(2026, 12, 12)  # 예전 제목이 다른 날에는 다른 내용으로 적혀 있다 = 다른 방
+    assert nr.find_twin("새 제목", {day: lines, d2: ["딴말"]}, [d2, day], lambda d: keys) == (None, set())
+    assert nr.same_history(export("2026-12-14 00:10:00", "방"), export("2026-12-15 00:10:00", "방").replace("[우리우리]", "[새 이름]"))
+    assert not nr.same_history(export("2026-12-14 00:10:00", "방"), export("2026-12-14 00:10:00", "다른 방"))
+    assert not nr.same_history(export("2026-12-14 00:10:00", "방"), "")
+
+
+def test_export_problem():
+    ok = export("2026-12-14 00:10:00", "KF - 방A")
+    assert nr.export_problem(ok, "KF - 방A") == "" and nr.export_problem(ok, "KF -  방A ") == ""
+    assert nr.export_problem("", "KF - 방A") and nr.export_problem("  \n", "KF - 방A")
+    assert "머리말" in nr.export_problem("--- 2026년 12월 13일 일요일 ---\n[a] hi\n", "KF - 방A")
+    assert "다른 방" in nr.export_problem(ok, "KF - 방C")
+    assert nr.export_problem(ok.encode("utf-8").decode("cp949", errors="replace"), "KF - 방A")  # 깨진 글자
+
+
+def test_kakao_read_bad_export_is_not_saved_and_is_retried(tmp_path, monkeypatch):
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    pages = [[row("KF - 잘되는방", "어제"), row("KF - 방C", "어제"), row("KF - 빈파일", "어제")], TAIL]
+    opens = {"KF - 잘되는방": ("saved", "KF - 잘되는방", export("2026-12-14 00:10:00", "KF - 잘되는방")),
+             "KF - 방C": ("saved", "KF - 방C", export("2026-12-14 00:10:05", "KF - 방A")),  # 앞 방의 파일을 잘못 집음
+             "KF - 빈파일": ("saved", "KF - 빈파일", "")}
+    FakeScreen(monkeypatch, pages, opens)
+    done: list[str] = []
+    res = nr.kakao_read(day, daily, done, nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today,
+                        full_dir=full, backfill=back)
+    assert res.saved == 1 and res.failed == ["KF - 방C", "KF - 빈파일"] and done == ["KF - 잘되는방"]
+    assert rooms.through("KF - 방C") is None and rooms.through("KF - 빈파일") is None  # '어느 날까지'를 올리지 않는다
+    assert not (full / "KF - 방C.txt").exists() and back.data["saved"] == ["KF - 잘되는방"]  # 대화 전체로도 남기지 않는다
+    assert "## KF - 방C" not in (daily / "2026-12-13.md").read_text(encoding="utf-8")
+    assert rooms.data["failed"]["KF - 방C"]["why"] == "bad_export" and rooms.data["failed"]["KF - 방C"]["n"] == 1
+    assert rooms.covered == day and failed_days(rooms.data["failed"], today) == [day, day]
+
+
+def test_kakao_read_write_error_moves_on_and_stops_after_two(tmp_path, monkeypatch):
+    import pytest
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    names = ["KF - 가", "KF - 나", "KF - 다"]
+    pages = [[row(n, "어제") for n in names], TAIL]
+    opens = {n: ("saved", n, export("2026-12-14 00:10:00", n)) for n in names}
+    real = nr.save_full
+    bad = {"KF - 가"}
+
+    def save_full_(folder, title, text, today_):
+        if title in bad:
+            raise OSError("드라이브에 쓸 수 없음")
+        return real(folder, title, text, today_)
+
+    monkeypatch.setattr(nr, "save_full", save_full_)
+    scr = FakeScreen(monkeypatch, pages, opens)
+    res = nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today, full_dir=full)
+    # 한 방을 못 적어도 그 방을 기억하고 다음 방으로 간다(전에는 오류가 그대로 올라가 같은 방만 되풀이해 열었다)
+    assert scr.clicked == names and res.saved == 2 and res.failed == ["KF - 가"] and rooms.through("KF - 가") is None
+    assert rooms.data["failed"]["KF - 가"]["n"] == 1 and rooms.data["failed"]["KF - 가"]["why"] == "write_error"
+    # Leo-Brain 전체에 못 적는 밤: 두 방에서 멈춘다(방만 열어 읽음 처리하지 않게). 방 탓으로 세지 않는다
+    rooms2 = RoomState(tmp_path / "rooms2.json")
+    rooms2.data["covered_through"] = "2026-12-12"
+    bad.update(names)
+    scr2 = FakeScreen(monkeypatch, pages, opens)
+    with pytest.raises(RuntimeError, match="Leo-Brain 에 대화를 적지 못했습니다"):
+        nr.kakao_read(day, tmp_path / "_대화2", [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms2, today=today,
+                      full_dir=tmp_path / "_전체2")
+    assert scr2.clicked == names[:2] and [rooms2.data["failed"][n]["n"] for n in names[:2]] == [0, 0]
+    assert rooms2.covered == D(2026, 12, 12)
+
+
+def test_room_cap_counts_the_whole_night(tmp_path, monkeypatch):
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    pages = [[row(f"KF - 방{i}", "어제") for i in range(5)], TAIL]
+    opens = {f"KF - 방{i}": ("saved", f"KF - 방{i}", export("2026-12-14 00:10:00", f"KF - 방{i}")) for i in range(5)}
+    scr = FakeScreen(monkeypatch, pages, opens)
+    monkeypatch.setattr(nr, "MAX_NIGHT_ROOMS", 2)
+    d: dict = {}  # 그 밤의 상태 - 멈췄다 이어 해도 이어서 센다
+    for _again in range(3):
+        res = nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today,
+                            full_dir=full, tally=d)
+        assert res.why == "cap"
+    assert len(scr.clicked) == 2 and d["kakao_opened"] == 2 and d["kakao_saved"] == 2 and d["kakao_full"] == 2
+    assert d["kakao_days"] == {"2026-12-09": 2, "2026-12-11": 2, "2026-12-13": 2}
+    total = nr.night_total(res, d)  # 마지막 토막은 0개였지만 오늘 밤 전체는 2개
+    assert res.saved == 0 and total.saved == 2 and total.days[day] == 2
+    assert catchup_text(total, day).startswith("카톡 2개 방 저장(12/13 2개 방, 12/11 2개 방, 12/9 2개 방)")
+    assert nr.night_total(ReadResult(saved=1, days={day: 1}, complete=True), {}).days == {day: 1}  # 합계가 없으면 그대로
+
+
+def test_result_line_covers_the_whole_night_after_a_pause(tmp_path, monkeypatch):
+    now = [dt.datetime(2026, 12, 14, 0, 5)]
+    r, raw, logs = reader(tmp_path, monkeypatch, now)
+    day = D(2026, 12, 13)
+    monkeypatch.setattr(nr, "viber_read", lambda *a, **k: 0)
+
+    def first(*a, **k):
+        k["tally"].update(kakao_opened=31, kakao_saved=30, kakao_days={"2026-12-13": 30}, kakao_failed=["KF - 안되는방"])
+        raise nr.Stopped()
+
+    monkeypatch.setattr(nr, "kakao_read", first)
+    r.run(day, tick=lambda: 0)
+    assert not r.state.day(day)["kakao_done"]
+    monkeypatch.setattr(nr, "kakao_read", lambda *a, **k: ReadResult(complete=True, since=day))  # 이어서: 더 열 방이 없음
+    now[0] = dt.datetime(2026, 12, 14, 0, 20)
+    r.run(day, tick=lambda: 0)
+    d = r.state.day(day)
+    assert d["kakao_done"] and d["kakao_status"] == "partial"
+    line = next(x for x in logs if "카톡 밤 읽기 결과" in x)
+    assert "카톡 30개 방 저장(12/13 30개 방)" in line and "실패 1개 방(다음 밤에 다시): KF - 안되는방" in line
+    assert "카톡 30개 방 저장" in (raw / "카카오톡" / "_대화" / "2026-12-13.md").read_text(encoding="utf-8")
+
+
+def test_seed_retries_only_unread_files_and_gives_up(tmp_path, monkeypatch):
+    now = [dt.datetime(2026, 12, 15, 0, 0)]
+    r, raw, logs = reader(tmp_path, monkeypatch, now)
+    full = raw / "카카오톡" / "_전체"
+    full.mkdir(parents=True)
+    (full / "KF - 우리우리(세부).txt").write_text(export("2026-12-14 03:50:00"), encoding="utf-8")
+    (full / "못읽는파일.txt").mkdir()  # 읽으려 하면 OSError
+    (full / "머리말없음.txt").write_text("쓰다 만 파일", encoding="utf-8")
+    calls: list[set | None] = []
+    real = nr.seed_from_full
+
+    def spy(*a, **k):
+        calls.append(k.get("only"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(nr, "seed_from_full", spy)
+    kakao_dir = raw / "카카오톡" / "_대화"
+    r._seed(kakao_dir, D(2026, 12, 14))
+    assert r.rooms.data["seeded_full"] and r.rooms.data["seed_retry"]["files"] == ["못읽는파일.txt"]
+    assert r.rooms.through("KF - 우리우리(세부)") == D(2026, 12, 13)
+    assert r.rooms.through("머리말없음") is None  # 온전한지 모르는 파일로는 '어느 날까지'를 적지 않는다
+    r._seed(kakao_dir, D(2026, 12, 14))  # 같은 밤(멈췄다 이어 하기·다시 해 보기)에는 다시 읽지 않는다
+    assert calls == [None]
+    now[0] = dt.datetime(2026, 12, 16, 0, 0)
+    r._seed(kakao_dir, D(2026, 12, 15))  # 다음 밤: 못 읽은 파일만
+    assert calls == [None, {"못읽는파일.txt"}] and r.rooms.data["seed_retry"]["n"] == 2
+    now[0] = dt.datetime(2026, 12, 17, 0, 0)
+    r._seed(kakao_dir, D(2026, 12, 16))
+    assert len(calls) == 3 and "seed_retry" not in r.rooms.data  # 세 밤이면 그만
+    assert any("더 읽어 보지 않음" in x for x in logs)
+    now[0] = dt.datetime(2026, 12, 18, 0, 0)
+    r._seed(kakao_dir, D(2026, 12, 17))
+    assert len(calls) == 3
+    assert json.loads((tmp_path / "rooms.json").read_text(encoding="utf-8"))["seeded_full"] is True
+
+
+def test_run_does_not_touch_screen_if_person_or_six_oclock_came_during_seed(tmp_path, monkeypatch):
+    day = D(2026, 12, 13)
+    called: list[str] = []
+    monkeypatch.setattr(nr, "kakao_read", lambda *a, **k: called.append("kakao") or ReadResult(complete=True))
+    monkeypatch.setattr(nr, "viber_read", lambda *a, **k: called.append("viber") or 0)
+    # 1) 파일을 읽는 사이 사람이 PC 를 만짐
+    now = [dt.datetime(2026, 12, 14, 0, 5)]
+    r, raw, logs = reader(tmp_path, monkeypatch, now)
+    ticks = [0]
+    monkeypatch.setattr(r, "_seed", lambda *a: ticks.__setitem__(0, 7))
+    r.run(day, tick=lambda: ticks[0], timed=True)
+    assert called == [] and not r.state.day(day)["kakao_done"] and any("PC 를 쓰기 시작해서" in x for x in logs)
+    # 2) 파일을 읽는 사이 06:00 이 됨
+    now[0] = dt.datetime(2026, 12, 14, 5, 59, 50)
+    monkeypatch.setattr(r, "_seed", lambda *a: now.__setitem__(0, dt.datetime(2026, 12, 14, 6, 0, 30)))
+    r.run(day, tick=lambda: 7, timed=True)
+    assert called == [] and not r.state.day(day).get("kakao_tries") and any("밤 읽기 시간이 끝나" in x for x in logs)
+    # 3) 낮에 손으로 돌리는 전체읽기.bat 은 끝 시각을 보지 않는다
+    r.run(day, tick=lambda: 7, timed=False)
+    assert called == ["kakao", "viber"]
+
+
+def test_maybe_run_is_timed(tmp_path, monkeypatch):
+    now = [dt.datetime(2026, 12, 14, 0, 5)]
+    r, raw, logs = reader(tmp_path, monkeypatch, now)
+    seen: list = []
+    monkeypatch.setattr(r, "run", lambda day, tick=None, timed=None: seen.append((day, timed)))
+    r.maybe_run(lambda: False)
+    assert seen == [(D(2026, 12, 13), True)]
+
+
+def test_sure_same_room_needs_a_clear_winner():
+    known = ["KF - 조선치킨", "KF - 한강마트 (마닐라)", "KF - 한강마트 (세부)", "KF - 한강마트 1호점", "KF - 한강마트 2호점"]
+    assert nr.sure_same_room("KF - 조선치간", "KF - 조선치킨", known)  # 글자 하나 잘못 읽음, 비슷한 다른 방 없음
+    assert nr.sure_same_room("KF - 한강마트 2호점", "KF - 한강마트 2호점", known)
+    # same_room 은 옆 지점 방도 같은 방으로 본다 - 그 이름으로 기억하면 그 지점 방을 조용히 건너뛰게 된다
+    assert same_room("KF - 한강마트 1호점", "KF - 한강마트 2호점")
+    assert not nr.sure_same_room("KF - 한강마트 1호점", "KF - 한강마트 2호점", known)
+    assert not nr.sure_same_room("KF - 한강마트 l호점", "KF - 한강마트 2호점", known)
+    assert nr.sure_same_room("KF - 한강마트 (마...", "KF - 한강마트 (마닐라)", known)
+    assert not nr.sure_same_room("KF - 한강마트 (마...", "KF - 한강마트 (마닐라)", known + ["KF - 한강마트 (마카티)"])
+    assert not nr.sure_same_room("KF - 우리식당", "KF - 조선치킨", known)
+
+
+def test_kakao_read_similar_neighbour_is_confirmed_before_it_is_remembered(tmp_path, monkeypatch):
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    rooms.set_through("KF - 한강마트 1호점", D(2026, 12, 12))
+    rooms.set_through("KF - 한강마트 2호점", D(2026, 12, 12))
+    # 목록이 한 줄 밀려 1호점 줄에서 2호점 방이 열림
+    pages = [[row("KF - 한강마트 1호점 (이름 확인 필요)", "어제")], TAIL]
+    opens = {"KF - 한강마트 1호점 (이름 확인 필요)": ("saved", "KF - 한강마트 2호점", export("2026-12-14 00:10:00", "KF - 한강마트 2호점"))}
+    FakeScreen(monkeypatch, pages, opens)
+    res = nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today, full_dir=full)
+    assert res.mismatch == 1 and rooms.title_of("KF - 한강마트 1호점 (이름 확인 필요)") is None
+    assert "KF - 한강마트 1호점 (이름 확인 필요)" in rooms.data["failed"]  # 다음 밤에 그 줄을 다시 연다
+
+
+def test_ad_room_gets_yesterday_only_and_no_full_export(tmp_path, monkeypatch):
+    day, today = D(2026, 12, 13), D(2026, 12, 14)
+    rooms, back, daily, full = night(tmp_path)
+    rooms.data["covered_through"] = "2026-12-12"
+    back.data["ads"].append("필리핀 한인 장터")
+    pages = [[ChatRow("필리핀 한인 장터", time_label="어제"), ChatRow("세부 교민방", time_label="어제", members=812),
+              ChatRow("KF - 큰 거래처방", time_label="어제", members=700)], TAIL]
+    opens = {n: ("saved", n, export("2026-12-14 00:10:00", n)) for n in ("필리핀 한인 장터", "세부 교민방", "KF - 큰 거래처방")}
+    FakeScreen(monkeypatch, pages, opens)
+    res = nr.kakao_read(day, daily, [], nr.Guard(lambda: 0), lambda t: None, rooms=rooms, today=today,
+                        full_dir=full, backfill=back)
+    assert res.saved == 3 and res.full == 1
+    assert sorted(p.name for p in full.glob("*.txt")) == ["KF - 큰 거래처방.txt"]  # 광고방의 대화 전체는 남기지 않는다
+    assert back.data["saved"] == ["KF - 큰 거래처방"]
+    d9 = (daily / "2026-12-09.md").read_text(encoding="utf-8")
+    assert "## KF - 큰 거래처방" in d9 and "장터" not in d9 and "교민방" not in d9  # 광고방은 전처럼 어제만
+    d13 = (daily / "2026-12-13.md").read_text(encoding="utf-8")
+    assert "## 필리핀 한인 장터" in d13 and "## 세부 교민방" in d13
+
+
+def test_deliver_and_backfill_write_errors(tmp_path, monkeypatch):
+    import pytest
+    logs: list[str] = []
+
+    def boom(title, text):
+        raise OSError("쓸 수 없음")
+
+    def stop(title, text):
+        raise nr.Stopped()
+
+    def bad(title, text):
+        raise nr.BadExport("빈 파일")
+
+    assert nr._deliver(lambda t, x: None, "방", "글", logs.append) == "saved"
+    assert nr._deliver(boom, "방", "글", logs.append) == "write_error" and nr._deliver(bad, "방", "글", logs.append) == "bad_export"
+    assert len(logs) == 2
+    with pytest.raises(nr.Stopped):
+        nr._deliver(stop, "방", "글", logs.append)
+    # 전체 백업: 온전하지 않은 파일은 남기지 않고 그 방을 실패로 센다. 두 방 연달아 못 적으면 멈춘다
+    state = nr.BackfillState(tmp_path / "b.json")
+    names = ["KF - 가", "KF - 나", "KF - 다"]
+    pages = [[row(n, "어제") for n in names]] * 2
+    opens = {"KF - 가": ("saved", "KF - 가", export("2026-12-14 00:10:00", "KF - 가")),
+             "KF - 나": ("saved", "KF - 나", "머리말 없는 파일"),
+             "KF - 다": ("saved", "KF - 다", export("2026-12-14 00:10:00", "KF - 다"))}
+    FakeScreen(monkeypatch, pages, opens)
+    full = tmp_path / "_전체"
+    n = nr.kakao_backfill(full, state, nr.Guard(lambda: 0), lambda t: None, time_up=lambda: False, today=D(2026, 12, 14))
+    assert n == 2 and state.data["failed"] == {"KF - 나": 1} and not state.data["finished"]
+    assert sorted(p.name for p in full.glob("*.txt")) == ["KF - 가.txt", "KF - 다.txt"]
+    state2 = nr.BackfillState(tmp_path / "b2.json")
+    state2.data["saved"].append("이미 한 방")
+    scr = FakeScreen(monkeypatch, pages, {k: ("saved", k, export("2026-12-14 00:10:00", k)) for k in names})
+    monkeypatch.setattr(nr, "save_full", lambda *a: (_ for _ in ()).throw(OSError("드라이브 없음")))
+    with pytest.raises(RuntimeError, match="Leo-Brain 에 대화를 적지 못했습니다"):
+        nr.kakao_backfill(tmp_path / "_전체2", state2, nr.Guard(lambda: 0), lambda t: None, time_up=lambda: False,
+                          today=D(2026, 12, 14))
+    assert scr.clicked == names[:2] and state2.data["failed"] == {} and not state2.data["finished"]

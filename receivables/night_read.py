@@ -35,6 +35,15 @@
   - _전체 에 파일이 없는 방(전체 백업이 끝난 뒤 생긴 방, 백업이 놓친 방)을 열면 그 txt 전체도 _전체 에 남긴다.
   - 처음 한 번, 이미 받아 둔 _전체/*.txt 에서 빠진 날짜를 채운다(카톡 창을 열지 않음).
 
+검토에서 고친 것(2026-12-14d):
+  - 첫 방에서 저장 창이 안 떠 멈춘 실패, Leo-Brain 에 못 적은 실패는 그 방의 실패 횟수로 세지 않는다(note_failed count=False).
+    같은 밤에 다른 방이 저장되면 그때 센다(charge_held). 저장이 며칠 안 되는 동안 맨 위 방들이 '그만둔 방'이 되지 않게.
+  - 방 이름이 바뀐 방: 처음 보는 제목의 대화가 다른 제목으로 이미 적혀 있고(find_twin) 예전 제목의 _전체 파일과
+    대화 첫머리가 같으면(same_history) 그 날은 다시 적지 않는다.
+  - 받은 txt 가 그 방의 온전한 저장본일 때만 적는다(export_problem: 머리말·방 이름 확인, 다 쓰인 파일만).
+  - 하룻밤 방 수 한도와 결과 한 줄은 그 밤 전체로 센다(night_read.json 의 kakao_opened / kakao_saved / kakao_days …).
+  - 광고방(600명 이상)은 밤 읽기에서 전처럼 어제 대화만 적고 _전체 에는 남기지 않는다.
+
 순수 함수(day_section, recent_label, separator_date, merge_pages, viber_day_lines, split_days, label_day,
 needs_export, past_since, catchup_since, same_room, has_section 등)는 tests/test_night_read.py, tests/test_night_catchup.py.
 """
@@ -42,6 +51,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -79,6 +89,7 @@ MAX_NIGHT_ROOMS = max(1, _env_int("KF_NIGHT_MAX_ROOMS", 120))  # 하룻밤 '어�
 MAX_TRIES = 3  # 실패한 밤 읽기를 같은 밤에 다시 해 보는 횟수(매번 첫 방 하나만 열고 멈추므로 방 3개까지)
 RETRY_MINUTES = 60
 ROOM_GIVE_UP = 3  # 한 방이 이만큼의 밤 동안 계속 실패하면 더 열지 않고 결과 줄에만 적는다
+SEED_TRIES = 3  # _전체 파일에서 채우기: 못 읽은 파일만 밤마다 한 번씩, 이만큼의 밤까지 다시 읽어 본다
 
 
 # ───────────────────────── 순수 함수 ─────────────────────────
@@ -279,6 +290,97 @@ def has_section(day_file_text: str, title: str) -> bool:
     return (title or "").strip() in section_titles(day_file_text)
 
 
+SENDER_RE = re.compile(r"^\[[^\]]*\]\s*(?=\[)")  # '[보낸 사람] [오후 2:16] 말' 의 보낸 사람
+
+
+def body_key(lines: list[str]) -> str:
+    """그 날 대화의 지문. 보낸 사람 이름은 뺀다(상대 이름이 바뀌어 방 제목이 달라진 1:1 방도 같은 대화로 알아보게)."""
+    norm = [SENDER_RE.sub("", (ln or "").rstrip()) for ln in lines]
+    while norm and not norm[-1]:
+        norm.pop()
+    return hashlib.sha1("\n".join(norm).encode("utf-8", "replace")).hexdigest()
+
+
+def section_bodies(day_file_text: str) -> dict[str, list[str]]:
+    """날짜 파일에 적힌 방 제목 → 그 방의 대화 줄(append_room 이 쓴 ``` 사이). 같은 제목이 두 번이면 첫 번째."""
+    lines = normalise_export(day_file_text).split("\n")
+    heads = [i for i, ln in enumerate(lines)
+             if ln.startswith("## ") and [x.strip() for x in lines[i + 1:i + 3]] == ["", "```"]]
+    out: dict[str, list[str]] = {}
+    for n, i in enumerate(heads):
+        chunk = lines[i + 3:heads[n + 1] if n + 1 < len(heads) else len(lines)]
+        ends = [k for k, ln in enumerate(chunk) if ln.strip() == "```"]
+        out.setdefault(lines[i][3:].strip(), chunk[:ends[-1]] if ends else chunk)
+    return out
+
+
+def find_twin(title: str, sections: dict[dt.date, list[str]], days: list[dt.date],
+              bodies: Callable[[dt.date], dict[str, str]]) -> tuple[str | None, set[dt.date]]:
+    """처음 보는 제목의 대화가 다른 제목으로 이미 적혀 있는지(방 이름이 바뀐 방). 반환 (예전 제목, 이미 적힌 날들).
+    bodies(날) = 그 날 파일의 {제목: body_key}. 빠뜨리는 것이 두 번 적는 것보다 나쁘므로 확실할 때만 후보로 본다:
+    같은 대화가 꼭 한 제목에만 있고, 날마다 같은 제목이고, 그 제목이 이 날들에 다른 내용으로 적힌 적이 없을 때.
+    여러 방에 똑같이 보낸 공지일 수도 있으므로, 부른 쪽(write_room_days)이 두 방의 대화 첫머리가 같은지
+    (same_history) 한 번 더 확인한 뒤에야 같은 방으로 친다."""
+    found: dict[dt.date, str] = {}
+    for d in days:
+        key = body_key(sections[d])
+        others = [t for t, k in bodies(d).items() if k == key and t != title]
+        if len(others) > 1:
+            return None, set()
+        if others:
+            found[d] = others[0]
+    if len(set(found.values())) != 1:
+        return None, set()
+    old = next(iter(found.values()))
+    if any(d not in found and old in bodies(d) for d in days):
+        return None, set()
+    return old, set(found)
+
+
+def history_head(text: str, n: int = 30) -> list[str]:
+    """'대화 내용 저장' txt 의 첫 날짜 줄부터 빈 줄 아닌 n 줄(보낸 사람 이름은 뺌) - 그 방 대화의 첫머리."""
+    out: list[str] = []
+    for line in normalise_export(text).split("\n"):
+        if not out and not DAY_HEAD_RE.match(line.strip()):
+            continue
+        if line.strip():
+            out.append(SENDER_RE.sub("", line.rstrip()))
+            if len(out) >= n:
+                break
+    return out
+
+
+def same_history(text: str, old_text: str) -> bool:
+    """두 저장본이 같은 방의 것인지: 대화 첫머리가 같다(이름만 바뀐 방은 처음부터의 대화가 그대로다)."""
+    a, b = history_head(text), history_head(old_text)
+    k = min(len(a), len(b))
+    return k >= 4 and a[:k] == b[:k]
+
+
+def read_head(path: Path, size: int = 131072) -> str:
+    """파일 앞부분만(없거나 못 읽으면 ''). 잘린 마지막 줄은 버린다."""
+    try:
+        with path.open("rb") as f:
+            raw = f.read(size)
+    except OSError:
+        return ""
+    text = raw.decode("utf-8-sig", errors="replace")
+    return text.rsplit("\n", 1)[0] if len(raw) >= size else text
+
+
+def export_problem(text: str, title: str) -> str:
+    """방금 받은 '대화 내용 저장' txt 가 이 방의 온전한 저장본이 아니면 그 까닭(괜찮으면 '').
+    빈 파일·쓰다 만 파일·다른 방의 파일을 '저장함'으로 적으면 그 날들이 다시는 채워지지 않는다."""
+    if not (text or "").strip():
+        return "빈 파일"
+    if export_saved_at(text) is None:
+        return "머리말(저장한 날짜)이 없음"
+    got = re.sub(r"\s+", "", export_title(text))
+    if got != re.sub(r"\s+", "", title or ""):
+        return f"다른 방의 파일로 보임('{export_title(text)[:40]}')"
+    return ""
+
+
 def label_day(label: str, today: dt.date) -> dt.date | None:
     """채팅 목록의 시간 글자 → 마지막 대화 날짜. 시각만 있으면 오늘. 모르는 글자는 None."""
     t = re.sub(r"\s+", " ", (label or "").strip())
@@ -351,21 +453,59 @@ def same_room(row_name: str, title: str) -> bool:
     return similarity(a, b) >= 0.8
 
 
+def sure_same_room(row_name: str, title: str, known, margin: float = 0.05) -> bool:
+    """목록 이름을 그 창 제목의 다른 이름으로 기억해도 되는지. same_room 만으로는 이름이 비슷한 옆 거래처 방을
+    가르지 못한다(진짜 방 이름 406개 중 222개가 비슷한 짝이 있다). 글자가 똑같거나, 아는 제목(known) 가운데
+    이 제목만 뚜렷하게 가까울 때만 참. 아니면 한 번 더 열어 같은 방이 열리는지 확인한다(maybe / rows)."""
+    from .room_names import UNSURE, jamo, similarity
+    if not same_room(row_name, title):
+        return False
+    name = (row_name or "").replace(UNSURE, "")
+    a, b = jamo(name), jamo(title)
+    if a == b:
+        return True
+    cut = jamo(re.sub(r"\s*(\.{2,}|…)\s*$", "", name))
+    clipped = cut != a and len(cut) >= 4
+    score = similarity(cut, b[:len(cut)]) if clipped else similarity(a, b)
+    for other in known:
+        o = jamo(other or "")
+        if not o or o == b:
+            continue
+        if o == a or (similarity(cut, o[:len(cut)]) if clipped else similarity(a, o)) >= score - margin:
+            return False
+    return True
+
+
 def may_retry(tries: int, retry_at: dt.datetime | None, now: dt.datetime, max_tries: int = MAX_TRIES) -> bool:
     """실패한 밤 읽기를 지금 다시 해 봐도 되는지: 그 날 몫으로 max_tries 번까지, 실패 뒤 RETRY_MINUTES 분은 쉰다."""
     return tries < max_tries and (retry_at is None or now >= retry_at)
 
 
-def note_failed(failed: dict, name: str, since: dt.date, why: str, tonight: dt.date) -> None:
-    """못 저장한 방을 기억한다. n = 실패한 밤 수(같은 밤에 여러 번 실패해도 한 번), since = 채워야 할 첫 날."""
+def note_failed(failed: dict, name: str, since: dt.date, why: str, tonight: dt.date, count: bool = True) -> None:
+    """못 저장한 방을 기억한다. n = 실패한 밤 수(같은 밤에 여러 번 실패해도 한 번), since = 채워야 할 첫 날.
+    count=False: 그 방 탓인지 아직 모르는 실패(저장 창이 아예 안 뜨는 밤, Leo-Brain 에 못 적는 밤). 오늘 밤에는 그 줄을
+    다시 열지 않게 last 만 적고 n 은 올리지 않는다. 같은 밤에 다른 방이 저장되면 charge_held 가 그때 센다
+    (2026-12-14: 12-10~12-13 처럼 Ctrl+S 가 며칠 안 먹으면 맨 위 방들이 3밤 실패로 '그만둔 방'이 되어 버렸다)."""
     f = failed.get(name)
     if not isinstance(f, dict):
         f = failed[name] = {"since": since.isoformat(), "n": 0, "last": "", "first": tonight.isoformat()}
     if f.get("last") != tonight.isoformat():
-        f["n"] = int(f.get("n", 0)) + 1
         f["last"] = tonight.isoformat()
+        if count:
+            f["n"] = int(f.get("n", 0)) + 1
+            f.pop("held", None)
+        else:
+            f["held"] = tonight.isoformat()
     f["why"] = why
     f["since"] = min(str(f.get("since") or since.isoformat()), since.isoformat())
+
+
+def charge_held(failed: dict, tonight: dt.date) -> None:
+    """오늘 밤 다른 방은 저장이 됐다 = 저장 기능은 멀쩡하다. 세지 않고 미뤄 둔 오늘 밤 실패를 그 방의 실패로 센다."""
+    for f in failed.values():
+        if isinstance(f, dict) and f.get("held") == tonight.isoformat():
+            f["n"] = int(f.get("n", 0)) + 1
+            del f["held"]
 
 
 def skip_failed(f: dict | None, tonight: dt.date) -> bool:
@@ -489,6 +629,21 @@ def catchup_text(res: ReadResult, day: dt.date) -> str:
     if not res.complete:
         text += f" · 다 못 봄({WHY_TEXT.get(res.why, res.why or '중간에 멈춤')}) - 다음에 이어서"
     return text
+
+
+def night_total(res: ReadResult, d: dict) -> ReadResult:
+    """오늘 밤 전체의 결과. kakao_read 는 부를 때마다 새로 세므로, PC 사용으로 멈췄다 이어 하거나 1시간 뒤 다시 한 밤은
+    마지막 토막만 남는다('30개 방을 저장한 밤'이 '0개 방'으로 적혔다). d = 그 밤의 상태(kakao_read 가 방마다 더해 둔 합계)."""
+    days: dict[dt.date, int] = {}
+    for k, n in (d.get("kakao_days") or {}).items():
+        try:
+            days[dt.date.fromisoformat(str(k))] = int(n)
+        except (TypeError, ValueError):
+            pass
+    names = list(dict.fromkeys([*(d.get("kakao_failed") or []), *res.failed]))
+    return dataclasses.replace(
+        res, saved=max(res.saved, int(d.get("kakao_saved", 0) or 0)), opened=max(res.opened, int(d.get("kakao_opened", 0) or 0)),
+        full=max(res.full, int(d.get("kakao_full", 0) or 0)), days=days or dict(res.days), failed=names)
 
 
 def seed_text(days: dict, files: int, errors: int = 0) -> str:
@@ -622,61 +777,92 @@ class DayBook:
     def __init__(self, folder: Path, label: str = "카톡"):
         self.folder = folder
         self.label = label
-        self._titles: dict[dt.date, set[str]] = {}
+        self._keys: dict[dt.date, dict[str, str]] = {}  # 날 → {방 제목: 그 방 대화의 지문(body_key)}
 
-    def titles(self, day: dt.date) -> set[str]:
-        if day not in self._titles:
+    def bodies(self, day: dt.date) -> dict[str, str]:
+        if day not in self._keys:
             path = self.folder / f"{day.isoformat()}.md"
             # 파일이 있는데 못 읽으면 OSError 를 그대로 올린다 - 모르는 채로 덧붙이면 같은 대화가 두 번 들어간다
-            self._titles[day] = section_titles(path.read_text(encoding="utf-8", errors="replace")) if path.exists() else set()
-        return self._titles[day]
+            text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+            self._keys[day] = {t: body_key(b) for t, b in section_bodies(text).items()}
+        return self._keys[day]
+
+    def titles(self, day: dt.date) -> set[str]:
+        return set(self.bodies(day))
 
     def add(self, day: dt.date, title: str, lines: list[str]) -> bool:
         title = (title or "").strip()
-        if not lines or title in self.titles(day):
+        if not lines or title in self.bodies(day):
             return False
         append_room(self.folder, day, title, lines, self.label)
-        self._titles[day].add(title)
+        self._keys[day][title] = body_key(lines)
         return True
+
+    def twin(self, title: str, sections: dict[dt.date, list[str]], days: list[dt.date]) -> tuple[str | None, set[dt.date]]:
+        """처음 보는 제목의 대화가 다른 제목으로 이미 적혀 있는지(find_twin)."""
+        return find_twin((title or "").strip(), sections, days, self.bodies)
 
 
 def write_room_days(book: DayBook, title: str, text: str, rooms: RoomState, floor: dt.date,
-                    now: dt.datetime) -> list[dt.date]:
+                    now: dt.datetime, full_dir: Path | None = None) -> list[dt.date]:
     """방 하나의 '대화 내용 저장' txt 에서 아직 안 적은 날을 모두 날짜 파일에 보탠다. 반환: 이번에 보탠 날.
     저장한 그 날은 아직 끝나지 않은 날이라 적지 않는다. 먼저 파일에 적고 나서 '어느 날까지'를 올린다
     (그 사이에 꺼져도 DayBook 이 이미 적힌 제목을 보고 다시 적지 않는다)."""
     title = (title or "").strip()
     upto = (export_saved_at(text) or now).date() - dt.timedelta(days=1)
     sections = split_days(text)
-    written = [d for d in days_to_write(sections, rooms.through(title), floor, upto) if book.add(d, title, sections[d])]
+    days = days_to_write(sections, rooms.through(title), floor, upto)
+    same: set[dt.date] = set()
+    if days and rooms.through(title) is None:
+        # 처음 보는 제목 - 방 이름이 바뀐 방일 수 있다(단톡방 사람이 들고 남, 상대 이름·방 이름 바꿈). 예전 제목으로
+        # 이미 적힌 날을 새 제목으로 또 적지 않는다(raw 는 고칠 수 없어 두 번 적히면 그대로 남는다).
+        # 예전 제목의 _전체 파일과 대화 첫머리가 같을 때만(full_dir 를 모르거나 그 파일이 없으면 평소대로 적는다).
+        old, same = book.twin(title, sections, days)
+        if old and full_dir is not None and same_history(text, read_head(full_dir / f"{safe_title(old)}.txt")):
+            rooms.data["rooms"].setdefault(title, {})["was"] = old
+        else:
+            same = set()
+    written = [d for d in days if d not in same and book.add(d, title, sections[d])]
     rooms.set_through(title, upto)
     return written
 
 
 def seed_from_full(full_dir: Path, book: DayBook, rooms: RoomState, today: dt.date, bound: int = CATCHUP_DAYS,
-                   titles: list[str] | None = None) -> tuple[dict[dt.date, int], int, int]:
+                   titles: list[str] | None = None, only: set[str] | None = None,
+                   failed: list[str] | None = None) -> tuple[dict[dt.date, int], int, int]:
     """이미 받아 둔 _전체/*.txt(방별 대화 전체)로 빠진 날짜 파일을 채우고 방마다 '어느 날까지'를 적는다.
     화면은 건드리지 않고 파일만 읽는다. 반환 (날짜 → 보탠 방 수, 읽은 파일 수, 못 읽은 파일 수).
-    titles = 전체 백업이 기억한 창 제목(파일 이름은 못 쓰는 글자가 바뀌어 있어서 정확한 제목을 여기서 찾는다)."""
+    titles = 전체 백업이 기억한 창 제목(파일 이름은 못 쓰는 글자가 바뀌어 있어서 정확한 제목을 여기서 찾는다).
+    only = 이 파일 이름들만(지난번에 못 읽은 파일만 다시 볼 때). failed 에는 이번에 못 읽은 파일 이름을 담아 준다.
+    머리말(저장한 날짜)이 없는 파일은 온전한 저장본인지 알 수 없어 건너뛴다 - '어느 날까지'를 적지 않으므로
+    그 방은 밤 읽기가 평소처럼 열어서 채운다."""
     by_stem = {safe_title(t): t for t in (titles or [])}
     floor = today - dt.timedelta(days=bound)
     days: dict[dt.date, int] = {}
     files = errors = 0
     for path in sorted(full_dir.glob("*.txt")):
+        if only is not None and path.name not in only:
+            continue
         try:
             raw = path.read_bytes()
             saved_fallback = dt.datetime.fromtimestamp(path.stat().st_mtime)
         except OSError:
             errors += 1
+            if failed is not None:
+                failed.append(path.name)
             continue
         files += 1
         text = raw.decode("utf-8-sig", errors="replace")
+        if export_saved_at(text) is None:
+            continue
         stem = re.sub(r"\s\d{4}-\d{2}-\d{2}( \d+)?$", "", path.stem)
         title = by_stem.get(stem) or by_stem.get(path.stem) or export_title(text, stem)
         try:
-            written = write_room_days(book, title, text, rooms, floor, saved_fallback)
+            written = write_room_days(book, title, text, rooms, floor, saved_fallback, full_dir=full_dir)
         except OSError:
             errors += 1
+            if failed is not None:
+                failed.append(path.name)
             continue
         rooms.add_name(title, stem)
         for d in written:
@@ -711,6 +897,10 @@ class Stopped(Exception):
 
 class NotOpen(Exception):
     """앱(바이버) 창을 찾지 못함."""
+
+
+class BadExport(Exception):
+    """받은 '대화 내용 저장' txt 가 그 방의 온전한 저장본이 아님(export_problem) - 적지 않고 그 방을 실패로 둔다."""
 
 
 # 마지막 바이버 읽기에서 본 목록 줄 수 - 0개 방일 때 "대화 없음"과 "시간 글자 인식 실패"를 가르려고(2026-12-14)
@@ -793,7 +983,7 @@ class NightReader:
         if user_busy():
             return
         if day is not None:
-            self.run(day)
+            self.run(day, timed=True)
         elif self.drawer_due():
             self.run_drawer()
         elif self.backfill_due():
@@ -874,7 +1064,7 @@ class NightReader:
         floor = self.now().date() - dt.timedelta(days=CATCHUP_DAYS)
 
         def on_export(title: str, text: str) -> None:  # 전체 백업으로 연 방도 날짜 파일·방별 기록에 반영(밤 읽기가 또 열지 않게)
-            write_room_days(book, title, text, self.rooms, floor, dt.datetime.now())
+            write_room_days(book, title, text, self.rooms, floor, dt.datetime.now(), full_dir=raw / "카카오톡" / "_전체")
             self.rooms.save()
 
         try:
@@ -888,7 +1078,8 @@ class NightReader:
             self.log(f"🌙 전체 방 백업 실패: {type(exc).__name__}: {exc}")
         self.backfill.save()
 
-    def run(self, day: dt.date, tick: Callable[[], int] | None = None) -> None:
+    def run(self, day: dt.date, tick: Callable[[], int] | None = None, timed: bool | None = None) -> None:
+        """timed: 06:00 끝 시각을 지키는지. maybe_run(밤)은 True, 전체읽기.bat(낮에 손으로)은 False. None 이면 지금 시각으로 정한다."""
         kakao_dir, viber_dir = brain_dirs()
         now = self.now()
         if kakao_dir is None:
@@ -903,8 +1094,21 @@ class NightReader:
             from .user_activity import last_input_tick as tick
         guard = Guard(tick)
         self.log(f"🌙 밤 전체 읽기 시작: {day} 대화가 있던 카톡·바이버 방을 열어 Leo-Brain 에 남깁니다.")
+        if timed is None:
+            timed = self.in_window()  # 파일 채우기(_seed) 전에 정한다 - 그 사이 06:00 을 넘겨도 끝 시각을 지키게
         self._seed(kakao_dir, day)
-        timed = self.in_window()  # 전체읽기.bat 으로 낮에 돌릴 때는 06:00 끝 시각을 보지 않는다
+        # _전체 파일을 읽는 동안(첫 밤은 수백 개) 사람이 PC 를 만졌거나 06:00 이 됐으면 화면 일은 시작하지 않는다.
+        # (아래 guard.mark() 가 그 사이의 입력을 지워 버리기 전에 여기서 확인한다)
+        try:
+            guard.check()
+        except Stopped:
+            self.log("🌙 PC 를 쓰기 시작해서 밤 전체 읽기를 멈췄습니다(다음에 이어서 합니다).")
+            self._save_all()
+            return
+        if timed and not self.in_window():
+            self.log("🌙 밤 읽기 시간이 끝나 방은 열지 않았습니다(다음 밤에 이어서 합니다).")
+            self._save_all()
+            return
         for name, folder in (("kakao", kakao_dir), ("viber", viber_dir)):
             if not self._todo(day, d, name, now):
                 continue
@@ -916,9 +1120,10 @@ class NightReader:
                     res = kakao_read(day, folder, d["kakao"], guard, self.log, rooms=self.rooms, today=now.date(),
                                      full_dir=folder.parent / "_전체", backfill=self.backfill,
                                      time_up=(lambda: not self.in_window()) if timed else None,
-                                     save=self._save_all)
+                                     save=self._save_all, tally=d)
                     if not isinstance(res, ReadResult):  # 예전 모양(방 수만)
                         res = ReadResult(saved=int(res or 0), complete=True)
+                    res = night_total(res, d)  # 멈췄다 이어 한 앞부분까지 합친 오늘 밤 전체
                     text = catchup_text(res, day)
                     d["kakao_status"] = "ok" if res.complete and not res.failed else "partial"
                     # blank(목록 글자를 못 읽음)는 잠깐의 화면 문제일 수 있어 실패처럼 다시 해 본다. 나머지는 오늘 밤 몫을 마친 것.
@@ -966,24 +1171,44 @@ class NightReader:
             return f"{tries}번째 실패 - 오늘 밤은 더 하지 않음" + (", 다음 밤에 이 날까지 되짚어 채움" if name == "kakao" else "")
         return f"{tries}번째 실패 - {RETRY_MINUTES}분 뒤 다시 해 봄"
 
+    _seed_failed: dt.date | None = None  # _전체 폴더를 읽지 못한 밤 - 그 밤에는 다시 하지 않는다
+
     def _seed(self, kakao_dir: Path, day: dt.date) -> None:
         """처음 한 번: 이미 받아 둔 _전체/*.txt 에서 빠진 날짜를 채운다(카톡 창을 열지 않음)."""
-        if self.rooms.data.get("seeded_full"):
+        data = self.rooms.data
+        today = self.now().date()
+        if self._seed_failed == today:
             return
+        retry = data.get("seed_retry") if isinstance(data.get("seed_retry"), dict) else {}
+        only: set[str] | None = None
+        if data.get("seeded_full"):
+            # 한 번 다 훑은 뒤에는 못 읽은 파일만, 밤마다 한 번씩 SEED_TRIES 밤까지(전에는 파일 하나만 못 읽어도
+            # run() 이 불릴 때마다 - 멈췄다 이어 할 때마다 - 수백 개를 처음부터 다시 읽었다)
+            if not retry.get("files") or retry.get("last") == today.isoformat():
+                return
+            only = set(retry["files"])
         full = kakao_dir.parent / "_전체"
         if not full.is_dir():
             return
+        bad: list[str] = []
         try:
-            days, files, errors = seed_from_full(full, DayBook(kakao_dir), self.rooms, self.now().date(),
-                                                 titles=self.backfill.data["saved"])
+            days, files, errors = seed_from_full(full, DayBook(kakao_dir), self.rooms, today,
+                                                 titles=self.backfill.data["saved"], only=only, failed=bad)
         except OSError as exc:
-            self.log(f"🌙 밀린 날 채우기 실패(다음에 다시): {type(exc).__name__}: {exc}")
+            self._seed_failed = today  # 오늘 밤은 다시 하지 않는다
+            self.log(f"🌙 밀린 날 채우기 실패(다음 밤에 다시): {type(exc).__name__}: {exc}")
             self.rooms.save()
             return
-        if not errors:
-            self.rooms.data["seeded_full"] = True
+        data["seeded_full"] = True
+        tries = int(retry.get("n", 0) or 0) + 1
+        if bad and tries < SEED_TRIES:
+            data["seed_retry"] = {"files": bad[:300], "n": tries, "last": today.isoformat()}
+        else:
+            data.pop("seed_retry", None)
         self.rooms.save()
         text = seed_text(days, files, errors)
+        if errors and "seed_retry" not in data:
+            text = text.replace("(다음 밤에 다시)", "(더 읽어 보지 않음 - 그 방은 밤에 열 때 채움)")
         self.log(f"🌙 {text}")
         if days:
             write_status(kakao_dir, day, "카톡", text, self.now())
@@ -1017,10 +1242,16 @@ class Guard:
 def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard, log: Callable[[str], None], *,
                rooms: RoomState | None = None, today: dt.date | None = None, full_dir: Path | None = None,
                backfill: BackfillState | None = None, time_up: Callable[[], bool] | None = None,
-               save: Callable[[], None] | None = None) -> ReadResult:
+               save: Callable[[], None] | None = None, tally: dict | None = None) -> ReadResult:
     """day(어제)까지 아직 안 적은 대화가 있는 방을 열어 날짜 파일에 보탠다. done = 오늘 밤 이미 저장한 방(창 제목).
-    놓친 밤이 있으면 그만큼 예전 날짜 방까지 보고(catchup_since), 방마다 마지막으로 적은 날 다음부터 적는다."""
+    놓친 밤이 있으면 그만큼 예전 날짜 방까지 보고(catchup_since), 방마다 마지막으로 적은 날 다음부터 적는다.
+    tally = 그 밤의 상태(night_read.json 의 그 날 칸). 멈췄다 이어 해도 오늘 밤 합계가 이어지게 여기에 더한다:
+    kakao_opened(연 방 수 - 하룻밤 한도는 이것으로 센다), kakao_saved, kakao_full, kakao_days, kakao_failed."""
     res = ReadResult()
+    tally = tally if tally is not None else {}
+
+    def bump(key: str, n: int = 1) -> None:
+        tally[key] = int(tally.get(key, 0) or 0) + n
     if sys.platform != "win32":
         res.complete = True
         return res
@@ -1056,6 +1287,9 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard, log: C
     tonight: set[str] = set(done)
     opened: set[str] = set()
     untimed: set[str] = set()
+    ads: set[str] = set(backfill.data.get("ads") or []) if backfill is not None else set()
+    current = {"ad": False}  # 지금 여는 줄이 광고방(600명 이상)인지
+    write_errors = 0  # Leo-Brain 에 적다가 연달아 실패한 방 수
 
     def through_for(row_name: str, last_day: dt.date | None) -> dt.date | None:
         got = rooms.through_of(row_name)
@@ -1067,14 +1301,22 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard, log: C
         return got
 
     def on_text(title: str, text: str) -> None:
-        if full_dir is not None and not full_exists(full_dir, title):
+        bad = export_problem(text, title)
+        if bad:
+            raise BadExport(bad)  # 빈 파일·쓰다 만 파일·다른 방 파일 - 적지 않고 '어느 날까지'도 올리지 않는다
+        # 광고방(Leo 2026-12-10: 600명 이상 단톡방은 필요 없음)은 전처럼 어제 대화만 적고, 대화 전체는 남기지 않는다
+        ad = current["ad"] or title in ads
+        if not ad and full_dir is not None and not full_exists(full_dir, title):
             save_full(full_dir, title, text, today)  # 전체 백업에 없던 방 - 같은 txt 로 대화 전체도 남긴다
             res.full += 1
+            bump("kakao_full")
             if backfill is not None and title not in backfill.data["saved"]:
                 backfill.data["saved"].append(title)
                 backfill.save()
-        for d in write_room_days(book, title, text, rooms, floor, dt.datetime.now()):
+        for d in write_room_days(book, title, text, rooms, day if ad else floor, dt.datetime.now(), full_dir=full_dir):
             res.days[d] = res.days.get(d, 0) + 1
+            per_day = tally.setdefault("kakao_days", {})
+            per_day[d.isoformat()] = int(per_day.get(d.isoformat(), 0) or 0) + 1
 
     def skip(title: str) -> bool:  # 연 방이 이미 어제까지 적은 방이면 저장 창을 띄우지 않고 닫는다
         through = rooms.through(title)
@@ -1122,21 +1364,26 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard, log: C
                 if time_up is not None and time_up():
                     res.why = "time"
                     return res
-                if res.opened >= MAX_NIGHT_ROOMS:
+                if int(tally.get("kakao_opened", 0) or 0) >= MAX_NIGHT_ROOMS:  # 오늘 밤 전체로 센다(이어 하기 포함)
                     res.why = "cap"
                     return res
                 opened.add(r.room)
                 guard.check()
+                current["ad"] = is_ad_room(r) or r.room in ads
                 kind, title = _kakao_open_and_save(drv, r, skip, log, on_text)
                 guard.mark()
                 res.opened += 1
+                bump("kakao_opened")
                 need_from = min(last_day or day, day)
+                write_errors = write_errors + 1 if kind == "write_error" else 0
                 if kind == "saved":
                     tonight.add(title)
                     done.append(title)
                     res.saved += 1
+                    bump("kakao_saved")
+                    charge_held(failed, today)  # 저장이 되는 밤 - 미뤄 둔 오늘 밤 실패는 그 방 탓으로 센다
                 if kind in ("saved", "already"):
-                    if same_room(r.room, title) or maybe.get(r.room) == title:
+                    if sure_same_room(r.room, title, rooms.data["rooms"]) or maybe.get(r.room) == title:
                         rooms.add_name(title, r.room)
                         maybe.pop(r.room, None)
                         failed.pop(r.room, None)
@@ -1147,12 +1394,21 @@ def kakao_read(day: dt.date, folder: Path, done: list[str], guard: Guard, log: C
                         note_failed(failed, r.room, need_from, "other_room", today)
                         res.mismatch += 1
                 else:
-                    note_failed(failed, r.room, need_from, kind, today)
+                    # 첫 방에서 저장이 안 되면 방을 더 열지 않고 멈춘다. 그 방 탓인지 저장 기능이 안 되는 밤인지 아직
+                    # 모르므로 그 방의 실패 횟수로 세지 않는다(오늘 밤 그 줄만 건너뛴다). Leo-Brain 에 못 적은 것도 같다.
+                    first = kind in ("no_dialog", "no_file") and res.saved == 0 and not done
+                    note_failed(failed, r.room, need_from, kind, today, count=not (first or kind == "write_error"))
                     res.failed.append(r.room)
-                    if kind in ("no_dialog", "no_file") and res.saved == 0 and not done:
+                    failed_names = tally.setdefault("kakao_failed", [])
+                    if r.room not in failed_names:
+                        failed_names.append(r.room)
+                    if first:
                         save_debug("night_kakao", img, [])
                         save()
                         raise RuntimeError("첫 방에서 '대화 내용 저장' 창이 뜨지 않았습니다(Ctrl+S). 다른 방은 열지 않았습니다.")
+                    if write_errors >= 2:
+                        save()
+                        raise RuntimeError("Leo-Brain 에 대화를 적지 못했습니다(두 방 연달아). 다른 방은 열지 않았습니다.")
                 save()
             if past_since(rows, page, since, today):
                 res.why = ""
@@ -1207,7 +1463,8 @@ def _kakao_open_and_save(drv, row, skip: Callable[[str], bool], log,
                          on_text: Callable[[str, str], None]) -> tuple[str, str]:
     """방 하나 열기 → '대화 내용 저장' → on_text(방 제목, txt 전체). 반환 (결과, 창 제목):
     saved 저장함 / already 이미 한 방(skip(제목)이 참 - 저장 창을 띄우지 않고 닫음) /
-    not_open 방이 안 열림 / no_dialog 저장 창이 안 뜸 / no_file 저장 파일이 안 생김."""
+    not_open 방이 안 열림 / no_dialog 저장 창이 안 뜸 / no_file 저장 파일이 안 생김(또는 다 쓰이지 않음) /
+    bad_export 받은 파일이 이 방의 온전한 저장본이 아님 / write_error Leo-Brain 에 적다가 오류."""
     import win32api
     import win32con
     import win32gui
@@ -1231,6 +1488,11 @@ def _kakao_open_and_save(drv, row, skip: Callable[[str], bool], log,
         if skip(title):
             return "already", title
         TMP_DIR.mkdir(parents=True, exist_ok=True)
+        for old in TMP_DIR.glob("KakaoTalk_*.txt"):  # 앞 방이 남긴 기본 이름 파일을 이 방 것으로 잘못 집지 않게
+            try:
+                old.unlink()
+            except OSError:
+                pass
         target = TMP_DIR / f"{int(time.time() * 1000)}.txt"
         _wait_loaded(drv)
         drv._bring_to_front(chat)
@@ -1254,7 +1516,9 @@ def _kakao_open_and_save(drv, row, skip: Callable[[str], bool], log,
         asked = time.time() - 2
         win32api.PostMessage(dlg, win32con.WM_COMMAND, 1, 0)  # IDOK = 저장
         end = time.time() + 15
+        hard_end = time.time() + 90  # 대화가 많은 방은 쓰는 데 오래 걸린다 - 파일이 커지는 동안은 더 기다린다
         last = -1
+        same = 0
         source: Path | None = None
         while time.time() < end:
             time.sleep(0.5)
@@ -1265,30 +1529,57 @@ def _kakao_open_and_save(drv, row, skip: Callable[[str], bool], log,
                     size = source.stat().st_size
                 except OSError:
                     continue
-                if size and size == last:
+                same = same + 1 if size and size == last else 0
+                if same >= 2:  # 1초 동안 크기가 그대로 - 다 쓰였다
                     break
+                if size != last:
+                    end = min(hard_end, max(end, time.time() + 5))
                 last = size
         for h in set(drv._kakao_windows()) - set(before2) - {chat}:  # '저장되었습니다' 같은 알림 창 닫기
             win32api.PostMessage(h, win32con.WM_CLOSE, 0, 0)
-        if source is None:
-            log(f"🌙 카톡 '{title}': 저장 파일이 생기지 않았습니다.")
+        if source is None or same < 2:
+            # 다 쓰였는지 모르는 파일(크기 0, 아직 커지는 중)을 읽으면 잘린 대화가 '저장함'으로 남는다 - 실패로 두고 다시 연다
+            log(f"🌙 카톡 '{title}': 저장 파일이 생기지 않았습니다." if source is None
+                else f"🌙 카톡 '{title}': 저장 파일이 다 쓰이지 않았습니다.")
             return "no_file", title
-        raw = source.read_bytes()
         try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp949", errors="replace")
-        on_text(title, text)
-        try:
-            source.unlink(missing_ok=True)
-        except OSError:
-            pass  # 임시 파일이 잠겨 있어도(12-13 PermissionError) 이미 남긴 대화를 실패로 만들지 않는다
-        return "saved", title
+            try:
+                raw = source.read_bytes()
+            except OSError as exc:
+                log(f"🌙 카톡 '{title}': 저장 파일을 읽지 못했습니다 - {type(exc).__name__}.")
+                return "no_file", title
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("cp949", errors="replace")
+            return _deliver(on_text, title, text, log), title
+        finally:
+            try:
+                source.unlink(missing_ok=True)
+            except OSError:
+                pass  # 임시 파일이 잠겨 있어도(12-13 PermissionError) 이미 남긴 대화를 실패로 만들지 않는다
     finally:
         try:
             drv.close_chat(chat)
         except Exception:
             win32api.PostMessage(chat, win32con.WM_CLOSE, 0, 0)
+
+
+def _deliver(on_text: Callable[[str, str], None], title: str, text: str, log: Callable[[str], None]) -> str:
+    """받은 txt 를 넘겨 Leo-Brain 에 적는다. 반환 saved / bad_export / write_error.
+    적다가 난 오류를 그대로 올리면 그 방은 어디에도 기록되지 않아, 다시 할 때마다 같은 방을 맨 먼저 또 열고
+    그 아래 방은 영영 못 읽는다. 실패한 방으로 돌려주어 부른 쪽이 기억하고 다음 방으로 넘어가게 한다."""
+    try:
+        on_text(title, text)
+    except BadExport as exc:
+        log(f"🌙 카톡 '{title}': 받은 저장 파일을 쓰지 않습니다 - {exc}. 다음에 다시 엽니다.")
+        return "bad_export"
+    except Stopped:
+        raise
+    except Exception as exc:
+        log(f"🌙 카톡 '{title}': 대화를 적다가 오류 - {type(exc).__name__}: {exc}. 다음에 다시 엽니다.")
+        return "write_error"
+    return "saved"
 
 
 def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callable[[str], None],
@@ -1321,8 +1612,12 @@ def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callab
     fails: dict = b.setdefault("failed", {})  # 목록 이름 → 실패한 횟수
     pairs: dict = b.setdefault("rows", {})  # 목록 이름 → 열렸던 창 제목(이름이 달라 한 번 더 확인할 짝)
     again = 0  # 이번에 생긴 '다시 볼 줄'
+    write_errors = 0
 
     def on_text(title: str, text: str) -> None:
+        bad = export_problem(text, title)
+        if bad:
+            raise BadExport(bad)  # 온전하지 않은 파일을 그 방의 '대화 전체'로 남기지 않는다(raw 는 못 고친다)
         if not full_exists(folder, title):  # 이미 파일이 있는 방은 다시 남기지 않는다(새 대화는 날짜 파일로 간다)
             save_full(folder, title, text, today)
         if on_export is not None:
@@ -1343,7 +1638,9 @@ def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callab
             rows = parse_chat_list(_ocr_image(img, left, top), left, right - left)
             names = [r.room for r in rows]
             if not rows:
-                break  # 목록 글자를 못 읽음(가려졌거나 빈 화면) - 끝으로 적지 않고 다음에 다시
+                # 목록 글자를 못 읽음(가려졌거나 빈 화면). 끝으로 적지 않는다. 그냥 돌아가면 20초 뒤 또 처음부터
+                # 목록을 훑으므로(06:00 까지 되풀이) 오류로 올려 오늘 밤은 쉬고 다음 밤에 다시 한다.
+                raise RuntimeError("채팅 목록 글자를 읽지 못했습니다(전체 방 백업). 오늘 밤은 쉬고 다음 밤에 다시 합니다.")
             if names == prev_names:
                 # 목록 끝. 다시 볼 줄(이름이 달랐던 줄, 아직 3번 안 된 실패)이 남았으면 한 바퀴 더 돈다
                 b["passes"] = int(b.get("passes", 0) or 0) + 1  # 끝까지 내려간 횟수 - 3바퀴를 넘기지 않는다
@@ -1366,9 +1663,10 @@ def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callab
                 guard.check()
                 kind, title = _kakao_open_and_save(drv, r, lambda t: t in tried, log, on_text)
                 guard.mark()
+                write_errors = write_errors + 1 if kind == "write_error" else 0
                 if kind in ("saved", "already"):
                     names_ok = [title]
-                    if same_room(r.room, title) or pairs.get(r.room) == title:
+                    if sure_same_room(r.room, title, b["saved"]) or pairs.get(r.room) == title:
                         names_ok.append(r.room)  # 같은 방(또는 두 번 연달아 같은 방이 열림) - 이 줄은 다시 열지 않는다
                         pairs.pop(r.room, None)
                     else:
@@ -1380,10 +1678,15 @@ def kakao_backfill(folder: Path, state: BackfillState, guard: Guard, log: Callab
                     saved += kind == "saved"
                     state.save()
                 else:
-                    fails[r.room] = int(fails.get(r.room, 0) or 0) + 1
-                    state.save()
-                    if kind in ("no_dialog", "no_file") and saved == 0 and not b["saved"]:
+                    if kind in ("no_dialog", "no_file") and saved == 0 and not b["saved"]:  # 그 방 탓으로 세지 않는다
                         raise RuntimeError("첫 방에서 '대화 내용 저장' 창이 뜨지 않았습니다(Ctrl+S). 다른 방은 열지 않았습니다.")
+                    if kind == "write_error":  # Leo-Brain 에 못 적은 것은 그 방 탓이 아니다 - 세지 않고 한 바퀴 더 돌게만
+                        again += 1
+                    else:
+                        fails[r.room] = int(fails.get(r.room, 0) or 0) + 1
+                        state.save()
+                    if write_errors >= 2:
+                        raise RuntimeError("Leo-Brain 에 대화를 적지 못했습니다(두 방 연달아). 다른 방은 열지 않았습니다.")
             _scroll(lst, -5)
             time.sleep(0.6)
             guard.mark()
@@ -1546,5 +1849,6 @@ def main(argv: list[str]) -> int:
     d["kakao_done"] = d["viber_done"] = False
     d.pop("kakao_tries", None)
     d.pop("viber_tries", None)
-    reader.run(day)
+    d.pop("kakao_opened", None)  # 손으로 다시 돌릴 때는 하룻밤 방 수 한도를 처음부터 센다
+    reader.run(day, timed=False)
     return 0
