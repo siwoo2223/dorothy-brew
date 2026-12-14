@@ -196,7 +196,11 @@ export async function runWaitingCheck(ctx: WaitingCtx): Promise<boolean> {
   const { rulesBlock, rulesFrom }: typeof import('./rules') = require('./rules');
   const memories = await readJson<unknown>('dorothy.memories', []);
   const rules = rulesBlock(rulesFrom(Array.isArray(memories) ? (memories as import('./types').Memory[]) : []));
-  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now, slots, rules });
+  // 상대가 마감·다음 배·화물 상태를 물은 방이 있으면 회사 자료(위키 마감 요약·다음 항차·그 거래처 화물)를 같이 준다.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { factsForDraft }: typeof import('./draftFactsTask') = require('./draftFactsTask');
+  const facts = await factsForDraft(top, now).catch(() => '');
+  const prompt = w.buildDraftPrompt({ rooms: top, nudges, style, now, slots, rules, facts });
   const answer = w.parseDraftJson(await ctx.ask(prompt.system, prompt.user, 1400));
 
   const replyRooms: { r: w.WaitingRoom; gist: string; draft: string }[] = [];

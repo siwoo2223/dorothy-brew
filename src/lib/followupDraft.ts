@@ -73,7 +73,11 @@ export async function followupDraftTurn(f: Followup, state: AppState, now = Date
   }
   // 상대가 "언제 시간 되세요?"라고 물었으면 캘린더 빈 시간을 같이 준다(못 읽으면 평소대로).
   const slots = room ? await slotsForDraft(room.recent.slice(-3).map((m) => String(m.text)), now) : '';
-  const prompt = w.buildDraftPrompt({ rooms: room ? [room] : [], nudges: room ? [] : [f], style: state.styleProfile?.guide ?? '', now, slots, rules: rulesBlock(rulesFrom(state.memories ?? [])) });
+  // 상대가 마감·화물을 물었으면 회사 자료로 답하게(못 읽으면 예전처럼).
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { factsForDraft }: typeof import('./draftFactsTask') = require('./draftFactsTask');
+  const facts = room ? await factsForDraft([room], now).catch(() => '') : '';
+  const prompt = w.buildDraftPrompt({ rooms: room ? [room] : [], nudges: room ? [] : [f], style: state.styleProfile?.guide ?? '', now, slots, rules: rulesBlock(rulesFrom(state.memories ?? [])), facts });
   const text = await quickHaiku(state, prompt.system, prompt.user, 700);
   if (!text.trim()) throw new Error('초안을 받지 못했어요. 잠시 뒤 다시 눌러 주세요.');
   return draftTurn(f, w.parseDraftJson(text), room, now);
