@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import type { InboxMessage } from './inbox';
 import { logEvent } from './serverLog';
+import { bumpAutoWork } from './teamLog';
 
 const ON_KEY = 'dorothy.bookingRelay.on';
 const ROOM_KEY = 'dorothy.bookingRelay.room';
@@ -163,6 +164,7 @@ export async function bookingRelayIfDue(deps: RelayDeps, now = new Date()): Prom
       await deps.post(`📤 "${room}" 방에 고객 예약 요청 ${items.length}건을 사무실 PC 카톡 보낼 줄에 넣었어요 (20분 안에 나가요. 못 나가면 알려 드리고 다시 넣어요)\n\n${text}\n\n끄려면 "예약 자동 전달 꺼줘"라고 하세요.`);
     } else if (r.ok) {
       await S.setItem(SENT_KEY, JSON.stringify([...sent, ...items.map(bookingKey)].slice(-300))).catch(() => {});
+      await bumpAutoWork('bookingRelay', items.length, S, now.getTime());
       await done(S, slot, now, record, `${items.length}건 보냄(${r.via})`);
       await deps.post(`📤 "${room}" 방에 고객 예약 요청 ${items.length}건을 자동으로 보냈어요 (${r.via})\n\n${text}\n\n끄려면 "예약 자동 전달 꺼줘"라고 하세요.`);
     } else {
@@ -250,6 +252,7 @@ async function checkPending(deps: RelayDeps, now: Date): Promise<'failed' | void
     }
     await S.setItem(SENT_KEY, JSON.stringify([...sent, ...p.keys].slice(-300))).catch(() => {});
     await S.removeItem(PENDING_KEY).catch(() => {});
+    await bumpAutoWork('bookingRelay', p.keys.length, S, now.getTime());
     await saveLast(S, { at: now.getTime(), slot: p.slot, result: `${p.keys.length}건 사무실 PC가 보냄${st.note ? `(${st.note})` : ''}`, ok: true });
     return;
   }

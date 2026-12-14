@@ -10,7 +10,7 @@ import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
 import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
-import { RANKS, rankOf, TEAM_XP, type TeamLevel } from '../lib/teamLevel';
+import { nextRank, RANKS, rankOf, TEAM_XP, type TeamLevel } from '../lib/teamLevel';
 import { bubbleText, inkOf, moodOf, TEAM_LOOK } from '../lib/teamLook';
 import { STATUS_LABEL, type ProgressItem, type TeamProgress } from '../lib/teamProgress';
 import { routineById } from '../lib/teamRoutine';
@@ -123,7 +123,7 @@ export default function TeamMemberScreen() {
           <View style={{ alignSelf: 'stretch', marginTop: 10, gap: 4 }}>
             <LevelBar info={lv} color={look.color} cells={12} big />
             <Text style={{ color: t.subtext, fontSize: 12, textAlign: 'center', fontFamily: PIXEL_FONT }}>
-              {rankOf(lv.level).icon} {rankOf(lv.level).name} · 다음 레벨까지 {lv.need - lv.into}
+              {rankOf(lv.level).icon} {rankOf(lv.level).name} · {lv.max ? '최고 레벨이에요!' : `다음 레벨까지 ${lv.need - lv.into}`}
               {lv.today ? ` · 오늘 +${lv.today}` : ''}
             </Text>
           </View>
@@ -140,15 +140,28 @@ export default function TeamMemberScreen() {
           <Row left="📝" text={`보고서 ${lv.reports}번`} sub={`맡긴 일을 끝내고 돌려준 보고서 · 한 번에 +${TEAM_XP.report}`} />
           <Row left="✅" text={`끝낸 할 일 ${lv.tasks}개`} sub={`이 팀 일로 나뉜 할 일 · 하나에 +${TEAM_XP.task}`} />
           <Row left="💬" text={`처리한 회신 ${lv.followups}개`} sub={`답할 것·받을 것 · 하나에 +${TEAM_XP.followup}`} />
+          {lv.autoJobs.length ? (
+            <Row
+              left="⚙️"
+              text={`자동 업무 ${lv.autos}건`}
+              sub={`${lv.autoJobs.map((j) => `${j.name} ${j.n}`).join(' · ')} · 한 건에 +${TEAM_XP.auto}`}
+            />
+          ) : null}
           <Text style={{ color: t.text, fontSize: 13, fontWeight: '800', marginTop: 2 }}>
             모은 경험치 {lv.xp}
             {lv.today ? ` · 오늘 +${lv.today}` : ''}
           </Text>
+          {nextRank(lv.level) ? (
+            <Text style={{ color: t.subtext, fontSize: 12 }}>
+              다음 이름: {nextRank(lv.level)?.icon} {nextRank(lv.level)?.name} (Lv.{nextRank(lv.level)?.from}) · 최고 Lv.99
+            </Text>
+          ) : null}
           <View style={styles.ranks}>
             {RANKS.map((r) => {
               const here = rankOf(lv.level).from === r.from;
+              const ahead = r.from > lv.level;
               return (
-                <View key={r.name} style={[styles.rank, { borderColor: here ? look.color : t.border, backgroundColor: here ? soft : t.card }]}>
+                <View key={r.name} style={[styles.rank, { borderColor: here ? look.color : t.border, backgroundColor: here ? soft : t.card, opacity: ahead ? 0.6 : 1 }]}>
                   <Text style={{ color: here ? t.text : t.subtext, fontSize: 11, fontFamily: PIXEL_FONT, fontWeight: here ? '700' : '400' }}>
                     {r.icon} {r.name} Lv{r.from}
                   </Text>
@@ -156,7 +169,7 @@ export default function TeamMemberScreen() {
               );
             })}
           </View>
-          <Text style={[styles.note, { color: t.subtext }]}>일을 맡길수록, 할 일·회신을 끝낼수록 레벨이 올라요. 할 일·회신은 낱말로 팀을 나눈 추정이라 다른 팀 몫이 섞일 수 있어요.</Text>
+          <Text style={[styles.note, { color: t.subtext }]}>일을 맡길수록, 할 일·회신을 끝낼수록, 자동 업무가 일할수록 레벨이 올라요(최고 99). 할 일·회신은 낱말로 팀을 나눈 추정이라 다른 팀 몫이 섞일 수 있어요.</Text>
         </Section>
       ) : null}
 

@@ -8,6 +8,7 @@ import { logError } from './errorLog';
 import { pushIncomingChat } from './incoming';
 import { rulesFrom } from './rules';
 import { mergeNoticed, noticeQuote, noticeText, pickNotices, STAGE_LABEL, type Noticed } from './shipNotice';
+import { bumpAutoWork } from './teamLog';
 import type { ChatDraft, Memory } from './types';
 
 const ON_KEY = 'dorothy.shipNotice.on';
@@ -96,6 +97,7 @@ export async function runShipNotice(opts: { force?: boolean; now?: number } = {}
   const head = drafts.length
     ? `🚢 화물 상태가 바뀐 거래처 ${drafts.length}곳에 진행 안내 초안을 써 뒀어요(조회번호·상태는 회사 서버 그대로).\n${lines.join('\n')}\n\n확인하고 보낼 것만 [보내기]를 눌러 주세요. 결재함에도 있어요.`
     : '🚢 화물 상태가 바뀐 거래처가 있어요.';
+  await bumpAutoWork('shipNotice', drafts.length, AsyncStorage, now);
   await pushIncomingChat({ id: `ntc-${stamp}`, role: 'assistant', text: head + unl, createdAt: new Date(now).toISOString(), ...(drafts.length ? { drafts } : {}) });
   if (drafts.length) {
     try {

@@ -21,7 +21,7 @@ import {
   type TeamRoom,
   type TeamTask,
 } from './teamsText';
-import { readReportTally, readTeamLog } from './teamLog';
+import { readAutoTally, readReportTally, readTeamLog } from './teamLog';
 import { teamLevels, type TeamLevel } from './teamLevel';
 import { buildProgress, progressText, type AutoStates, type TeamProgress } from './teamProgress';
 import type { TeamMemberId } from './team';
@@ -153,8 +153,8 @@ export async function teamProgressNow(state: { tasks: Task[]; followups: Followu
   return buildProgress({ tasks: state.tasks, followups: state.followups, runs, autos, routines, now });
 }
 
-/** 지금의 팀별 레벨(보고서 누적 수 + 끝낸 할 일·회신). */
+/** 지금의 팀별 레벨(보고서 누적 수 + 끝낸 할 일·회신 + 자동 업무가 한 일). */
 export async function teamLevelsNow(state: { tasks: Task[]; followups: Followup[] }, now = Date.now()): Promise<Record<TeamMemberId, TeamLevel>> {
-  const [reports, runs] = await Promise.all([readReportTally(), readTeamLog()]);
-  return teamLevels({ reports, runs, tasks: state.tasks, followups: state.followups, now });
+  const [reports, runs, autos] = await Promise.all([readReportTally(), readTeamLog(), readAutoTally()]);
+  return teamLevels({ reports, autos, runs, tasks: state.tasks, followups: state.followups, now });
 }
