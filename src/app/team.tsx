@@ -4,9 +4,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Body, Card, Title } from '../components/ui';
 import { Markdown } from '../components/Markdown';
+import { TeamRoutineList } from '../components/TeamRoutineList';
 import { useStore } from '../lib/store';
 import { DIVISIONS, toolTrail } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
+import { routineById } from '../lib/teamRoutine';
 import { KIND_LABEL, progressLine, STATUS_LABEL, type TeamProgress } from '../lib/teamProgress';
 import { teamProgressNow } from '../lib/teams';
 import { useTheme } from '../lib/theme';
@@ -28,6 +30,11 @@ export default function Team() {
   const [progress, setProgress] = useState<TeamProgress[]>([]);
   const { state } = useStore();
   const { tasks, followups } = state;
+
+  const reload = useCallback(() => {
+    readTeamLog().then(setRuns);
+    teamProgressNow({ tasks, followups }).then(setProgress).catch(() => {});
+  }, [tasks, followups]);
 
   useFocusEffect(
     useCallback(() => {
@@ -61,13 +68,16 @@ export default function Team() {
                     <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18 }}>{progressLine(p)}</Text>
                     {isOpen ? (
                       <View style={{ marginTop: 4, gap: 2 }}>
-                        {p.autos.length ? (
+                        {p.autos.some((a) => !routineById(a.id)) ? (
                           <Text style={{ color: t.text, fontSize: 13, lineHeight: 19 }}>
-                            자동 업무: {p.autos.map((a) => `${a.on ? '✅' : '⏸️'} ${a.name}`).join('  ')}
+                            자동 업무:{' '}
+                            {p.autos
+                              .filter((a) => !routineById(a.id))
+                              .map((a) => `${a.on ? '✅' : '⏸️'} ${a.name}`)
+                              .join('  ')}
                           </Text>
-                        ) : (
-                          <Text style={{ color: t.subtext, fontSize: 13 }}>자동 업무 없음 — 도로시가 가동할 때만 일해요.</Text>
-                        )}
+                        ) : null}
+                        <TeamRoutineList team={p.id} onChanged={reload} />
                         {p.last ? (
                           <Text style={{ color: t.text, fontSize: 13, lineHeight: 19 }}>
                             최근 가동: {p.last.task}

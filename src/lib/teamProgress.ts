@@ -49,6 +49,8 @@ export type ProgressInput = {
   followups: { id: string; who: string; what: string; direction?: 'owe' | 'awaiting'; dueAt?: string; done?: boolean }[];
   runs: TeamRunEntry[];
   autos: AutoStates;
+  /** 팀 정기 업무(teamRoutine.ts) — 켜진 것은 자동 업무처럼 '일하는 중'으로 친다. */
+  routines?: { team: TeamMemberId; id: string; name: string; on: boolean }[];
   now: number;
 };
 export type LastRun = { at: string; task: string; ok: boolean; report: string };
@@ -57,7 +59,7 @@ export type TeamProgress = {
   name: string;
   emoji: string;
   division: string;
-  autos: { id: AutoJobId; name: string; on: boolean }[];
+  autos: { id: string; name: string; on: boolean }[];
   items: ProgressItem[];
   runs: number;
   last: LastRun | null;
@@ -90,7 +92,10 @@ export function buildProgress(input: ProgressInput): TeamProgress[] {
     mine.sort((a, z) => Date.parse(z.at) - Date.parse(a.at));
     const top = mine[0];
     const last: LastRun | null = top ? { at: top.at, task: firstLine(top.x.task), ok: top.x.ok, report: firstLine(top.x.text) } : null;
-    const autos = AUTO_JOBS.filter((a) => a.team === m.id).map((a) => ({ id: a.id, name: a.name, on: !!input.autos[a.id] }));
+    const autos = [
+      ...AUTO_JOBS.filter((a) => a.team === m.id).map((a) => ({ id: a.id as string, name: a.name as string, on: !!input.autos[a.id] })),
+      ...(input.routines ?? []).filter((r) => r.team === m.id).map((r) => ({ id: r.id, name: r.name, on: r.on })),
+    ];
     const its = items.get(m.id) ?? [];
     const recent = !!top && input.now - Date.parse(top.at) < DAY;
     const status: TeamProgress['status'] = recent || autos.some((a) => a.on) ? 'active' : its.length ? 'waiting' : 'idle';

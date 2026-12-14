@@ -142,6 +142,11 @@ export async function readAutoStates(): Promise<AutoStates> {
 
 /** 지금의 팀별 진행(화면·페이지 공용). */
 export async function teamProgressNow(state: { tasks: Task[]; followups: Followup[] }, now = Date.now()): Promise<TeamProgress[]> {
-  const [runs, autos] = await Promise.all([readTeamLog(), readAutoStates()]);
-  return buildProgress({ tasks: state.tasks, followups: state.followups, runs, autos, now });
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { ROUTINES, whenLabel }: typeof import('./teamRoutine') = require('./teamRoutine');
+  const { readRoutineOn }: typeof import('./teamRoutineTask') = require('./teamRoutineTask');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const [runs, autos, on] = await Promise.all([readTeamLog(), readAutoStates(), readRoutineOn()]);
+  const routines = ROUTINES.map((r) => ({ team: r.team, id: r.id, name: `정기: ${r.label}(${whenLabel(r.when)})`, on: !!on[r.id] }));
+  return buildProgress({ tasks: state.tasks, followups: state.followups, runs, autos, routines, now });
 }
