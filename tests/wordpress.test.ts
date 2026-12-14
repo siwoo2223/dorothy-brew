@@ -16,8 +16,10 @@ import {
   planSave,
   prepareNaverPaste,
   proposeWpPost,
+  publicGate,
   publicWarnings,
   runWpPublish,
+  warningKey,
   wpErrorText,
   wpPublish,
   wpTest,
@@ -73,6 +75,12 @@ test('사이트 주소: https만 받고 http·아이디 든 주소·?붙은 주�
     assert.ok('error' in normalizeSite(bad), bad);
   }
   assert.equal(hostOf('https://blog.example.test/x'), 'blog.example.test');
+  // 기기가 답에 적어 주는 모양과 맞춘다: 기본 포트 :443 은 떼고, 한글 주소는 받지 않는다(xn-- 모양은 받는다).
+  assert.deepEqual(normalizeSite('https://Blog.Example.test:443/blog/'), { site: 'https://blog.example.test/blog' });
+  assert.equal(hostOf('https://blog.example.test:443/wp-json/'), hostOf('https://blog.example.test/wp-json/'));
+  assert.equal(hostOf('https://blog.example.test:8443/'), 'blog.example.test:8443');
+  assert.ok('error' in normalizeSite('https://한글도메인.test'));
+  assert.deepEqual(normalizeSite('https://xn--bj0bj06e.test'), { site: 'https://xn--bj0bj06e.test' });
   assert.equal(hostOf('http://blog.example.test/x'), '');
   assert.equal(hostOf('https://blog.example.test@evil.test/'), '');
 });
@@ -129,6 +137,19 @@ test('마크다운 → HTML: 글 속 태그·스크립트·위험한 링크는 �
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   // 대화용 차트·그림 블록은 글에 넣지 않는다.
   assert.equal(mdToWpHtml('앞\n\n```chart\n{"a":1}\n```\n\n뒤'), '<p>앞</p>\n<p>뒤</p>');
+});
+
+test('마크다운 → HTML: 끊긴 번호 목록은 번호를 이어 가고, 맨 주소는 줄이지 않고 그대로 보인다', () => {
+  const html = mdToWpHtml('1. 서류 준비\n\n설명 문단\n\n2. 통관\n\n설명 문단\n\n3. 배송');
+  assert.ok(html.includes('<ol>\n<li>서류 준비\n</li></ol>'));
+  assert.ok(html.includes('<ol start="2">\n<li>통관\n</li></ol>'));
+  assert.ok(html.includes('<ol start="3">\n<li>배송\n</li></ol>'));
+  assert.ok(!mdToWpHtml('1. 하나\n2. 둘\n3. 셋').includes('start='));
+  const long = 'https://example.test/quote/philippines-sea-freight-2026-guide';
+  assert.ok(mdToWpHtml(`견적 문의: ${long}`).includes(`<a href="${long}" rel="noopener">${long}</a>`));
+  const map = 'https://maps.app.goo.gl/AbCdEf';
+  assert.ok(mdToWpHtml(`오시는 길 ${map}`).includes(`>${map}</a>`));
+  assert.ok(mdToWpHtml(`[견적 페이지](${long})`).includes(`<a href="${long}" rel="noopener">견적 페이지</a>`));
 });
 
 test('글 제목: 한 줄로, < > & 는 글자로 바꿔 보낸다', () => {
@@ -321,7 +342,10 @@ test('공개 뒤 서버가 준 글 주소가 우리 사이트가 아니면 쓰�
   assert.ok(!r2.ok && r2.postId === 6 && r2.message.includes('공개되지 않았어요'));
 });
 
-const gate = { otp: async () => null, neverShare: async () => ['가나푸드 단가'] };
+const SHOWN = { site: CREDS.site, user: CREDS.user };
+const gate = { otp: async () => null, neverShare: async () => ['가나푸드 단가'], names: async (): Promise<string[] | null> => [], shown: SHOWN };
+/** 카드가 '그래도'로 확인한 경고의 열쇠(코드 + 걸린 내용). */
+const ack = (code: 'NEVER_SHARE' | 'OTHER_CUSTOMER' | 'NAMES_UNCHECKED', ...spans: string[]) => warningKey({ code, spans });
 
 test('공개 글 검사: 안 보낼 것·거래처 이름이 있으면 워드프레스에 아무것도 보내지 않는다 — 카드에서 확인한 것만 통과', async () => {
   const leak: WpPostAction = { ...post('g1'), text: '이번 항차 마진은 30%이고 가나푸드 단가는 비밀이에요. 자세한 내용은 아래에.', names: ['다나상사'] };
@@ -335,12 +359,12 @@ test('공개 글 검사: 안 보낼 것·거래처 이름이 있으면 워드프
   assert.equal(f.calls.length, 0);
   // 거래처 이름(카드가 받아 둔 것 + 이 폰 자료에서 뽑은 것).
   const named: WpPostAction = { ...post('g2'), text: '지난달 다나상사와 라마 트레이딩 화물을 같이 실었어요. 포장은 이렇게 해요.', names: ['다나상사'] };
-  const r2 = await runWpPublish(named, 'publish', ['NEVER_SHARE'], CREDS, { ...deps, names: ['라마 트레이딩'] });
+  const r2 = await runWpPublish(named, 'publish', [ack('NEVER_SHARE', '마진', '가나푸드 단가')], CREDS, { ...deps, names: async () => ['라마 트레이딩'] });
   assert.ok(!r2.ok && r2.message.includes('다나상사') && r2.message.includes('라마 트레이딩'));
   assert.equal(f.calls.length, 0);
   assert.deepEqual(publicWarnings('제목', named.text, { names: ['다나상사', '가', 'AB'] }).map((w) => [w.code, w.level]), [['OTHER_CUSTOMER', 'red']]);
   // 사장님이 카드에서 '그래도'로 확인한 경고만 지난다.
-  const ok = await runWpPublish(named, 'publish', ['OTHER_CUSTOMER'], CREDS, { ...deps, names: ['라마 트레이딩'] });
+  const ok = await runWpPublish(named, 'publish', [ack('OTHER_CUSTOMER', '다나상사', '라마 트레이딩')], CREDS, { ...deps, names: async () => ['라마 트레이딩'] });
   assert.equal(ok.ok, true);
 });
 
@@ -348,12 +372,115 @@ test('공개 글 검사: 인증번호·앱 비밀번호가 든 글, 빈 제목·
   const f = fake(ROOT);
   const deps = { fetch: f.fetch, ledger: memLedger(), now: () => NOW, ...gate };
   const otp = await runWpPublish(post('o'), 'publish', [], CREDS, { ...deps, otp: async () => '인증번호는 보낼 수 없어요.' });
-  assert.ok(!otp.ok && otp.message === '인증번호는 보낼 수 없어요.');
+  // 인증번호 검사가 돌려준 글(모델에게 하는 말)은 그대로 옮기지 않고, 블로그 글에 맞는 말로 바꾼다.
+  assert.ok(!otp.ok && otp.message.startsWith('글에 인증번호로 보이는 숫자가 있어서 올리지 않았어요') && otp.message.includes('[고치기]') && !otp.message.includes('보낼 수 없어요'));
+  const otpNaver = await prepareNaverPaste(post('on'), [], { ...gate, otp: async () => '보내지 않았어요: … 사장님께 이 사실만 짧게 알리세요.' });
+  assert.ok(!otpNaver.ok && otpNaver.message.includes('복사하지 않았어요') && !otpNaver.message.includes('알리세요') && !otpNaver.message.includes('보내지'));
   const pw = await runWpPublish({ ...post('p'), text: `접속 정보는 ${PASSWORD} 이에요. 잘 보관하세요.` }, 'draft', [], CREDS, deps);
   assert.ok(!pw.ok && pw.message.includes('앱 비밀번호가 들어 있어요') && !pw.message.includes('abcd'));
   assert.equal((await runWpPublish({ ...post('e'), title: '  ' }, 'publish', [], CREDS, deps)).ok, false);
   assert.equal((await runWpPublish({ ...post('e2'), text: ' ' }, 'publish', [], CREDS, deps)).ok, false);
   assert.equal(f.calls.length, 0);
+});
+
+test('거래처 이름 검사는 누를 때 받아 온 회사 목록으로 한다 — 목록을 못 받았으면 조용히 지나가지 않고, 확인받아야만 올라간다', async () => {
+  const f = fake(ROOT, { status: 201, body: { id: 1 } }, { status: 200, body: { id: 1, status: 'publish', link: 'https://blog.example.test/1/' } });
+  const deps = { fetch: f.fetch, ledger: memLedger(), now: () => NOW, ...gate };
+  // 회사 목록에만 있는 이름(이 폰 자료에는 없음): 누를 때 받아 온 목록으로 잡는다.
+  const named: WpPostAction = { ...post('nm1'), text: '지난달 사하라 무역 화물을 이렇게 포장해서 보냈어요. 사진은 아래에 있어요.' };
+  const hit = await runWpPublish(named, 'publish', [], CREDS, { ...deps, names: async () => ['사하라 무역'] });
+  assert.ok(!hit.ok && hit.message.includes('사하라 무역'));
+  // 목록을 못 받음(null)·받다가 오류: 검사를 못 했다고 알리고 올리지 않는다.
+  for (const names of [async () => null, async () => Promise.reject(new Error('server down'))]) {
+    const r = await runWpPublish(named, 'publish', [], CREDS, { ...deps, names });
+    assert.ok(!r.ok && r.message.includes('거래처 목록을 받지 못해서'));
+    assert.ok(!(await prepareNaverPaste(named, [], { ...gate, names })).ok);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(publicWarnings('제목', named.text, { namesUnchecked: true }).map((w) => [w.code, w.level]), [['NAMES_UNCHECKED', 'red']]);
+  // 사장님이 '이름 검사를 못 했다'는 경고를 보고 한 번 더 눌렀을 때만 올라간다.
+  assert.equal((await runWpPublish(named, 'publish', [ack('NAMES_UNCHECKED')], CREDS, { ...deps, names: async () => null })).ok, true);
+});
+
+test('확인은 본 내용에만 통한다: 같은 종류의 경고라도 새 이름·새 단어가 생기면 다시 확인받는다', async () => {
+  const text = '지난달 다나상사와 라마 트레이딩 화물을 같이 실었어요. 포장은 이렇게 해요.';
+  const sawOne = [ack('OTHER_CUSTOMER', '다나상사')];
+  const deps = { ...gate, names: async () => ['다나상사', '라마 트레이딩'] };
+  const r = await publicGate({ title: '제목', text }, sawOne, deps);
+  assert.ok(r && r.includes('라마 트레이딩'));
+  assert.equal(await publicGate({ title: '제목', text }, [ack('OTHER_CUSTOMER', '라마 트레이딩', '다나상사')], deps), null);
+  // 코드만 넘기는 옛 방식으로는 지나가지 못한다.
+  assert.ok(await publicGate({ title: '제목', text }, ['OTHER_CUSTOMER'], deps));
+  assert.ok(await publicGate({ title: '제목', text: '우리 원가와 마진 이야기예요. 자세한 표는 아래에 있어요.' }, [ack('NEVER_SHARE', '원가')], gate));
+});
+
+test('올라갈 곳: 카드에 보인 사이트·계정이 저장된 연결과 다르면 워드프레스에 아무것도 보내지 않는다', async () => {
+  const f = fake(ROOT, { status: 201, body: { id: 1 } }, { status: 200, body: { id: 1, status: 'publish', link: 'https://blog.example.test/1/' } });
+  const deps = { fetch: f.fetch, ledger: memLedger(), now: () => NOW, ...gate };
+  for (const shown of [null, { site: 'https://test-site.example.test', user: 'writer' }, { site: CREDS.site, user: 'someone-else' }, { site: `${CREDS.site}/blog`, user: 'writer' }]) {
+    const r = await runWpPublish(post('dest'), 'publish', [], CREDS, { ...deps, shown });
+    assert.ok(!r.ok && r.message.includes('연결이 카드에 보인 것과 달라졌어요') && r.message.includes('(올리지 않음)'));
+    assert.equal((await runWpPublish(post('dest'), 'draft', [], CREDS, { ...deps, shown })).ok, false);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal((await runWpPublish(post('dest'), 'publish', [], CREDS, deps)).ok, true);
+  // 카드는 화면에 돌아올 때와 누를 때마다 연결을 다시 읽고, 누를 때 보인 것을 그대로 넘긴다.
+  const card = readFileSync(new URL('../src/components/WpPostCard.tsx', import.meta.url), 'utf8');
+  assert.ok(card.includes('useFocusEffect('));
+  assert.ok(/now\.site !== info\?\.site \|\| now\.user !== info\?\.user/.test(card));
+  assert.ok(card.includes('shown: now ? { site: now.site, user: now.user } : null'));
+  // 올라갈 곳 줄은 경로까지 보인다(같은 호스트의 다른 워드프레스와 구별).
+  const wiring = readFileSync(new URL('../src/lib/wordpress.ts', import.meta.url), 'utf8');
+  assert.ok(wiring.includes("info.site.replace(/^https:\\/\\//i, '')"));
+});
+
+test('고친 제목으로 다시 눌러도 먼저 올라간 초안(처음 보낸 제목)을 찾아 그 글을 고쳐 쓴다 — 두 번째 글을 만들지 않는다', async () => {
+  const ledger = memLedger();
+  const a = post('retitle', '처음 제목');
+  await wpPublish(a, 'publish', CREDS, { fetch: fake(ROOT, 'timeout').fetch, ledger, now: () => NOW });
+  const f = fake(ROOT, { status: 200, body: [{ id: 41, title: { raw: '처음 제목' }, date_gmt: '2026-12-14T01:00:05' }] }, { status: 200, body: { id: 41, status: 'publish', link: 'https://blog.example.test/?p=41' } });
+  const r = await wpPublish({ ...a, title: '고친 제목' }, 'publish', CREDS, { fetch: f.fetch, ledger, now: () => NOW + 60_000 });
+  assert.ok(r.ok && r.postId === 41 && r.reused);
+  assert.deepEqual(posts(f.calls).map((c) => [c.url, c.body?.title]), [['https://blog.example.test/wp-json/wp/v2/posts/41', '고친 제목']]);
+});
+
+test('만들기 요청 뒤 5xx·읽지 못한 답: 안 올라갔다고 말하지 않는다. 분명한 거절(4xx)과 보내기 전 실패만 (올리지 않음)', async () => {
+  for (const answer of [{ status: 504, body: null }, { status: 500, body: { code: 'internal_server_error' } }, { status: 200, body: null }]) {
+    const ledger = memLedger();
+    const r = await wpPublish(post('unsure'), 'draft', CREDS, { fetch: fake(ROOT, answer).fetch, ledger, now: () => NOW });
+    assert.ok(!r.ok && r.maybeDraft && r.message.includes('확인하지 못했어요') && !r.message.includes('(올리지 않음)'));
+    assert.equal(ledger.all()[0].postId, undefined);
+  }
+  const denied = await wpPublish(post('denied'), 'draft', CREDS, { fetch: fake(ROOT, { status: 403, body: { code: 'rest_cannot_create' } }).fetch, ledger: memLedger(), now: () => NOW });
+  assert.ok(!denied.ok && !denied.maybeDraft && denied.message.endsWith('(올리지 않음)'));
+  const before = await wpPublish(post('before'), 'draft', CREDS, { fetch: fake({ status: 503, body: null }).fetch, ledger: memLedger(), now: () => NOW });
+  assert.ok(!before.ok && !before.maybeDraft && before.message.endsWith('(올리지 않음)'));
+});
+
+test('이어 쓰려던 초안이 워드프레스에서 지워졌으면: 기록을 지우고 알린다 — 다음에 누르면 새 글', async () => {
+  const ledger = memLedger();
+  const a = post('gone');
+  await wpPublish(a, 'draft', CREDS, { fetch: fake(ROOT, { status: 201, body: { id: 9, status: 'draft' } }).fetch, ledger, now: () => NOW });
+  assert.equal(ledger.all()[0].postId, 9);
+  const r = await wpPublish(a, 'publish', CREDS, { fetch: fake(ROOT, { status: 404, body: { code: 'rest_post_invalid_id' } }).fetch, ledger, now: () => NOW + 1000 });
+  assert.ok(!r.ok && r.gone && r.postId === undefined && r.message.includes('지워져 있어요') && !r.message.includes('REST API') && !r.message.includes('초안으로 올라가 있어요'));
+  assert.deepEqual(ledger.all(), []);
+  const f = fake(ROOT, { status: 201, body: { id: 10, status: 'draft' } }, { status: 200, body: { id: 10, status: 'publish', link: 'https://blog.example.test/10/' } });
+  const again = await wpPublish(a, 'publish', CREDS, { fetch: f.fetch, ledger, now: () => NOW + 2000 });
+  assert.ok(again.ok && again.postId === 10 && !again.reused);
+});
+
+test('카드 두 장을 같이 올려도 장부의 서로의 줄을 덮어쓰지 않는다', async () => {
+  const ledger = memLedger();
+  let next = 100;
+  const fetch: WpFetch = async (_url, init) => {
+    await new Promise((r) => setTimeout(r, init.method === 'GET' ? 1 : 3));
+    return { status: 200, json: async () => (init.method === 'GET' ? { namespaces: ['wp/v2'] } : { id: next++, status: 'draft' }) };
+  };
+  const deps = { fetch, ledger, now: () => NOW };
+  const [r1, r2] = await Promise.all([wpPublish(post('two-a', '첫째 글'), 'draft', CREDS, deps), wpPublish(post('two-b', '둘째 글'), 'draft', CREDS, deps)]);
+  assert.ok(r1.ok && r2.ok);
+  assert.deepEqual(ledger.all().map((e) => [e.cardId, e.postId]).sort(), [['two-a', r1.ok && r1.postId], ['two-b', r2.ok && r2.postId]]);
 });
 
 test('네이버 블로그 붙여넣기: 같은 검사를 지난 글만, 첫 줄 제목 + 기호 뺀 본문. 네이버 글쓰기 주소만 돌려준다', async () => {
@@ -366,7 +493,10 @@ test('네이버 블로그 붙여넣기: 같은 검사를 지난 글만, 첫 줄 
   assert.equal(naverPasteText('# 제목', '**굵게**'), '제목\n\n굵게');
   const blocked = await prepareNaverPaste({ ...post('n2'), text: '우리 원가는 이렇게 계산해요. 자세한 표는 아래에 있어요.' }, [], gate);
   assert.ok(!blocked.ok && blocked.message.startsWith('복사하지 않았어요') && blocked.message.includes('원가'));
-  assert.equal((await prepareNaverPaste({ ...post('n3'), text: '우리 원가는 이렇게 계산해요. 자세한 표는 아래에 있어요.' }, ['NEVER_SHARE'], gate)).ok, true);
+  assert.equal((await prepareNaverPaste({ ...post('n3'), text: '우리 원가는 이렇게 계산해요. 자세한 표는 아래에 있어요.' }, [ack('NEVER_SHARE', '원가')], gate)).ok, true);
+  // 본문 첫 줄이 제목과 같은 '# 제목'이면 제목이 두 번 들어가지 않는다.
+  assert.equal(naverPasteText('필리핀 배송 가이드', '# 필리핀 배송 가이드\n\n소개 글입니다'), '필리핀 배송 가이드\n\n소개 글입니다');
+  assert.equal(naverPasteText('필리핀 배송 가이드', '# 다른 소제목\n\n소개 글입니다'), '필리핀 배송 가이드\n\n다른 소제목\n\n소개 글입니다');
 });
 
 test('[연결 테스트]: 글은 만들지 않고 주소 → 로그인 → 권한만 본다', async () => {

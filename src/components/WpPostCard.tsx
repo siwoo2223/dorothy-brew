@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { Input } from './ui';
@@ -6,11 +7,21 @@ import { otpBlocked } from '../lib/assistant';
 import { companyConfigured } from '../lib/company';
 import { companyReceivables } from '../lib/homeSummary';
 import { getNeverShare } from '../lib/neverShare';
-import { unackedRed } from '../lib/sendCheck';
 import { useTheme } from '../lib/theme';
-import { getWpInfo, naverPaste, publicWarnings, publishWpPost, wpDestination, type WpInfo, type WpMode, type WpPostAction, type WpResult } from '../lib/wordpress';
+import { getWpInfo, naverPaste, publicWarnings, publishWpPost, unackedPublic, warningKey, wpDestination, type WpInfo, type WpMode, type WpPostAction, type WpResult } from '../lib/wordpress';
 
 type Busy = '' | WpMode | 'naver';
+/** 워드프레스에 남은 글: draft = 초안이 올라가 있음, maybe = 올라갔는지 확인 못 함. */
+export type WpLeft = 'draft' | 'maybe';
+
+const NAMES_TIMEOUT_MS = 8000;
+
+/** 회사 거래처 이름을 지금 받아 온다. 회사 연결이 없으면 [](볼 목록이 없음), 못 받으면 null(검사 못 함 → 카드에 빨간 경고). */
+async function loadCompanyNames(): Promise<string[] | null> {
+  if (!companyConfigured()) return [];
+  const r = await Promise.race([companyReceivables(), new Promise<null>((res) => setTimeout(() => res(null), NAMES_TIMEOUT_MS))]).catch(() => null);
+  return r && r.kind === 'ok' ? r.data.customers.flatMap((c) => [c.name, c.nameEn]).filter((n): n is string => !!n) : null;
+}
 
 /** 📋 클립보드에 복사. 클립보드 모듈이 없는 옛 빌드면 false → 공유창으로 대신한다. */
 async function copy(text: string): Promise<boolean> {
@@ -36,7 +47,8 @@ export function WpPostCard({
   onNaver,
 }: {
   action: WpPostAction;
-  onCancel: (a: WpPostAction) => void;
+  /** left = 워드프레스에 글이 남아 있을 때(그때는 '올리지 않음'이라고 적으면 안 된다). */
+  onCancel: (a: WpPostAction, left?: WpLeft) => void;
   /** 워드프레스에 올리기가 끝났을 때(성공·실패 모두 — 대화에 한 줄 남기기). */
   onDone?: (a: WpPostAction, mode: WpMode, r: WpResult) => void;
   /** 글을 복사하고 네이버 글쓰기 화면을 열었을 때. */
@@ -54,52 +66,77 @@ export function WpPostCard({
   const [cancelled, setCancelled] = useState(false);
   const [info, setInfo] = useState<WpInfo | null>(null);
   const [neverShare, setNeverShareList] = useState<string[]>([]);
-  const [customers, setCustomers] = useState<string[]>([]);
-  // 빨간 경고를 본 그때의 코드들. 고쳐서 경고가 바뀌면 다시 처음부터.
+  // 회사 거래처 이름: undefined = 받는 중, null = 못 받음(이름 검사를 못 했다는 빨간 경고), 배열 = 받은 이름.
+  const [customers, setCustomers] = useState<string[] | null | undefined>(undefined);
+  // 빨간 경고를 확인한 그때의 경고 내용 + 글. 경고에 걸린 이름·단어가 달라지거나 글을 고치면 다시 처음부터.
   const [armedFor, setArmedFor] = useState('');
+  const [left, setLeft] = useState<WpLeft | ''>('');
 
-  useEffect(() => {
-    let alive = true;
-    getWpInfo().then((i) => alive && setInfo(i)).catch(() => {});
-    getNeverShare().then((l) => alive && setNeverShareList(l)).catch(() => {});
-    // 거래처 이름: 회사 서버 미수 목록에서(못 받으면 이 폰 자료에서 뽑은 이름만 본다).
-    if (companyConfigured()) {
-      companyReceivables()
-        .then((r) => alive && r.kind === 'ok' && setCustomers(r.data.customers.flatMap((c) => [c.name, c.nameEn]).filter((n): n is string => !!n)))
-        .catch(() => {});
-    }
-    return () => {
-      alive = false;
-    };
+  /** 올라갈 곳(저장된 연결)·안 보낼 것·거래처 이름을 지금 것으로 다시 읽는다. 화면에 돌아올 때와 버튼을 누를 때마다. */
+  const refresh = useCallback(async () => {
+    // 하나씩 오는 대로 화면에 반영한다(회사 서버가 느려도 '올라갈 곳'은 바로 보이게).
+    const now = getWpInfo().catch(() => null);
+    const share = getNeverShare().catch(() => [] as string[]);
+    const company = loadCompanyNames().catch(() => null);
+    now.then(setInfo);
+    share.then(setNeverShareList);
+    company.then(setCustomers);
+    return [await now, await share, await company] as const;
   }, []);
+  // 설정에서 연결을 바꾸거나 새로 연결하고 돌아오면 '올라갈 곳'과 버튼이 지금 연결을 따라간다.
+  useFocusEffect(
+    useCallback(() => {
+      refresh().catch(() => {});
+    }, [refresh]),
+  );
 
-  const names = useMemo(() => [...(action.names ?? []), ...customers], [action.names, customers]);
-  const warnings = useMemo(() => publicWarnings(title, text, { neverShare, names }), [title, text, neverShare, names]);
-  const red = unackedRed(warnings, []);
-  const redKey = red.map((w) => w.code).join(',');
-  const armed = !!redKey && armedFor === redKey;
+  const armKey = (red: ReturnType<typeof unackedPublic>, ti: string, tx: string) => `${red.map(warningKey).join(',')}\n${ti}\n${tx}`;
+  const names = useMemo(() => [...(action.names ?? []), ...(customers ?? [])], [action.names, customers]);
+  const warnings = useMemo(() => publicWarnings(title, text, { neverShare, names, namesUnchecked: customers === null }), [title, text, neverShare, names, customers]);
+  const red = unackedPublic(warnings, []);
+  const armed = red.length > 0 && armedFor === armKey(red, title, text);
   const current = (): WpPostAction => ({ ...action, title: title.trim(), text: text.trim() });
   const published = result?.mode === 'publish';
 
-  /** 빨간 경고가 있으면 첫 누름은 확인만 시킨다. 통과면 true. */
-  const cleared = () => {
-    if (busy || !text.trim() || !title.trim()) return false;
-    if (red.length && !armed) {
-      setArmedFor(redKey);
-      return false;
+  /**
+   * 누를 때마다: 연결·이름 목록을 새로 읽고 그걸로 다시 검사한다(카드를 띄울 때 받아 둔 것만 믿지 않는다).
+   * 올라갈 곳이 카드에 보이던 것과 달라졌거나, 확인받지 않은 빨간 경고가 있으면 이번 누름은 확인만 시키고 null.
+   */
+  const check = async (toWordPress: boolean) => {
+    const [now, share, company] = await refresh();
+    if (toWordPress && (!now?.connected || now.site !== info?.site || now.user !== info?.user)) {
+      setArmedFor('');
+      setError("워드프레스 연결이 바뀌었어요. 위 '올라갈 곳'을 다시 확인하고 눌러 주세요. (올리지 않음)");
+      return null;
     }
-    return true;
+    const fresh = unackedPublic(publicWarnings(title, text, { neverShare: share, names: [...(action.names ?? []), ...(company ?? [])], namesUnchecked: company === null }), []);
+    if (fresh.length && armedFor !== armKey(fresh, title, text)) {
+      setArmedFor(armKey(fresh, title, text));
+      return null;
+    }
+    return { acked: fresh.map(warningKey), shown: now ? { site: now.site, user: now.user } : null, names: async () => company, otp: otpBlocked };
   };
 
   const publish = async (mode: WpMode) => {
-    if (!cleared()) return;
+    if (busy || !text.trim() || !title.trim()) return;
     setBusy(mode);
     setError('');
     try {
+      const opts = await check(true);
+      if (!opts) return;
       const a = current();
-      const r = await publishWpPost(a, mode, { acked: red.map((w) => w.code), names: customers, otp: otpBlocked });
-      if (r.ok) setResult(r);
-      else setError(r.message);
+      const r = await publishWpPost(a, mode, opts);
+      if (r.ok) {
+        setResult(r);
+        setLeft('');
+      } else {
+        setError(r.message);
+        if (r.gone) {
+          setResult(null);
+          setLeft('');
+        } else if (r.postId) setLeft('draft');
+        else if (r.maybeDraft) setLeft((l) => l || 'maybe');
+      }
       onDone?.(a, mode, r);
     } catch {
       setError('올리지 못했어요. 잠시 뒤 다시 해 주세요.');
@@ -109,12 +146,14 @@ export function WpPostCard({
   };
 
   const toNaver = async () => {
-    if (!cleared()) return;
+    if (busy || !text.trim() || !title.trim()) return;
     setBusy('naver');
     setError('');
     try {
+      const opts = await check(false);
+      if (!opts) return;
       const a = current();
-      const r = await naverPaste(a, { acked: red.map((w) => w.code), names: customers, otp: otpBlocked });
+      const r = await naverPaste(a, opts);
       if (!r.ok) {
         setError(r.message);
         return;
@@ -136,7 +175,7 @@ export function WpPostCard({
 
   const cancel = () => {
     setCancelled(true);
-    onCancel(action);
+    onCancel(action, left || undefined);
   };
 
   if (cancelled) return null;
@@ -187,7 +226,7 @@ export function WpPostCard({
         </>
       )}
       {warnings.map((w) => (
-        <View key={w.code} style={[styles.warn, { borderColor: w.level === 'red' ? t.danger : t.border, backgroundColor: t.bg }]}>
+        <View key={warningKey(w)} style={[styles.warn, { borderColor: w.level === 'red' ? t.danger : t.border, backgroundColor: t.bg }]}>
           <Text style={{ color: w.level === 'red' ? t.danger : t.text, fontSize: 13, lineHeight: 19, fontWeight: w.level === 'red' ? '700' : '400' }}>
             {w.level === 'red' ? '⚠️ ' : '💡 '}
             {w.text}
@@ -215,7 +254,7 @@ export function WpPostCard({
       {!published && (
         <View style={styles.row}>
           {btn(editing ? '다 고쳤어요' : '고치기', () => setEditing((e) => !e), 'ghost')}
-          {!result && btn('취소', cancel, 'ghost')}
+          {!result && btn(left ? '닫기' : '취소', cancel, 'ghost')}
         </View>
       )}
       <Text style={{ color: t.subtext, fontSize: 11 }}>

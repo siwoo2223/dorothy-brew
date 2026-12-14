@@ -10,7 +10,6 @@ import { Platform } from 'react-native';
 
 import { getNeverShare } from './neverShare';
 import {
-  hostOf,
   planSave,
   prepareNaverPaste,
   runWpPublish,
@@ -25,7 +24,7 @@ import {
 } from './wordpressLogic';
 
 export type { WpMode, WpPostAction, WpResult, WpTestResult } from './wordpressLogic';
-export { NAVER_WRITE_URL, proposeWpPost, publicWarnings } from './wordpressLogic';
+export { NAVER_WRITE_URL, proposeWpPost, publicWarnings, unackedPublic, warningKey } from './wordpressLogic';
 
 const SITE_KEY = 'dorothy.wpSite';
 const USER_KEY = 'dorothy.wpUser';
@@ -67,22 +66,35 @@ export async function saveWp(input: { site: string; user: string; password: stri
   const prev = await readCreds();
   const plan = planSave({ site: prev.site, hasPassword: !!prev.password }, input);
   if (!plan.ok) return plan.error;
-  await AsyncStorage.setItem(SITE_KEY, plan.site);
-  await AsyncStorage.setItem(USER_KEY, plan.user);
-  if (plan.password) {
-    if (Platform.OS === 'web') await AsyncStorage.setItem(PASS_KEY, plan.password);
-    else await SecureStore.setItemAsync(PASS_KEY, plan.password);
+  // 순서가 중요하다: 새 비밀번호를 받았으면 예전 비밀번호를 먼저 지우고 → 주소·이름 → 새 비밀번호.
+  // 중간에 실패해도 '새 주소 + 예전 비밀번호'로 남지 않는다(실패하면 비밀번호를 지워 연결 안 됨으로 둔다).
+  try {
+    if (plan.password) await removePassword();
+    await AsyncStorage.setItem(SITE_KEY, plan.site);
+    await AsyncStorage.setItem(USER_KEY, plan.user);
+    if (plan.password) {
+      if (Platform.OS === 'web') await AsyncStorage.setItem(PASS_KEY, plan.password);
+      else await SecureStore.setItemAsync(PASS_KEY, plan.password);
+    }
+  } catch {
+    await removePassword().catch(() => {});
+    cache = null;
+    return '저장하다가 멈췄어요. 안전하게 앱 비밀번호를 지워 두었으니, 주소·사용자 이름·앱 비밀번호를 다시 넣고 저장해 주세요.';
   }
   cache = { site: plan.site, user: plan.user, password: plan.password ?? prev.password };
   return null;
+}
+
+async function removePassword(): Promise<void> {
+  if (Platform.OS === 'web') await AsyncStorage.removeItem(PASS_KEY);
+  else await SecureStore.deleteItemAsync(PASS_KEY);
 }
 
 /** 연결 끊기: 주소·사용자 이름·앱 비밀번호를 이 기기에서 지운다(이미 올린 글은 그대로). */
 export async function disconnectWp(): Promise<void> {
   cache = { site: '', user: '', password: '' };
   await AsyncStorage.multiRemove([SITE_KEY, USER_KEY]);
-  if (Platform.OS === 'web') await AsyncStorage.removeItem(PASS_KEY);
-  else await SecureStore.deleteItemAsync(PASS_KEY);
+  await removePassword();
 }
 
 // 기기에서는 expo/fetch 를 쓴다: redirect 'manual' 을 지켜서, 주소가 다른 곳으로 넘겨도 따라가지 않는다.
@@ -110,17 +122,17 @@ export async function testWp(): Promise<WpTestResult> {
 }
 
 export type PublishOpts = {
-  /** 카드에서 '그래도'로 확인한 빨간 경고 코드. */
+  /** 카드에서 '그래도'로 확인한 빨간 경고(warningKey — 코드 + 걸린 내용). */
   acked?: readonly string[];
-  /** 카드가 받아 둔 거래처 이름(공개 글에 있으면 경고). */
-  names?: readonly string[];
+  /** 회사 거래처 이름을 지금 받아 온다(공개 글에 있으면 경고). null = 못 받음 → 확인받아야 올라간다. */
+  names: () => Promise<readonly string[] | null>;
   /** 인증번호 검사(assistant.otpBlocked — 이 파일이 assistant 를 불러오면 서로 물려서 카드가 넘겨준다). */
   otp: (text: string) => Promise<string | null>;
 };
 
 /** 카드의 [게시](publish)·[초안으로만 올리기](draft). 사장님이 누른 그때만 부른다. */
-export async function publishWpPost(a: WpPostAction, mode: WpMode, opts: PublishOpts): Promise<WpResult> {
-  return runWpPublish(a, mode, opts.acked, await connectedCreds(), { fetch: wpFetch, ledger, now: () => Date.now(), otp: opts.otp, neverShare: getNeverShare, names: opts.names });
+export async function publishWpPost(a: WpPostAction, mode: WpMode, opts: PublishOpts & { /** 누를 때 카드에 보인 올라갈 곳 — 저장된 연결과 다르면 올리지 않는다. */ shown: { site: string; user: string } | null }): Promise<WpResult> {
+  return runWpPublish(a, mode, opts.acked, await connectedCreds(), { fetch: wpFetch, ledger, now: () => Date.now(), otp: opts.otp, neverShare: getNeverShare, names: opts.names, shown: opts.shown });
 }
 
 /** 카드의 [네이버 블로그에 붙여넣기]: 검사를 지난 글만 돌려준다(복사와 글쓰기 화면 열기는 카드가, 게시는 사장님이 네이버에서). */
@@ -128,8 +140,8 @@ export async function naverPaste(a: WpPostAction, opts: PublishOpts) {
   return prepareNaverPaste(a, opts.acked, { otp: opts.otp, neverShare: getNeverShare, names: opts.names, secret: (await readCreds()).password });
 }
 
-/** 카드의 '올라갈 곳' 한 줄(비밀번호는 넣지 않는다). */
+/** 카드의 '올라갈 곳' 한 줄(비밀번호는 넣지 않는다). 같은 호스트의 다른 워드프레스(/blog, /shop)와 헷갈리지 않게 경로까지 보인다. */
 export function wpDestination(info: WpInfo | null): string {
   if (!info || !info.connected) return '워드프레스: 아직 연결 안 됨 (설정 → 📝 워드프레스 연결)';
-  return `워드프레스 · ${hostOf(info.site) || info.site} (계정 ${info.user})`;
+  return `워드프레스 · ${info.site.replace(/^https:\/\//i, '')} (계정 ${info.user})`;
 }
