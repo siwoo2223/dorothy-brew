@@ -338,7 +338,11 @@ async function backgroundOrderRelay(): Promise<void> {
   const assistant: typeof import('./assistant') = require('./assistant');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const task: typeof import('./orderRelayTask') = require('./orderRelayTask');
-  await task.runOrderRelays((system, user, max) => assistant.quickHaiku({ apiKey, workspaceId, model: 'haiku' } as AppState, system, user, max));
+  const st = { apiKey, workspaceId, model: 'haiku' } as AppState;
+  await task.runOrderRelays({
+    ask: (system, user, max) => assistant.quickHaiku(st, system, user, max),
+    see: (system, content, max) => assistant.quickVision(st, system, content as never, max),
+  });
 }
 
 async function runProactiveCheck(): Promise<void> {

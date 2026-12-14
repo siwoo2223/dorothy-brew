@@ -2,7 +2,8 @@
  * 정기 주문 전달: 정해진 요일에 한 카톡 방(예: 킹스푸드)에 올라오는 주문 글을 읽어, 품목·수량만 정리해 다른 방
  * (예: 서울우유 김포대리점)으로 보낸다. 순수 계산 — 메시지 읽기·AI·보내기·저장은 orderRelayTask.ts.
  *
- * - AI는 품목·수량만 뽑는다. 뽑은 수량 숫자가 원문에 그대로 없으면 '확인 필요'로 표시하고 절대 바로 보내지 않는다.
+ * - 주문이 표 사진(거래처별 칸 + TOTAL)으로 오면 사진을 읽어 품목별 TOTAL만 보낸다. 칸 합이 TOTAL과 다르면 '확인 필요'.
+ * - 글로 오면 AI는 품목·수량만 뽑는다. 뽑은 수량 숫자가 원문에 그대로 없으면 '확인 필요'로 표시하고 절대 바로 보내지 않는다.
  * - 주문 글이 다 올라왔는지 보려고, 그 방의 마지막 메시지가 20분 지난 뒤에 정리한다(추가·수정 글까지 반영).
  * - 한 주에 한 번만(마닐라 기준 그 요일).
  */
@@ -24,7 +25,7 @@ export type OrderRelay = {
 };
 
 /** 사장님이 처음 부탁한 것: 월요일 킹스푸드 우유 주문 → 서울우유 김포대리점(결재함 확인부터). */
-export const PRESET_RELAY: OrderRelay = { id: 'kings-milk', on: true, from: '킹스푸드', to: '서울우유 김포대리점', weekday: 1, label: '우유 주문', mode: 'confirm' };
+export const PRESET_RELAY: OrderRelay = { id: 'kings-milk', on: true, from: '킹스푸드', to: '서울우유-김포대리점', weekday: 1, label: '우유 주문', mode: 'confirm' };
 export const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 export const SETTLE_MS = 20 * 60_000;
 const OFF = 8 * 3600_000;
@@ -115,3 +116,56 @@ export const orderSystem = (r: Pick<OrderRelay, 'from' | 'label'>) => `너는 �
 - 나중 메시지가 앞 주문을 고치거나 더하면(예: "우유 5개 추가요", "저지방은 빼 주세요") 최종 수량으로 반영한다.
 - 가격·금액·인사·잡담은 넣지 않는다. 수량은 원문의 숫자 그대로 쓰고 지어내지 않는다. 주문이 없으면 {"items":[]}.
 - JSON만 출력.`;
+
+// ───────────── 표 사진(선주문 내역) ─────────────
+export type TableRow = { name: string; cells: number[]; total: number | null };
+export type OrderTable = { title: string; rows: TableRow[] };
+
+export const tableSystem = (r: Pick<OrderRelay, 'from' | 'label'>) => `너는 주문표 읽기 비서다. "${r.from}"에서 온 ${r.label} 표 사진을 읽어 JSON으로 낸다.
+- 표: 맨 왼쪽 칸이 품목(목록), 가운데 칸들이 거래처별 수량, 맨 오른쪽이 TOTAL(합계).
+- 출력: {"title":"표 위 제목 그대로(예: 12월17일 선주문 내역), 없으면 빈칸","rows":[{"name":"품목 이름 그대로","cells":[가운데 거래처 칸의 숫자들, 빈칸은 넣지 않음],"total":TOTAL 칸 숫자(없으면 null)}]}
+- 숫자는 보이는 그대로. 흐리거나 안 보이면 지어내지 말고 그 칸은 빼고, 그 품목은 total을 null로.
+- 주문표가 아닌 사진이면 {"title":"","rows":[]}. JSON만 출력.`;
+
+/** AI 답 → 표. 이름 없는 줄은 버린다. */
+export function parseTable(raw: string): OrderTable {
+  const m = /\{[\s\S]*\}/.exec(raw ?? '');
+  if (!m) return { title: '', rows: [] };
+  try {
+    const v = JSON.parse(m[0]) as { title?: unknown; rows?: unknown };
+    const one = (x: unknown, n: number) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const num = (x: unknown) => (x === null || x === undefined || x === '' ? null : Number(String(x).replace(/,/g, '')));
+    const rows = (Array.isArray(v.rows) ? v.rows : [])
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+      .map((x) => {
+        const total = num(x.total);
+        return {
+          name: one(x.name, 40),
+          cells: (Array.isArray(x.cells) ? x.cells : []).map(num).filter((n): n is number => n != null && Number.isFinite(n) && n > 0),
+          total: total != null && Number.isFinite(total) && total >= 0 ? total : null,
+        };
+      })
+      .filter((x) => x.name && (x.total != null || x.cells.length));
+    return { title: one(v.title, 40), rows };
+  } catch {
+    return { title: '', rows: [] };
+  }
+}
+
+/** 칸 합과 TOTAL이 다르거나 TOTAL을 못 읽은 줄(사장님 확인 필요). */
+export function tableProblems(rows: readonly TableRow[]): string[] {
+  return rows.flatMap((r) => {
+    const sum = r.cells.reduce((a, b) => a + b, 0);
+    if (r.total == null) return [`${r.name}: TOTAL을 못 읽음(칸 합 ${sum})`];
+    if (r.cells.length && sum !== r.total) return [`${r.name}: 칸 합 ${sum} ≠ TOTAL ${r.total}`];
+    return [];
+  });
+}
+
+/** 받는 방에 보낼 글: 품목별 총수량만. TOTAL을 못 읽은 줄은 칸 합으로(확인 필요에 이미 걸림). */
+export function totalsText(r: Pick<OrderRelay, 'from' | 'label'>, t: OrderTable, now: number): string {
+  const d = new Date(now + OFF);
+  const head = t.title ? `안녕하세요. ${t.title} 총수량 전달드립니다.` : `안녕하세요. ${r.from} ${r.label} 총수량 전달드립니다 (${d.getUTCMonth() + 1}/${d.getUTCDate()} ${WEEKDAY[d.getUTCDay()]}).`;
+  const lines = t.rows.map((x) => `- ${x.name} ${x.total ?? x.cells.reduce((a, b) => a + b, 0)}`);
+  return `${head}\n\n${lines.join('\n')}\n\n확인 부탁드립니다. 감사합니다.`;
+}

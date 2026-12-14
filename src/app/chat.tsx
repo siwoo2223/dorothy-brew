@@ -99,6 +99,7 @@ import type { ChatDraft, ChatTurn } from '../lib/types';
 import { useStore } from '../lib/store';
 import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
+import { OFFICE_APP } from '../lib/officeInbox';
 import { logActivity } from '../lib/activityLog';
 import { recordChatSend, recordDraftDropped, recordDraftSent } from '../lib/trustLog';
 import { useAutoNotes } from '../lib/useAutoNotes';
@@ -1438,7 +1439,10 @@ export default function Chat() {
       ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId }
       : d.kind === 'brainNote'
         ? { id: d.id, kind: 'brainNote', text: d.text, note: d.note }
-        : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
+        : d.cat === 'order' && d.app === OFFICE_APP
+          ? // 주문 전달: 받는 방이 사무실 PC 카톡에 있으면 PC 카톡으로(그 방 휴대폰 알림이 없어도 보냄).
+            { id: d.id, kind: 'kakaoPc', room: d.room, text: d.text, agentNote: '사무실 PC 카톡으로 보냄' }
+          : { id: d.id, kind: 'kakao', room: d.room, text: d.text };
   /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
   const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
     const res = await executePendingAction(a);

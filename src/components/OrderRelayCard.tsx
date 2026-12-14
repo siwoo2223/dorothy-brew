@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Switch, Text, View } from 'react-native';
 
-import { quickHaiku } from '../lib/assistant';
+import { quickHaiku, quickVision } from '../lib/assistant';
 import { WEEKDAY, type OrderRelay } from '../lib/orderRelay';
 import { readRelays, runOrderRelays, saveRelays } from '../lib/orderRelayTask';
 import { useStore } from '../lib/store';
@@ -42,7 +42,13 @@ export function OrderRelayCard() {
     setBusy(r.id);
     setNote((n) => ({ ...n, [r.id]: '오늘 올라온 글을 정리하는 중…' }));
     saveRelays(list ?? [])
-      .then(() => runOrderRelays((s, u, m) => quickHaiku({ ...state, model: 'haiku' }, s, u, m), { force: true, only: r.id }))
+      .then(() => runOrderRelays(
+          {
+            ask: (s, u, m) => quickHaiku({ ...state, model: 'haiku' }, s, u, m),
+            see: (s, c, m) => quickVision({ ...state, model: 'haiku' }, s, c as never, m),
+          },
+          { force: true, only: r.id },
+        ))
       .then((res) => setNote((n) => ({ ...n, [r.id]: res[0]?.result ?? '켜져 있고 방 이름이 두 글자 이상이어야 확인할 수 있어요.' })))
       .catch(() => setNote((n) => ({ ...n, [r.id]: '확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.' })))
       .finally(() => setBusy(''));
@@ -59,7 +65,7 @@ export function OrderRelayCard() {
       <Title>🥛 정기 주문 전달</Title>
       <Body muted>
         정해진 요일에 한 방에 올라오는 주문 글을 품목·수량만 정리해 다른 방으로 보내요. 주문 글이 다 올라오고 20분 뒤에 정리하고, 원문에 없는 수량이 나오면 바로 보내지 않고
-        &lsquo;확인 필요&rsquo;로 결재함에 올려요. 휴대폰 알림으로 받은 메시지만 읽어요.
+        &lsquo;확인 필요&rsquo;로 결재함에 올려요. 주문표가 사진(거래처별 칸 + TOTAL)으로 오면 사진을 읽어 품목별 총수량만 보내고, 칸 합이 TOTAL과 다르면 확인 필요로 올려요. 휴대폰 알림으로 받은 글·사진만 읽어요.
       </Body>
       {(list ?? []).map((r) => (
         <View key={r.id} style={{ gap: 8, borderTopWidth: 1, borderTopColor: t.border, paddingTop: 10 }}>
