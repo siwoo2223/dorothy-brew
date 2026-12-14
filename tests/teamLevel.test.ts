@@ -129,7 +129,7 @@ test('자동 업무: 1건 +5, 맡은 팀에 붙고, 종류별로 보임 — 오�
   assert.deepEqual(lv.sales.autoJobs, []); // 자동 업무가 없는 팀
   assert.deepEqual(
     lv.logistics.autoJobs.map((j) => `${j.name} ${j.n}`),
-    ['예약 자동 전달 10', '화물 진행 안내 2', '신원미상 화물 매칭 0', '"누구 화물?" 주인 찾기 0'],
+    ['예약 자동 전달 10', '화물 진행 안내 2', '신원미상 화물 매칭 0', '"누구 화물?" 주인 찾기 0', '송장방 박스 정리 0'],
   );
   assert.equal(teamTotal(lv).autos, 19); // 모르는 종류는 안 셈
   // 어제 기록이면 오늘 0.

@@ -56,6 +56,9 @@ test('autoVerdict: 유예 30분 안이면 wait, 지나면 send, 맡기지 않았
   assert.equal(autoVerdict(turn('t1', 60 * 25, [d]), d, ctx()).v, 'ask'); // 24시간 넘음
   assert.equal(autoVerdict(turn('t1', 40, [d]), { ...d, status: 'cancelled' } as ChatDraft, ctx()).v, 'ask');
   assert.equal(autoVerdict(turn('t1', 40, [d]), d, ctx({ decided: new Set([`t1:${id}`]) })).v, 'ask');
+  // 송장방 답은 맡겨 둔 답장이어도 늘 사장님이(2026-12-15).
+  const sj = { ...d, songjang: { group: 'g', confidence: 'high', evidence: [], candidates: [], tracking: [], sender: null, photos: 0, asked: '' } } as ChatDraft;
+  assert.match(autoVerdict(turn('t1', 40, [sj]), sj, ctx()).why, /송장방/);
 });
 
 test('표본 검사: 대략 네 건 중 한 건은 사장님께 남는다', () => {

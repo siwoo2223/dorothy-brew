@@ -89,6 +89,8 @@ export function autoVerdict(turn: Pick<ChatTurn, 'id' | 'createdAt'>, d: ChatDra
   const key = `${turn.id}:${d.id}`;
   if (ctx.decided.has(key)) return no('이미 처리됨');
   if (ctx.unsure?.has(d.id)) return no('보냈는지 확인이 필요한 초안');
+  // 송장방 답(2026-12-15)은 맡겨 둔 일이어도 대신 보내지 않는다 — 스티커를 붙인 뒤 답이 바뀌면 재작업이라 늘 사장님이 본다.
+  if (d.songjang || /^sj-/.test(d.id)) return no('송장방 답은 항상 사장님이 봐요');
   const cat = draftCat(d);
   if (ctx.modes[cat] !== 'auto') return no('맡기지 않은 일');
   const stat = ctx.stats.find((s) => s.cat === cat);

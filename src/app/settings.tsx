@@ -46,6 +46,7 @@ import { DunningCard } from '../components/DunningCard';
 import { MeetingBriefCard } from '../components/MeetingBriefCard';
 import { OrderRelayCard } from '../components/OrderRelayCard';
 import { ShipNoticeCard } from '../components/ShipNoticeCard';
+import { SongjangCard } from '../components/SongjangCard';
 import { EffectsCard, LevelCard, ProfileHeader, SkinCard } from '../components/SkinCard';
 import { cancelDailyBriefing, scheduleDailyBriefing } from '../lib/notifications';
 import { useStore } from '../lib/store';
@@ -239,6 +240,7 @@ export default function Settings() {
         <DunningCard />
         <OrderRelayCard />
         <ShipNoticeCard />
+        <SongjangCard />
         <DepositMatchCard />
         <ProactiveCard />
         <SelfProfileCard />

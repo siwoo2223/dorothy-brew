@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isPhotoOnly, itemTokens, matchItem, photoRooms, unidentifiedReport, type ChatLine, type UnidItem } from '../src/lib/unidentifiedText';
+import { isPhotoOnly, itemTokens, itemTrackingNos, matchItem, photoRooms, unidentifiedReport, type ChatLine, type UnidItem } from '../src/lib/unidentifiedText';
 
 const T0 = new Date(2026, 11, 13, 10, 0).getTime();
 const item: UnidItem = { item_id: 7, voyage: 'DRY23', received_date: '12월13일', created_at: '2026-12-13 10:00:00', content: '김치 라면', qty: 3 };
@@ -46,5 +46,14 @@ describe('unidentified matching', () => {
     assert.match(text, /품목 글이 없어/);
     assert.match(text, /사진방/);
     assert.equal(unidentifiedReport([], []), '지금 "이름없음"(신원미상)으로 들어온 화물이 없어요.');
+  });
+
+  it('matches a tracking number written on the item (2026-12-15)', () => {
+    const it2: UnidItem = { ...item, content: '', note: '송장 5512-3456-7890 / 010-1234-5678' };
+    assert.deepEqual(itemTrackingNos(it2), ['551234567890']);
+    const c = matchItem(it2, [line('가짜고객방', '운송장 551234567890 보냈어요'), line('다른방', '안녕하세요')]);
+    assert.equal(c.length, 1);
+    assert.equal(c[0].room, '가짜고객방');
+    assert.deepEqual(c[0].hits, ['송장 551234567890']);
   });
 });

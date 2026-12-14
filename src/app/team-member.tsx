@@ -5,6 +5,7 @@ import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'reac
 import { Markdown } from '../components/Markdown';
 import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
+import { SongjangCard } from '../components/SongjangCard';
 import { TeamRoutineList } from '../components/TeamRoutineList';
 import { PIXEL_FONT } from '../lib/skins';
 import { useStore } from '../lib/store';
@@ -185,6 +186,8 @@ export default function TeamMemberScreen() {
           <Row left={p.last.ok ? '📝' : '⚠️'} text={`마지막 가동 ${when(p.last.at)}`} sub={`${p.last.task}${p.last.report ? ` → ${p.last.report}` : ''}`} />
         ) : null}
       </Section>
+
+      {member.id === 'logistics' ? <SongjangCard onChanged={() => load(member.id, () => true)} /> : null}
 
       <Section icon="📋" title={`해야 할 일 ${items.length}개`} color={look.color}>
         {sorted.length ? (
