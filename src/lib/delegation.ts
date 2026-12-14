@@ -34,7 +34,7 @@ export function parseDelegation(raw: unknown): Delegation {
 
 /** 이 종류를 지금 맡길 수 있는지(켜는 스위치용). */
 export function canDelegate(cat: DraftCat, stat: CatStat | undefined): { ok: boolean; why: string } {
-  if (!DELEGABLE.includes(cat)) return { ok: false, why: cat === 'dunning' ? '돈이 걸린 일이라 항상 사장님이 봐요' : '대화 중 메시지는 항상 사장님이 봐요' };
+  if (!DELEGABLE.includes(cat)) return { ok: false, why: cat === 'dunning' ? '돈이 걸린 일이라 항상 사장님이 봐요' : cat === 'order' ? '주문 전달은 설정의 \u2018바로 보내기\u2019로 따로 맡겨요' : '대화 중 메시지는 항상 사장님이 봐요' };
   if (!stat || !stat.ready) return { ok: false, why: '성적이 ‘맡길 준비됨’이 되면 켤 수 있어요' };
   return { ok: true, why: '' };
 }
