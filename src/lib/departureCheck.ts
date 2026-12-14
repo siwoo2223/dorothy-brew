@@ -4,7 +4,8 @@
  * 지키는 것:
  *  - '실제 출항'은 ShipsGo 이동 기록에 DEPA + ACT가 있을 때만 말한다. EST(예정)·경로 날짜·화물 상태만으로는 말하지 않는다.
  *  - 날짜는 받은 값만 쓴다. 없으면 '없음'이라고 적는다(채워 넣지 않는다).
- *  - 날짜 비교는 그 항구의 달력 날짜끼리 한다(ShipsGo 시각 글에 붙은 오프셋 그대로). 폰 시간대(마닐라)로 바꾸지 않는다.
+ *  - 날짜 비교는 그 항구의 달력 날짜끼리 한다(ShipsGo 시각을 그 항구 시간대로). 폰 시간대(마닐라)로 바꾸지 않는다.
+ *  - 번호가 같아도 날짜가 회사 기록과 21일 넘게 다른 화물은 다른(예전) 운송으로 보고 이 항차의 출항 근거로 쓰지 않는다.
  *    시간대를 알 수 없는 시각이 하루만 다르면 '다르다'고 하지 않고 '판단 못 함'이라고 적는다.
  *  - ShipsGo에는 조회(GET)만 보낸다. 토큰이 없으면 회사 기록만으로 답하고 연결 방법을 알려 준다.
  *
@@ -47,16 +48,19 @@ export function containerCheckDigitOk(no: string): boolean {
 export type Ident = SgFind & { /** 어디서 온 번호인지(회사 기록의 칸 이름 또는 '사장님이 알려 준 번호'). */ from: string };
 
 const CONTAINER_KEY = /container|cntr|con_?no|컨테이너/i;
-const BOOKING_KEY = /(^|_)(m?bl|booking|bkg)(_|$)|b_?l_?(no|num)|비엘|부킹/i;
-const NOT_NUMBER_KEY = /(^|_)(hbl|house)|(_|^)(date|at|by|id|status|memo|note|src|count|qty|size|type)$/i;
+const BOOKING_KEY = /(^|_)(m?bl|booking|bkg)(_|$)|b_?l_?(no|num)(_|$)|비엘|부킹/i;
+const NOT_NUMBER_KEY = /(^|_)(hbl|house)|(_|^)(date|at|by|id|status|src|count|qty|size|type)$/i;
+/** 자유롭게 적는 칸(메모·비고): 다른 항차의 번호가 적혀 있을 수 있어 번호를 꺼내지 않는다. */
+const FREE_TEXT_KEY = /memo|notes?(_|$)|remark|comment|desc|history|log|메모|비고|참고|특이/i;
 const cleanBooking = (v: unknown) => str(v).toUpperCase().replace(/[\s-]+/g, '');
 const bookingShape = (s: string) => /^[A-Z0-9]{6,25}$/.test(s) && /\d/.test(s);
 
 /**
  * ShipsGo에서 찾을 번호를 고른다. 사장님이 직접 준 번호가 먼저, 그다음 회사 기록(voyages 한 줄)에서:
  *  - 칸 이름이 컨테이너 칸이면 컨테이너 번호 모양(영문 4 + 숫자 7)인 값,
- *  - 그 밖의 칸은 검사 숫자까지 맞는 컨테이너 번호만(엉뚱한 글을 번호로 잘못 읽지 않게),
- *  - 칸 이름이 B/L·부킹 칸이면 그 값(하우스 B/L·날짜 칸은 뺀다).
+ *  - 그 밖의 칸은 검사 숫자까지 맞는 컨테이너 번호만(엉뚱한 글을 번호로 잘못 읽지 않게) — 컨테이너 칸의 번호 다음 순서로,
+ *  - 칸 이름이 B/L·부킹 칸이면 그 값(하우스 B/L·날짜 칸은 뺀다),
+ *  - 메모·비고 같은 자유 글 칸에서는 아무 번호도 꺼내지 않는다(다른 항차 번호가 적혀 있을 수 있다).
  * 회사 서버의 칸 이름을 앱이 확정으로 알지 못해 이렇게 고른다 — 못 찾으면 빈 배열(지어내지 않는다). 컨테이너 최대 2개 + 부킹 1개.
  */
 export function pickIdentifiers(row: Record<string, unknown> | null, given: { container?: string | null; booking?: string | null } = {}): Ident[] {
@@ -74,11 +78,15 @@ export function pickIdentifiers(row: Record<string, unknown> | null, given: { co
   const gb = cleanBooking(given.booking);
   if (gb && /^[A-Z]{4}\d{7}$/.test(gb)) addContainer(gb, OWNER);
   else if (bookingShape(gb)) addBooking(gb, OWNER);
-  for (const [key, val] of Object.entries(row ?? {})) {
-    if (typeof val !== 'string' && typeof val !== 'number') continue;
-    const text = String(val).toUpperCase();
-    const named = CONTAINER_KEY.test(key);
-    for (const m of text.match(CONTAINER_RE) ?? []) if (named || containerCheckDigitOk(m)) addContainer(m, `회사 기록 ${key} 칸`);
+  const cells = Object.entries(row ?? {}).filter(([key, val]) => (typeof val === 'string' || typeof val === 'number') && !FREE_TEXT_KEY.test(key));
+  // 컨테이너 칸의 번호가 먼저, 그다음 다른 칸에서 검사 숫자까지 맞는 번호.
+  for (const named of [true, false]) {
+    for (const [key, val] of cells) {
+      if (CONTAINER_KEY.test(key) !== named) continue;
+      for (const m of String(val).toUpperCase().match(CONTAINER_RE) ?? []) if (named || containerCheckDigitOk(m)) addContainer(m, `회사 기록 ${key} 칸`);
+    }
+  }
+  for (const [key, val] of cells) {
     if (BOOKING_KEY.test(key) && !NOT_NUMBER_KEY.test(key)) {
       const b = cleanBooking(val);
       if (bookingShape(b) && !/^[A-Z]{4}\d{7}$/.test(b)) addBooking(b, `회사 기록 ${key} 칸`);
@@ -107,8 +115,9 @@ const validDate = (y: number, m: number, d: number) => {
 
 /**
  * ShipsGo 시각 글 → 그 항구의 달력 날짜·시각. 폰 시간대와 상관없이 같은 답이 나온다.
- *  - '+09:00' 같은 오프셋이 붙어 있으면 적힌 날짜·시각 그대로(그 항구 현지 시각).
- *  - 'Z'·'+00:00'(UTC)이면 항구 시간대(tz)로 바꾸고, tz를 모르면 UTC 날짜 그대로 두되 uncertain.
+ *  - 오프셋('+09:00'·'Z')이 붙어 있고 항구 시간대(tz)를 알면 그 순간을 항구 시간대로 바꾼다(오프셋이 항구 것이면 적힌 그대로 나온다).
+ *    문서는 "시간대가 붙은 ISO 8601"이라고만 해서, 오프셋이 항구 것이라고 믿지 않는다.
+ *  - tz를 모르면 적힌 날짜 그대로 두되 uncertain(하루 차이는 판단하지 않는다).
  *  - 오프셋이 없으면 적힌 그대로 두되 uncertain.
  *  - 읽을 수 없으면 null(날짜를 만들지 않는다).
  */
@@ -122,20 +131,25 @@ export function portLocal(timestamp: string, tz = ''): LocalStamp | null {
   const time = hh >= 0 ? `${m[4]}:${m[5]}` : '';
   const off = m[7] ?? '';
   const isUtc = off === 'Z' || /^[+-]00:?00$/.test(off);
-  if (off && !isUtc) return { date, time, zone: off.includes(':') ? off : `${off.slice(0, 3)}:${off.slice(3)}`, uncertain: false };
-  if (isUtc && time) {
+  const written = isUtc ? 'UTC' : off.includes(':') ? off : `${off.slice(0, 3)}:${off.slice(3)}`;
+  if (off && time) {
     if (tz) {
       try {
-        const local = new Date(Date.UTC(y, mo - 1, d, hh, mi)).toLocaleString('sv-SE', { timeZone: tz, hour12: false });
-        const lm = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/.exec(local);
-        if (lm) return { date: lm[1], time: lm[2], zone: tz, uncertain: false };
+        const offMin = isUtc ? 0 : (off[0] === '-' ? -1 : 1) * (Number(off.slice(1, 3)) * 60 + Number(off.slice(-2)));
+        const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(Date.UTC(y, mo - 1, d, hh, mi) - offMin * 60000));
+        const part = (type: string) => parts.find((x) => x.type === type)?.value ?? '';
+        const local = { date: `${part('year')}-${part('month')}-${part('day')}`, time: `${part('hour')}:${part('minute')}` };
+        if (/^\d{4}-\d{2}-\d{2}$/.test(local.date) && /^\d{2}:\d{2}$/.test(local.time)) {
+          // 적힌 오프셋이 이미 항구 것이면(바꿔도 같은 시각) 적힌 표시를 그대로 둔다.
+          return { ...local, zone: !isUtc && local.date === date && local.time === time ? written : tz, uncertain: false };
+        }
       } catch {
-        // 모르는 시간대 이름 → 아래 UTC 그대로
+        // 모르는 시간대 이름 → 아래 적힌 그대로
       }
     }
-    return { date, time, zone: 'UTC', uncertain: true };
+    return { date, time, zone: written, uncertain: true };
   }
-  return { date, time, zone: isUtc ? 'UTC' : '시간대 표시 없음', uncertain: true };
+  return { date, time, zone: off ? written : '시간대 표시 없음', uncertain: true };
 }
 
 /** 'YYYY-MM-DD' 둘의 날짜 차이(b - a, 일). 모양이 다르면 null. */
@@ -191,6 +205,11 @@ function pickMovement(moves: SgMovement[], event: 'DEPA' | 'ARRV', portCode: str
   // 출발항(도착항)을 알면 그 항구의 기록만: 환적항 출항을 '출항'으로 잘못 고르지 않게.
   const at = portCode ? all.filter((m) => m.location?.code === portCode) : all;
   const ordered = event === 'DEPA' ? at : [...at].reverse();
+  if (!portCode) {
+    // 항구를 모르면 첫 출항(마지막 입항) 기록 하나만 그 표시 그대로: 앞선 환적항의 실제(ACT)가 뒤의 예정(EST)을 덮지 않게.
+    const one = ordered[0];
+    return { act: one?.status === 'ACT' ? one : undefined, est: one?.status === 'EST' ? one : undefined, unmarked: one && one.status === null ? 1 : 0 };
+  }
   return { act: ordered.find((m) => m.status === 'ACT'), est: ordered.find((m) => m.status === 'EST'), unmarked: at.filter((m) => m.status === null).length };
 }
 
@@ -235,7 +254,8 @@ const STATUS_KO: Record<string, string> = {
 };
 
 function pointText(p: LegPoint): string {
-  const when = p.local ? `${p.local.date}${p.local.time ? ` ${p.local.time}` : ''} (${p.place || '항구 이름 없음'} 현지, ${p.local.zone})` : `시각을 못 읽음 (${p.place || '항구 이름 없음'})`;
+  const zone = p.local ? (p.local.uncertain ? `, ${p.local.zone} — 항구 현지 시각인지 확인 못 함` : ` 현지, ${p.local.zone}`) : '';
+  const when = p.local ? `${p.local.date}${p.local.time ? ` ${p.local.time}` : ''} (${p.place || '항구 이름 없음'}${zone})` : `시각을 못 읽음 (${p.place || '항구 이름 없음'})`;
   const ship = [p.vessel && `선박 ${p.vessel}`, p.voyage && `선사 항차 ${p.voyage}`].filter(Boolean).join(' · ');
   return `${when}${ship ? ` · ${ship}` : ''}`;
 }
@@ -260,7 +280,7 @@ function legLines(label: '출항' | '입항', leg: Leg): string[] {
   }
   if (!leg.points.length) out.push(`- ${label}: 기록 없음`);
   if (label === '출항' && leg.verdict !== 'actual' && leg.verdict !== 'partial') out.push('- 실제 출항: 아직 출항 기록 없음');
-  if (leg.guessedPort) out.push(`- (${label === '출항' ? '출발항' : '도착항'} 정보가 없어 ${label === '출항' ? '첫' : '마지막'} ${label} 기록을 골랐어요)`);
+  if (leg.guessedPort) out.push(`- (${label === '출항' ? '출발항' : '도착항'} 정보가 없어 ${label === '출항' ? '첫' : '마지막'} ${label} 기록을 골랐어요 — ${label === '출항' ? '출발항' : '도착항'}이 아니라 환적항 기록일 수 있어요)`);
   if (leg.unmarked) out.push(`- (실제/예정 표시가 없는 ${label} 기록 ${leg.unmarked}건은 세지 않았어요)`);
   return out;
 }
@@ -328,8 +348,9 @@ export function historySteps(rows: SchedRow[], field: 'dep' | 'arr'): HistorySte
 /**
  * 변경 기록 줄 + '되돌아갔는지'. current = 지금 회사 기록 날짜.
  * 되돌아감: 지금 날짜가 예전에 '바뀌기 전' 날짜였던 적이 있을 때만 말한다(기록에 있는 날짜끼리만 견줌).
+ * cut > 0: 변경 기록을 최근 cut줄까지만 읽어 더 앞의 변경을 못 봤다 — '되돌아간 흔적 없음'이라고 단정하지 않는다.
  */
-export function historyLines(label: '출항' | '입항', steps: HistoryStep[], current: string): { lines: string[]; reverted: boolean } {
+export function historyLines(label: '출항' | '입항', steps: HistoryStep[], current: string, cut = 0): { lines: string[]; reverted: boolean } {
   if (!steps.length) return { lines: [], reverted: false };
   const lines = steps.slice(-6).map((s) => {
     const diff = s.oldDate ? dayDiff(s.oldDate, s.newDate) : null;
@@ -345,11 +366,19 @@ export function historyLines(label: '출항' | '입항', steps: HistoryStep[], c
     lines.push(`- 지금 회사 기록 ${label}일(${md(current)})은 마지막 변경 기록(${md(last.newDate)})과 달라요 — 이 표에 안 남는 변경(직원이 직접 고침 등)이 있었던 것으로 보여요`);
   }
   if (reverted) lines.push(`- ⚠️ 지금 ${label}일 ${md(now)}은(는) 예전에 바뀌기 전 날짜와 같아요 — ${md(now)}(으)로 되돌아간 것으로 보여요`);
+  else if (cut) lines.push(`- 변경 기록이 많아 최근 ${cut}줄만 읽었어요 → 그 앞의 ${label} 변경은 못 봐서, ${md(now)}(으)로 되돌아간 것인지 확인 못 함`);
   else lines.push(`- 되돌아간 흔적 없음: 지금 ${label}일 ${md(now)}은(는) 변경 기록의 '바뀌기 전' 날짜들과 달라요`);
   return { lines, reverted };
 }
 
 /* ───────────── 전체 흐름 ───────────── */
+
+/** kakao_sched_change를 한 번에 읽는 줄 수. */
+export const HISTORY_LIMIT = 200;
+/** 한 번의 확인에서 ShipsGo에 보내는 요청(조회) 한도. */
+export const SHIPSGO_BUDGET = 5;
+/** 추적 날짜가 회사 기록 날짜와 이보다 많이 다르면 같은 번호의 다른(예전) 운송으로 본다 — 컨테이너 번호는 운송마다 다시 쓰인다. */
+export const SAME_TRIP_DAYS = 21;
 
 export type FetchRows = (opts: { table: string; limit?: number; q?: string; whereCol?: string; whereVal?: string; order?: string; dir?: 'asc' | 'desc' }) => Promise<string>;
 
@@ -387,7 +416,28 @@ function companyOnlyVerdict(v: VoyageInfo): string {
 /** 한국 달력으로 오늘('YYYY-MM-DD'). 출항지는 한국이라 '날짜가 지났다'는 한국 날짜로 본다. */
 const kstToday = (now: number) => new Date(now + 9 * HOUR).toISOString().slice(0, 10);
 
-function shipmentLines(s: SgShipment, id: Ident, v: VoyageInfo, now: number): { verdict: string; lines: string[]; compare: string[] } {
+/**
+ * 찾은 화물이 이 항차의 운송이 맞는지 날짜로 본다. 번호가 같다는 것만으로는 모자라다(컨테이너는 다음 운송에 다시 쓰인다).
+ *  - other: 추적 출항(없으면 입항) 날짜가 전부 회사 날짜와 SAME_TRIP_DAYS일 넘게 다름 → 이 항차의 출항 근거로 쓰지 않는다.
+ *  - unknown: 견줄 날짜가 한쪽에 없음.
+ */
+export function tripFit(v: Pick<VoyageInfo, 'dep' | 'arr'>, dep: Leg, arr: Leg): { fit: 'ok' | 'other' | 'unknown'; why: string } {
+  for (const [label, mine, leg] of [['출항', v.dep, dep], ['입항', v.arr, arr]] as const) {
+    const dates = [...new Set(leg.points.map((p) => p.local?.date ?? '').filter(Boolean))].sort();
+    if (!mine || !dates.length) continue;
+    const gaps = dates.map((d) => Math.abs(dayDiff(mine, d) ?? 0));
+    if (Math.min(...gaps) <= SAME_TRIP_DAYS) return { fit: 'ok', why: '' };
+    return { fit: 'other', why: `추적 ${label} ${dates.join('·')} ↔ 회사 기록 ${label}일 ${mine}, ${Math.min(...gaps)}일 차이` };
+  }
+  return { fit: 'unknown', why: '' };
+}
+
+/** ShipsGo가 선사에서 아직 아무것도 못 받은 상태 — '출항 기록 없음'이 '출항 안 함'을 뜻하지 않는다. */
+const NO_DATA_STATUS = new Set(['NEW', 'INPROGRESS', 'UNTRACKED', 'UNKNOWN']);
+
+type ShipmentResult = { verdict: string; lines: string[]; compare: string[]; fit: 'ok' | 'other' | 'unknown'; why: string };
+
+function shipmentLines(s: SgShipment, id: Ident, v: VoyageInfo, now: number): ShipmentResult {
   const focus = id.by === 'container_number' ? id.value : '';
   const dep = legOf(s, 'DEPA', focus);
   const arr = legOf(s, 'ARRV', focus);
@@ -404,13 +454,32 @@ function shipmentLines(s: SgShipment, id: Ident, v: VoyageInfo, now: number): { 
   if ((s.status === 'SAILING' || s.status === 'ARRIVED' || s.status === 'DISCHARGED') && dep.containersActual === 0) {
     lines.push(`- (ShipsGo 상태는 '${STATUS_KO[s.status]}'인데 실제 출항 시각 기록은 없어요 — 실제 출항일은 말할 수 없어요)`);
   }
+  const trip = tripFit(v, dep, arr);
+  if (trip.fit === 'other') {
+    // 다른 운송의 날짜를 이 항차의 출항으로 말하지 않는다. 자세한 줄은 남기되 비교는 하지 않는다.
+    return {
+      ...trip,
+      verdict: `출항 여부 판단 못 함 — ${id.value}(으)로 찾은 ShipsGo 화물은 이 항차가 아닌 다른(예전) 운송으로 보여요(${trip.why}). 이 항차가 출항했다는 근거로 쓰지 않아요`,
+      lines: [...lines, `- ⚠️ 이 화물은 날짜가 회사 기록과 ${SAME_TRIP_DAYS}일 넘게 달라 이 항차의 운송이 아닌 것으로 봤어요(같은 번호의 예전 운송일 수 있음)`],
+      compare: [`- ⚠️ ${trip.why} → 다른 운송으로 보고 비교하지 않았어요. 이 항차의 화물이 ShipsGo에 따로 등록돼 있는지 확인이 필요해요`],
+    };
+  }
   const cd = compareLeg('출항', v.dep, v.depSrc, dep);
   const ca = compareLeg('입항', v.arr, v.arrSrc, arr);
   const compare = [...cd.lines, ...ca.lines];
-  if (v.dep && v.dep < kstToday(now) && dep.containersActual === 0) {
+  const noData = dep.verdict === 'none' && (NO_DATA_STATUS.has(s.status) || !s.containers.length);
+  if (!noData && v.dep && v.dep < kstToday(now) && dep.containersActual === 0) {
     compare.push(`- ⚠️ 회사 기록 출항일 ${md(v.dep)}은(는) 지났는데(한국 날짜 기준) ShipsGo에는 실제 출항 기록이 없어요`);
   }
-  return { verdict: departureVerdict(dep), lines, compare };
+  let verdict = departureVerdict(dep);
+  if (noData) {
+    verdict = `출항 여부 확인 못 함 — ShipsGo가 이 화물의 이동 기록을 아직 못 받았어요(ShipsGo 상태: ${STATUS_KO[s.status] ?? STATUS_KO.UNKNOWN}). 아직 출항 기록 없음이지만 '출항하지 않았다'는 뜻은 아니에요`;
+  }
+  if (trip.fit === 'unknown' && dep.points.length) verdict += ' — 단, 날짜를 견줄 수 없어(회사 기록이나 추적에 날짜 없음) 이 화물이 이 항차의 운송인지는 확인하지 못했어요';
+  if (focus && s.containers.length > 1 && s.containers.some((c) => c.number === focus)) {
+    verdict += ` — 단, 이 화물의 컨테이너 ${s.containers.length}개 중 ${focus}만 봤어요`;
+  }
+  return { ...trip, verdict, lines, compare };
 }
 
 /**
@@ -433,7 +502,7 @@ async function readVoyageRow(code: string, fetchRows: FetchRows): Promise<Record
 
 /**
  * company_departure_check 도구의 결과 글. 절대 throw하지 않는다(오류는 글로).
- * ShipsGo 요청은 최대 5번(번호로 찾기 ≤3 + 상세 ≤2), 전부 조회.
+ * ShipsGo 요청은 최대 SHIPSGO_BUDGET(5)번, 전부 조회. 한도에 닿으면 멈추고 그렇게 적는다.
  */
 export async function departureCheck(input: { voyageCode: unknown; container?: string | null; booking?: string | null }, deps: CheckDeps): Promise<string> {
   const code = normalizeVoyageCode(input.voyageCode);
@@ -450,12 +519,16 @@ export async function departureCheck(input: { voyageCode: unknown; container?: s
   // 일정 변경 기록(있으면). 못 읽어도 나머지는 답한다.
   let history: string[];
   try {
-    const sched = parseRows(await deps.fetchRows({ table: 'kakao_sched_change', whereCol: 'voyage_id', whereVal: v.id, order: 'id', dir: 'desc', limit: 200 }))
-      .map(toSchedRow)
-      .filter((r): r is SchedRow => !!r && r.voyageId === v.id);
-    const d = historyLines('출항', historySteps(sched, 'dep'), v.dep);
-    const a = historyLines('입항', historySteps(sched, 'arr'), v.arr);
-    history = d.lines.length || a.lines.length ? [...d.lines, ...a.lines] : ['- 이 항차의 변경 기록이 없어요 → 날짜가 되돌아갔는지는 이 표로 확인 못 함'];
+    const read = parseRows(await deps.fetchRows({ table: 'kakao_sched_change', whereCol: 'voyage_id', whereVal: v.id, order: 'id', dir: 'desc', limit: HISTORY_LIMIT }));
+    // 화물마다 한 줄씩이라 줄 수가 한도에 닿으면 더 앞의 변경이 잘렸을 수 있다.
+    const cut = read.length >= HISTORY_LIMIT ? HISTORY_LIMIT : 0;
+    const sched = read.map(toSchedRow).filter((r): r is SchedRow => !!r && r.voyageId === v.id);
+    const d = historyLines('출항', historySteps(sched, 'dep'), v.dep, cut);
+    const a = historyLines('입항', historySteps(sched, 'arr'), v.arr, cut);
+    history =
+      d.lines.length || a.lines.length
+        ? [...d.lines, ...a.lines]
+        : [cut ? `- 변경 기록을 최근 ${cut}줄만 읽었고 그 안에 이 항차 것이 없어요 → 날짜가 되돌아갔는지 확인 못 함` : '- 이 항차의 변경 기록이 없어요 → 날짜가 되돌아갔는지는 이 표로 확인 못 함'];
   } catch {
     history = ['- 변경 기록을 읽지 못했어요 → 날짜가 되돌아갔는지 확인 못 함'];
   }
@@ -486,8 +559,18 @@ export async function departureCheck(input: { voyageCode: unknown; container?: s
   const compare: string[] = [];
   const notes: string[] = [];
   let verdict = '';
+  let calls = 0;
+  let used: Ident | null = null;
+  let stale: { id: Ident; r: ShipmentResult } | null = null;
+  const overBudget = (id: Ident) => {
+    if (calls < SHIPSGO_BUDGET) return false;
+    notes.push(`- ShipsGo 조회를 한 번에 ${SHIPSGO_BUDGET}번까지만 해서 ${id.value}(${id.from})은(는) 끝까지 확인하지 않았어요`);
+    return true;
+  };
   try {
     for (const id of ids) {
+      if (overBudget(id)) break;
+      calls++;
       const found = await deps.find(id);
       const live = found.shipments.filter((s) => !s.discarded);
       if (!live.length) {
@@ -496,6 +579,8 @@ export async function departureCheck(input: { voyageCode: unknown; container?: s
       }
       const shown: SgShipment[] = [];
       for (const brief of live.slice(0, 2)) {
+        if (overBudget(id)) break;
+        calls++;
         const full = await deps.get(brief.id);
         // 요청한 번호의 화물이 맞을 때만 쓴다(다른 화물 날짜를 보여 주지 않으려고).
         if (matchesFind(full, id) && !full.discarded) shown.push(full);
@@ -503,27 +588,47 @@ export async function departureCheck(input: { voyageCode: unknown; container?: s
       }
       if (!shown.length) continue;
       if (live.length > 2 || found.more) notes.push(`- ${id.value}로 등록된 화물이 더 있어요(먼저 나온 2건만 봄)`);
-      for (const s of shown) {
-        const r = shipmentLines(s, id, v, deps.now);
+      const results = shown.map((s) => shipmentLines(s, id, v, deps.now));
+      const fits = results.filter((r) => r.fit !== 'other');
+      if (!fits.length) {
+        // 같은 번호의 다른(예전) 운송뿐 → 이 항차의 답으로 쓰지 않고 다음 번호를 본다.
+        stale ??= { id, r: results[0] };
+        misses.push(`- ${id.value}(${id.from}): 찾은 화물이 다른(예전) 운송으로 보여 쓰지 않았어요(${results[0].why})`);
+        continue;
+      }
+      if (fits.length < results.length) notes.push(`- ${id.value}(으)로 등록된 화물 중 ${results.length - fits.length}건은 날짜가 회사 기록과 ${SAME_TRIP_DAYS}일 넘게 달라(다른 운송) 쓰지 않았어요`);
+      for (const r of fits) {
         if (!verdict) verdict = r.verdict;
-        else if (verdict !== r.verdict) verdict = `같은 번호의 화물이 ${shown.length}건이고 출항 기록이 서로 달라요 — 아래를 화물별로 볼 것`;
+        else if (verdict !== r.verdict) verdict = `같은 번호의 화물이 ${fits.length}건이고 출항 기록이 서로 달라요 — 아래를 화물별로 볼 것`;
         tracking.push(...r.lines);
         compare.push(...r.compare);
       }
+      used = id;
       break;
     }
   } catch (e) {
     return out(companyOnlyVerdict(v), ['■ ShipsGo 추적', ...misses, `- ShipsGo 조회 실패: ${errText(e)}`], [], ['- 실제 출항·입항 시각(ShipsGo 조회 실패)']);
+  }
+  if (!verdict && stale) {
+    // 맞는 운송을 끝내 못 찾았다: 예전 운송의 자세한 줄은 보여 주되, 맨 윗줄은 '판단 못 함'.
+    return out(stale.r.verdict, [...stale.r.lines, ...(misses.length > 1 ? ['- (찾아본 번호)', ...misses] : [])], stale.r.compare, [...notes, '- 이 항차의 실제 출항·입항 시각(이 항차의 화물을 ShipsGo에서 찾지 못함)']);
   }
   if (!verdict) {
     return out(
       `ShipsGo에서 이 항차 화물을 찾지 못함 → ${companyOnlyVerdict(v)}`,
       ['■ ShipsGo 추적', ...misses, '- ShipsGo는 그 계정에 등록된 화물만 보여 줘요. 도로시는 새로 등록하지 않아요(등록은 크레딧이 들어 사장님이 ShipsGo에서 직접).'],
       [],
-      ['- 실제 출항·입항 시각(ShipsGo에서 화물을 찾지 못함)'],
+      ['- 실제 출항·입항 시각(ShipsGo에서 화물을 찾지 못함)', ...notes],
     );
   }
   if (misses.length) tracking.push('- (먼저 찾아본 번호)', ...misses);
+  // 번호 하나만 확인했으면 맨 윗줄에 그렇게 적는다(항차 전체가 확인된 것처럼 읽히지 않게).
+  const usedId = used as Ident | null;
+  const skipped = usedId?.by === 'container_number' ? ids.slice(ids.indexOf(usedId) + 1).filter((i) => i.by === 'container_number') : [];
+  if (usedId && skipped.length) {
+    verdict += ` — 단, 회사 기록의 컨테이너 중 ${usedId.value}만 확인했어요(${skipped.map((i) => i.value).join(', ')}은(는) 조회 안 함)`;
+    notes.push(`- 컨테이너 ${skipped.map((i) => i.value).join(', ')}의 출항 여부(조회하지 않음 — 번호를 말해 주면 따로 확인해요)`);
+  }
   notes.push('- ShipsGo 값은 ShipsGo가 선사에서 읽어 온 것이에요(선사 사이트를 도로시가 직접 본 것은 아님)', '- 회사 기록 날짜는 시간대 표시가 없어 달력 날짜로만 견줬어요');
   return out(verdict, tracking, compare, notes);
 }

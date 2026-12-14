@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  compareLeg, containerCheckDigitOk, dayDiff, departureCheck, departureVerdict, historyLines, historySteps, legOf, normalizeVoyageCode, pickIdentifiers, portLocal, utcStampText,
+  compareLeg, containerCheckDigitOk, dayDiff, departureCheck, departureVerdict, HISTORY_LIMIT, historyLines, historySteps, legOf, normalizeVoyageCode, pickIdentifiers, portLocal, tripFit, utcStampText,
   type CheckDeps,
 } from '../src/lib/departureCheck';
 import type { SchedRow } from '../src/lib/scheduleChanges';
@@ -58,12 +58,22 @@ test('containerCheckDigitOk: ISO 6346 검사 숫자', () => {
 });
 
 test('pickIdentifiers: 컨테이너 칸의 번호, 다른 칸은 검사 숫자가 맞을 때만, 하우스 B/L·날짜 칸은 안 쓴다', () => {
-  const row = { id: 9, voyage_code: 'FROZEN24', container_no: ` ${CNTR.toLowerCase()} `, memo: `참고 ${CNTR2} / ABCU1234567 아님`, mbl_no: 'test-bkg 0001', hbl_no: 'HOUSEBL00001', bl_date: '2026-12-09', booking_id: 12345678 };
+  const row = { id: 9, voyage_code: 'FROZEN24', seal: `${CNTR2} / ABCU1234567 아님`, container_no: ` ${CNTR.toLowerCase()} `, mbl_no: 'test-bkg 0001', hbl_no: 'HOUSEBL00001', bl_date: '2026-12-09', booking_id: 12345678 };
   assert.deepEqual(pickIdentifiers(row), [
+    // 컨테이너 칸의 번호가 먼저(칸 순서와 상관없이), 다른 칸의 번호는 그다음
     { by: 'container_number', value: CNTR, from: '회사 기록 container_no 칸' },
-    { by: 'container_number', value: CNTR2, from: '회사 기록 memo 칸' },
+    { by: 'container_number', value: CNTR2, from: '회사 기록 seal 칸' },
     { by: 'booking_number', value: 'TESTBKG0001', from: '회사 기록 mbl_no 칸' },
   ]);
+});
+
+test('pickIdentifiers: 메모·비고 칸의 번호는 쓰지 않는다(다른 항차 번호일 수 있다) — bl_notes가 진짜 B/L 칸을 밀어내지 않는다', () => {
+  const row = { memo: `지난번 ${CNTR} 반납`, bl_notes: 'ABC12345', container_remark: 'ZZZU0000005', container_no: CNTR2, mbl_no: 'REALMBL0001' };
+  assert.deepEqual(pickIdentifiers(row), [
+    { by: 'container_number', value: CNTR2, from: '회사 기록 container_no 칸' },
+    { by: 'booking_number', value: 'REALMBL0001', from: '회사 기록 mbl_no 칸' },
+  ]);
+  assert.deepEqual(pickIdentifiers({ memo: CNTR, note: CNTR2, 비고: CNTR }), []);
 });
 
 test('pickIdentifiers: 번호가 없으면 빈 배열(지어내지 않는다), 사장님이 준 번호가 먼저', () => {
@@ -81,7 +91,27 @@ test('pickIdentifiers: 번호가 없으면 빈 배열(지어내지 않는다), �
 test('portLocal: 오프셋이 붙은 시각은 그 항구 날짜 그대로 — 폰 시간대(마닐라)로 바꾸지 않는다', () => {
   // 한국 12/11 00:30 = 마닐라 12/10 23:30. 마닐라로 바꾸면 하루가 달라진다.
   assert.deepEqual(portLocal('2026-12-11T00:30:00+09:00', 'Asia/Seoul'), { date: '2026-12-11', time: '00:30', zone: '+09:00', uncertain: false });
-  assert.deepEqual(portLocal('2026-12-10T23:59:59.000+0800'), { date: '2026-12-10', time: '23:59', zone: '+08:00', uncertain: false });
+  assert.deepEqual(portLocal('2026-12-10T23:59:59.000+0800', 'Asia/Manila'), { date: '2026-12-10', time: '23:59', zone: '+08:00', uncertain: false });
+});
+
+test('portLocal: 오프셋이 그 항구 것이 아니면 항구 시간대로 바꾼다 — 항구 시간대를 모르면 적힌 날짜를 믿지 않는다(불확실)', () => {
+  // +03:00으로 적힌 12/10 18:30 = 부산 12/11 00:30
+  assert.deepEqual(portLocal('2026-12-10T18:30:00+03:00', 'Asia/Seoul'), { date: '2026-12-11', time: '00:30', zone: 'Asia/Seoul', uncertain: false });
+  assert.deepEqual(portLocal('2026-12-11T02:00:00+09:00', 'Asia/Manila'), { date: '2026-12-11', time: '01:00', zone: 'Asia/Manila', uncertain: false });
+  assert.deepEqual(portLocal('2026-12-10T18:30:00-0500', 'Asia/Seoul'), { date: '2026-12-11', time: '08:30', zone: 'Asia/Seoul', uncertain: false });
+  assert.deepEqual(portLocal('2026-12-10T23:59:59.000+0800'), { date: '2026-12-10', time: '23:59', zone: '+08:00', uncertain: true });
+  assert.deepEqual(portLocal('2026-12-10T18:30:00+03:00', 'Mars/Olympus'), { date: '2026-12-10', time: '18:30', zone: '+03:00', uncertain: true });
+});
+
+test('compareLeg: 항구 것이 아닌 오프셋으로 적힌 시각을 "하루 다름"으로 잡지 않는다', () => {
+  const s = ship([box(CNTR, [mv('DEPA', 'ACT', PUS, '2026-12-10T18:30:00+03:00')])]);
+  const leg = legOf(s, 'DEPA');
+  assert.equal(compareLeg('출항', '2026-12-11', 'manual', leg).kind, 'same');
+  assert.match(departureVerdict(leg), /2026-12-11 00:30 \(BUSAN KRPUS 현지, Asia\/Seoul\)/);
+  // 항구 시간대가 없으면 '현지'라고 하지 않고, 하루 차이는 판단하지 않는다
+  const noZone = legOf(ship([box(CNTR, [mv('DEPA', 'ACT', { code: 'KRPUS', name: 'BUSAN' }, '2026-12-10T18:30:00+03:00')])]), 'DEPA');
+  assert.match(departureVerdict(noZone), /2026-12-10 18:30 \(BUSAN KRPUS, \+03:00 — 항구 현지 시각인지 확인 못 함\)/);
+  assert.equal(compareLeg('출항', '2026-12-11', 'manual', noZone).kind, 'unsure');
 });
 
 test('portLocal: UTC 시각은 항구 시간대로 바꾸고, 시간대를 모르면 불확실 표시', () => {
@@ -159,6 +189,20 @@ test('legOf: 출발항 정보가 없으면 첫 출항 기록을 고르고 그렇
   assert.equal(leg.verdict, 'actual');
   assert.equal(leg.guessedPort, true);
   assert.equal(leg.points[0].local?.date, '2026-12-10');
+});
+
+test('legOf: 도착항 정보가 없으면 마지막 입항 기록 하나만 — 환적항의 실제 입항이 최종항 예정을 덮지 않는다', () => {
+  const s = ship([box(CNTR, [mv('DEPA', 'ACT', PUS, '2026-12-01T10:00:00+09:00'), mv('ARRV', 'ACT', HKG, '2026-12-05T10:00:00+08:00'), mv('DEPA', 'EST', HKG, '2026-12-07T10:00:00+08:00'), mv('ARRV', 'EST', MNL, '2026-12-12T08:00:00+08:00')])], { route: null });
+  const arr = legOf(s, 'ARRV');
+  assert.equal(arr.verdict, 'estimated');
+  assert.equal(arr.containersActual, 0);
+  assert.equal(arr.points.length, 1);
+  assert.equal(arr.points[0].place, 'MANILA PHMNL');
+  assert.equal(arr.guessedPort, true);
+  // 출항도 첫 기록 하나만: 첫 기록이 예정이면 뒤의 환적항 실제 출항을 쓰지 않는다
+  const d = legOf(ship([box(CNTR, [mv('DEPA', 'EST', PUS, '2026-12-20T18:00:00+09:00'), mv('DEPA', 'ACT', HKG, '2026-12-05T10:00:00+08:00')])], { route: null }), 'DEPA');
+  assert.equal(d.verdict, 'estimated');
+  assert.equal(d.points[0].place, 'BUSAN KRPUS');
 });
 
 test('legOf: 컨테이너 둘 중 하나만 실제 출항이면 "확인됨"이 아니라 일부', () => {
@@ -250,6 +294,33 @@ test('historyLines: 지금 회사 날짜가 마지막 변경 기록과 다르면
   assert.match(r.lines[1], /지금 회사 기록 출항일\(12\/10\)은 마지막 변경 기록\(12\/20\)과 달라요/);
   assert.match(r.lines[2], /12\/10\(으\)로 되돌아간 것으로 보여요/);
   assert.deepEqual(historyLines('출항', [], '2026-12-10'), { lines: [], reverted: false });
+});
+
+test('historyLines: 변경 기록이 잘렸으면 "되돌아간 흔적 없음"이라고 단정하지 않는다', () => {
+  const steps = historySteps([row(11, 'dep', '2026-12-22', '2026-12-20', '2026-12-09 14:00:00')], 'dep');
+  const cut = historyLines('출항', steps, '2026-12-20', 200);
+  assert.equal(cut.reverted, false);
+  assert.doesNotMatch(cut.lines.join('\n'), /되돌아간 흔적 없음/);
+  assert.match(cut.lines[1], /최근 200줄만 읽었어요 → 그 앞의 출항 변경은 못 봐서, 12\/20\(으\)로 되돌아간 것인지 확인 못 함/);
+  // 잘렸어도 보이는 기록 안에서 되돌아간 것은 말한다
+  assert.equal(historyLines('출항', historySteps([row(3, 'dep', '2026-12-20', '2026-12-22', 'x'), row(11, 'dep', '2026-12-22', '2026-12-20', 'x')], 'dep'), '2026-12-20', 200).reverted, true);
+});
+
+/* ── 이 항차의 운송이 맞는지 ── */
+
+test('tripFit: 날짜가 21일 넘게 다르면 다른 운송, 견줄 날짜가 없으면 모름', () => {
+  const dep = legOf(DEPARTED(), 'DEPA');
+  const arr = legOf(DEPARTED(), 'ARRV');
+  assert.equal(tripFit({ dep: '2026-12-10', arr: '' }, dep, arr).fit, 'ok');
+  assert.equal(tripFit({ dep: '2026-12-31', arr: '' }, dep, arr).fit, 'ok'); // 21일
+  const far = tripFit({ dep: '2027-01-01', arr: '' }, dep, arr);
+  assert.equal(far.fit, 'other');
+  assert.equal(far.why, '추적 출항 2026-12-10 ↔ 회사 기록 출항일 2027-01-01, 22일 차이');
+  // 출항 날짜를 못 견주면 입항 날짜로
+  assert.equal(tripFit({ dep: '', arr: '2026-12-14' }, dep, arr).fit, 'ok');
+  assert.equal(tripFit({ dep: '', arr: '2026-08-01' }, dep, arr).fit, 'other');
+  assert.equal(tripFit({ dep: '', arr: '' }, dep, arr).fit, 'unknown');
+  assert.equal(tripFit({ dep: '2026-12-10', arr: '2026-12-14' }, legOf(ship([]), 'DEPA'), legOf(ship([]), 'ARRV')).fit, 'unknown');
 });
 
 /* ── 전체 흐름 ── */
@@ -447,8 +518,93 @@ test('departureCheck: 회사 서버를 못 읽으면 그 이유만, 변경 기�
   assert.match(text, /▶ 실제 출항 확인됨/);
 });
 
+const OLD_TRIP = (over: Record<string, unknown> = {}) => ship([box(CNTR, [mv('DEPA', 'ACT', PUS, '2026-08-01T10:00:00+09:00'), mv('ARRV', 'ACT', MNL, '2026-08-05T08:00:00+08:00')])], { status: 'DISCHARGED', id: 900, ...over });
+const FUTURE = { ...VOYAGE, departure_date: '2026-12-20', arrival_date: '2026-12-24' };
+
+test('departureCheck: 다시 쓰인 컨테이너 — 예전 운송의 실제 출항을 이 항차의 출항으로 말하지 않는다', async () => {
+  const f = fake({ voyages: [FUTURE], found: () => [OLD_TRIP()], detail: () => OLD_TRIP() });
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+  const lines = text.split('\n');
+  assert.match(lines[1], /^▶ 출항 여부 판단 못 함 — TSTU0000014\(으\)로 찾은 ShipsGo 화물은 이 항차가 아닌 다른\(예전\) 운송으로 보여요\(추적 출항 2026-08-01 ↔ 회사 기록 출항일 2026-12-20, 141일 차이\)/);
+  assert.doesNotMatch(text, /실제 출항 확인됨/);
+  assert.doesNotMatch(text, /추적이 141일/);
+  assert.match(text, /다른 운송으로 보고 비교하지 않았어요/);
+  assert.ok(lines.includes('- 출항일: 2026-12-20 (수동 입력)'));
+});
+
+test('departureCheck: 예전 운송과 이번 운송이 같이 있으면 이번 것만 쓴다', async () => {
+  const cur = ship([box(CNTR, [mv('DEPA', 'EST', PUS, '2026-12-21T18:00:00+09:00')])], { status: 'BOOKED', id: 901 });
+  const f = fake({ voyages: [FUTURE], found: () => [OLD_TRIP(), cur], detail: (id) => (id === 900 ? OLD_TRIP() : cur) });
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+  assert.match(text.split('\n')[1], /^▶ 아직 출항 기록 없음 — ShipsGo에는 예정 출항만 있어요\(실제 아님\): 2026-12-21 18:00/);
+  assert.doesNotMatch(text, /2026-08-01/);
+  assert.match(text, /1건은 날짜가 회사 기록과 21일 넘게 달라\(다른 운송\) 쓰지 않았어요/);
+});
+
+test('departureCheck: 컨테이너로는 예전 운송만 나오면 다음 번호(B/L)로 이 항차 화물을 찾는다', async () => {
+  const cur = ship([box(CNTR, [mv('DEPA', 'ACT', PUS, '2026-12-20T18:00:00+09:00')])], { id: 901 });
+  const f = fake({ voyages: [{ ...FUTURE, mbl_no: 'TESTBKG0001' }], found: (q) => (q.by === 'container_number' ? [OLD_TRIP()] : [cur]), detail: (id) => (id === 900 ? OLD_TRIP() : cur) });
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+  assert.match(text.split('\n')[1], /^▶ 실제 출항 확인됨\(ShipsGo 추적·실제\): 2026-12-20 18:00/);
+  assert.match(text, /찾은 화물이 다른\(예전\) 운송으로 보여 쓰지 않았어요/);
+});
+
+test('departureCheck: 회사 기록에 날짜가 없으면 실제 출항을 전하되 이 항차 것인지 확인 못 했다고 붙인다', async () => {
+  const f = fake({ voyages: [{ ...VOYAGE, departure_date: null, arrival_date: null }] });
+  const line = (await departureCheck({ voyageCode: 'FROZEN24' }, f.deps)).split('\n')[1];
+  assert.match(line, /^▶ 실제 출항 확인됨/);
+  assert.match(line, /단, 날짜를 견줄 수 없어.*이 항차의 운송인지는 확인하지 못했어요/);
+});
+
+test('departureCheck: ShipsGo가 추적 정보를 못 받은 화물은 "확인 못 함" — 날짜가 지났다는 ⚠️를 붙이지 않는다', async () => {
+  for (const status of ['UNTRACKED', 'INPROGRESS', 'NEW']) {
+    const blind = ship([], { status, route: null });
+    const f = fake({ found: () => [blind], detail: () => blind });
+    const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+    assert.match(text.split('\n')[1], /^▶ 출항 여부 확인 못 함 — ShipsGo가 이 화물의 이동 기록을 아직 못 받았어요\(ShipsGo 상태: .+\)\. 아직 출항 기록 없음이지만 '출항하지 않았다'는 뜻은 아니에요$/, status);
+    assert.doesNotMatch(text, /지났는데/);
+    assert.doesNotMatch(text, /실제 출항 확인됨/);
+  }
+  // 추적은 되고 있는데(선적됨) 출항 기록만 없으면 예전처럼 ⚠️
+  const loaded = ship([box(CNTR, [mv('LOAD', 'ACT', PUS, '2026-12-09T09:00:00+09:00')])], { status: 'LOADED' });
+  const g = fake({ found: () => [loaded], detail: () => loaded });
+  const t2 = await departureCheck({ voyageCode: 'FROZEN24' }, g.deps);
+  assert.match(t2.split('\n')[1], /^▶ 아직 출항 기록 없음 — ShipsGo에 실제·예정 출항 기록이 모두 없어요/);
+  assert.match(t2, /지났는데/);
+});
+
+test('departureCheck: 변경 기록이 한도(200줄)까지 차면 되돌아갔는지 단정하지 않는다', async () => {
+  const sched = Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ id: 1000 + i, shipment_id: i, voyage_id: 9, field: 'dep', old_date: '2026-12-22', new_date: '2026-12-10', applied: 0, created_at: '2026-12-09 14:00:00' }));
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, fake({ sched }).deps);
+  assert.doesNotMatch(text, /되돌아간 흔적 없음/);
+  assert.match(text, /최근 200줄만 읽었어요 → 그 앞의 출항 변경은 못 봐서/);
+  const few = await departureCheck({ voyageCode: 'FROZEN24' }, fake({ sched: sched.slice(0, 199) }).deps);
+  assert.match(few, /되돌아간 흔적 없음/);
+});
+
+test('departureCheck: 회사 기록에 컨테이너가 둘인데 하나만 확인했으면 맨 윗줄에 그렇게 적는다', async () => {
+  const f = fake({ voyages: [{ ...VOYAGE, container_no: `${CNTR}, ${CNTR2}` }] });
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+  assert.match(text.split('\n')[1], /^▶ 실제 출항 확인됨.* — 단, 회사 기록의 컨테이너 중 TSTU0000014만 확인했어요\(TSTU0000020은\(는\) 조회 안 함\)$/);
+  assert.match(text, /컨테이너 TSTU0000020의 출항 여부\(조회하지 않음/);
+  // 한 화물 안에 컨테이너가 둘이면 본 것이 하나뿐이라고 적는다
+  const two = ship([box(CNTR, [mv('DEPA', 'ACT', PUS, '2026-12-10T14:30:00+09:00')]), box(CNTR2, [mv('DEPA', 'EST', PUS, '2026-12-17T14:30:00+09:00')])]);
+  const g = fake({ found: () => [two], detail: () => two });
+  assert.match((await departureCheck({ voyageCode: 'FROZEN24' }, g.deps)).split('\n')[1], /단, 이 화물의 컨테이너 2개 중 TSTU0000014만 봤어요$/);
+});
+
+test('departureCheck: 번호가 안 맞는 화물만 계속 나와도 ShipsGo 요청은 5번에서 멈춘다', async () => {
+  let n = 0;
+  const other = () => ship([box('ZZZU0000005', [])], { id: 2000 + n++, container_number: 'ZZZU0000005', booking_number: 'OTHERBKG999' });
+  const f = fake({ voyages: [{ ...VOYAGE, container_no: `${CNTR}, ${CNTR2}`, mbl_no: 'TESTBKG0001' }], found: () => [other(), other()], detail: () => other() });
+  const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
+  assert.equal(f.finds.length + f.gets.length, 5);
+  assert.match(text, /ShipsGo 조회를 한 번에 5번까지만 해서/);
+  assert.doesNotMatch(text, /실제 출항 확인됨/);
+});
+
 test('departureCheck: ShipsGo 요청은 많아야 5번(찾기 3 + 상세 2)', async () => {
-  const f = fake({ voyages: [{ ...VOYAGE, memo: CNTR2, mbl_no: 'TESTBKG0001' }], found: (q) => (q.by === 'booking_number' ? [DEPARTED(), ship([], { id: 1002 }), ship([], { id: 1003 })] : []), detail: () => DEPARTED() });
+  const f = fake({ voyages: [{ ...VOYAGE, seal: CNTR2, mbl_no: 'TESTBKG0001' }], found: (q) => (q.by === 'booking_number' ? [DEPARTED(), ship([], { id: 1002 }), ship([], { id: 1003 })] : []), detail: () => DEPARTED() });
   const text = await departureCheck({ voyageCode: 'FROZEN24' }, f.deps);
   assert.equal(f.finds.length, 3);
   assert.equal(f.gets.length, 2);
