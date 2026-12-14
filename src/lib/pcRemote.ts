@@ -12,6 +12,11 @@
  *   - 보내기·중지·켜기/끄기는 모두 회사 서버 기록장(logEvent, kind 'pc')에도 남긴다. 입력한 글은 길이만 적는다
  *     (글 자체는 서버가 기록하고, 비밀번호 칸이라 막힌 글은 서버가 지운다).
  *
+ * 2026-12-14 듀얼 모니터·실시간 보기: 명령에 monitor(1, 2…, 0 = 전체)를 붙이고, PC 도우미가 사진마다 note 에
+ * "[모니터 2/2: 1920x1080, 2560x1440]"을 붙여 알려 준다(모니터가 하나면 안 붙음). 실시간 보기는 screen 에 live: true
+ * (작은 사진)를 2.5초마다 한 건씩(앞 요청이 끝나야 다음). 좌표 명령에는 본 사진 크기 w·h 도 붙인다.
+ * 옛 서버는 이 값들을 지우고, 옛 도우미는 monitor·live 를 모른다 → 둘 다 주 모니터 그대로(앱은 모니터 버튼을 안 보이거나 알림).
+ *
  * 순수 함수와 요청 모양은 tests/pcRemote.test.ts.
  */
 import * as FS from 'expo-file-system/legacy';
@@ -32,10 +37,16 @@ type Obj = Record<string, unknown>;
 export type PcStatus = 'queued' | 'taken' | 'done' | 'failed' | 'blocked' | 'expired' | 'stopped' | 'timeout';
 export const PC_FINAL: ReadonlySet<string> = new Set(['done', 'failed', 'blocked', 'expired', 'stopped']);
 
+/** PC 도우미가 사진과 함께 알려 준 모니터: current 0 = 전체, 1 = 주 모니터. */
+export type PcMonitors = { current: number; count: number; sizes: { w: number; h: number }[] };
+
 export type PcResult = {
   id: number;
   status: PcStatus;
+  /** 모니터 표시를 뺀 메모. */
   note: string;
+  /** 사진의 모니터(옛 도우미·모니터 하나면 null). */
+  monitors: PcMonitors | null;
   windowTitle: string;
   /** 서버가 준 상대 주소(?action=screen&file=…) 또는 null. */
   screenUrl: string | null;
@@ -62,8 +73,8 @@ export type PcState = {
   recent: PcRecent[];
 };
 
-/** 폰에 받아 둔 스크린샷. w·h = 서버 스크린샷 픽셀 크기(좌표는 이 크기 기준). */
-export type PcShot = { id: number; uri: string; w: number; h: number; windowTitle: string };
+/** 폰에 받아 둔 스크린샷. w·h = 서버 스크린샷 픽셀 크기(좌표는 이 크기 기준). monitor = 그 사진의 모니터(모르면 없음). */
+export type PcShot = { id: number; uri: string; w: number; h: number; windowTitle: string; monitor?: number; monitors?: PcMonitors | null };
 
 /** 도로시가 보여 준 스크린샷: 모델에게 준 그림 크기(mw·mh)가 원래(w·h)보다 작을 수 있다. */
 export type PcModelShot = PcShot & { mw: number; mh: number };
@@ -108,35 +119,49 @@ export function keysLabel(keys: string): string {
  * 명령 하나를 서버 약속에 맞게 고친다(좌표는 정수, 단추·더블클릭 기본값, 키는 소문자, 글은 2000자까지).
  * 빠진 값이 있으면 { error } — 그런 명령은 보내지 않는다.
  */
+export const MONITOR_MAX = 16;
+
+/** 모니터 번호(0 = 전체, 1 = 주 모니터 … 16). 정수가 아니거나 범위 밖이면 null. */
+export function monitorArg(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
+  return Number.isInteger(n) && n >= 0 && n <= MONITOR_MAX ? n : null;
+}
+
 export function normalizeCmd(kind: string, raw: Obj): { kind: PcKind; args: Obj } | { error: string } {
   const xy = (kx: string, ky: string): { x: number; y: number } | null => {
     const x = num(raw[kx]);
     const y = num(raw[ky]);
     return x == null || y == null || x < 0 || y < 0 ? null : { x: Math.round(x), y: Math.round(y) };
   };
+  // 화면·좌표 명령에 덧붙는 값: 모니터(이상하면 뺌), 좌표 기준 사진 크기 w·h(둘 다 양수일 때만).
+  const mon = monitorArg(raw.monitor);
+  const at: Obj = mon == null ? {} : { monitor: mon };
+  const w = num(raw.w);
+  const h = num(raw.h);
+  const size: Obj = w != null && h != null && w >= 1 && h >= 1 ? { w: Math.round(w), h: Math.round(h) } : {};
   switch (kind) {
     case 'screen':
-      return { kind, args: {} };
+      return { kind, args: { ...at, ...(raw.live === true ? { live: true } : {}) } };
     case 'click': {
       const p = xy('x', 'y');
       if (!p) return { error: '어디를 누를지(x, y)가 없어요.' };
       const b = s(raw.button).toLowerCase();
-      return { kind, args: { ...p, button: b === 'right' || b === 'middle' ? b : 'left', double: raw.double === true } };
+      return { kind, args: { ...p, button: b === 'right' || b === 'middle' ? b : 'left', double: raw.double === true, ...at, ...size } };
     }
     case 'move': {
       const p = xy('x', 'y');
-      return p ? { kind, args: p } : { error: '마우스를 어디로 옮길지(x, y)가 없어요.' };
+      return p ? { kind, args: { ...p, ...at, ...size } } : { error: '마우스를 어디로 옮길지(x, y)가 없어요.' };
     }
     case 'drag': {
       const a = xy('x', 'y');
       const b = xy('x2', 'y2');
-      return a && b ? { kind, args: { ...a, x2: b.x, y2: b.y } } : { error: '어디서 어디로 끌지(x, y, x2, y2)가 없어요.' };
+      return a && b ? { kind, args: { ...a, x2: b.x, y2: b.y, ...at, ...size } } : { error: '어디서 어디로 끌지(x, y, x2, y2)가 없어요.' };
     }
     case 'scroll': {
       const p = xy('x', 'y');
       const dy = num(raw.dy);
       if (!p || dy == null || dy === 0) return { error: '어디서 얼마나 굴릴지(x, y, dy)가 없어요.' };
-      return { kind, args: { ...p, dy: Math.max(-30, Math.min(30, Math.round(dy))) } };
+      return { kind, args: { ...p, dy: Math.max(-30, Math.min(30, Math.round(dy))), ...at, ...size } };
     }
     case 'type': {
       const text = s(raw.text);
@@ -161,8 +186,10 @@ export function normalizeCmd(kind: string, raw: Obj): { kind: PcKind; args: Obj 
 export function describeCmd(kind: string, args: Obj): string {
   const at = num(args.x) != null && num(args.y) != null ? ` (${args.x}, ${args.y})` : '';
   switch (kind) {
-    case 'screen':
-      return '화면 보기';
+    case 'screen': {
+      const m = monitorArg(args.monitor);
+      return `${args.live === true ? '실시간 화면' : '화면 보기'}${m == null ? '' : ` (${monitorLabel(m)})`}`;
+    }
     case 'click': {
       const b = args.button === 'right' ? '오른쪽 클릭' : args.button === 'middle' ? '가운데 클릭' : args.double === true ? '더블클릭' : '클릭';
       return `${b}${at}`;
@@ -186,6 +213,70 @@ export function describeCmd(kind: string, args: Obj): string {
     default:
       return kind;
   }
+}
+
+/** 모니터 버튼 글: 0 → '전체', 2 → '모니터 2'. */
+export function monitorLabel(n: number): string {
+  return n === 0 ? '전체' : `모니터 ${n}`;
+}
+
+const MONITOR_TAG = /\s*\[모니터 (전체|\d+)\/(\d+)(?::\s*([^\]]*))?\]\s*/;
+
+/**
+ * PC 도우미 메모에서 모니터 표시 "[모니터 2/2: 1920x1080, 2560x1440]"를 꺼낸다.
+ * 반환 note = 표시를 뺀 나머지(사장님께 보일 글), monitors = 없으면 null(옛 도우미·모니터 하나).
+ */
+export function parseMonitorTag(raw: string): { note: string; monitors: PcMonitors | null } {
+  const m = MONITOR_TAG.exec(raw || '');
+  if (!m) return { note: raw || '', monitors: null };
+  const count = Number(m[2]);
+  const current = m[1] === '전체' ? 0 : Number(m[1]);
+  const sizes = (m[3] || '')
+    .split(',')
+    .map((x) => /^\s*(\d+)x(\d+)\s*$/.exec(x))
+    .filter((x): x is RegExpExecArray => !!x)
+    .map((x) => ({ w: Number(x[1]), h: Number(x[2]) }));
+  const note = `${raw.slice(0, m.index)} ${raw.slice(m.index + m[0].length)}`.trim();
+  if (!(count >= 1 && count <= MONITOR_MAX && current >= 0 && current <= count)) return { note, monitors: null };
+  return { note, monitors: { current, count, sizes } };
+}
+
+/** 모니터 버튼 목록: 모니터가 둘 이상이면 [1, 2, …, 0(전체)], 아니면 빈 목록(버튼 안 보임). */
+export function monitorChoices(m: PcMonitors | null | undefined): number[] {
+  if (!m || m.count < 2) return [];
+  return [...Array.from({ length: m.count }, (_, i) => i + 1), 0];
+}
+
+/* ───────────── 실시간 보기 ───────────── */
+
+/** 실시간 보기: 2.5초마다 한 장, 5분 뒤 저절로 꺼짐(사진이 서버에 쌓이지 않게). */
+export const LIVE_INTERVAL_MS = 2500;
+export const LIVE_MAX_MS = 5 * 60_000;
+
+/**
+ * 실시간 보기 한 박자에 할 일. 'stop' = 끄기(원격 조작 꺼짐·중지·5분 지남), 'skip' = 이번 박자는 건너뜀
+ * (앞 요청이 아직 안 끝남·다른 명령 실행 중·화면 밖·크게 보기 중), 'fetch' = 한 장 요청.
+ */
+export function liveStep(st: {
+  live: boolean;
+  focused: boolean;
+  on: boolean;
+  busy: boolean;
+  inFlight: boolean;
+  paused?: boolean;
+  startedAt: number;
+  now: number;
+}): 'fetch' | 'skip' | 'stop' {
+  if (!st.live) return 'skip';
+  if (!st.on) return 'stop';
+  if (st.now - st.startedAt >= LIVE_MAX_MS) return 'stop';
+  if (!st.focused || st.busy || st.inFlight || st.paused) return 'skip';
+  return 'fetch';
+}
+
+/** 새로 받은 사진으로 바꿔도 되는지: 더 나중 명령(번호가 큰 것)의 사진만. 늦게 도착한 옛 사진은 버린다. */
+export function isNewerShot(cur: { id: number } | null, next: { id: number }): boolean {
+  return !cur || next.id > cur.id;
 }
 
 /** 기록장에 남길 args: 입력한 글은 길이만(글 자체는 서버 기록에). */
@@ -220,10 +311,12 @@ export function statusText(r: Pick<PcResult, 'status' | 'note'>): string {
 
 /** 서버 result 응답 → PcResult. */
 export function parseResult(id: number, r: Obj): PcResult {
+  const t = parseMonitorTag(s(r.note));
   return {
     id,
     status: (s(r.status) || 'queued') as PcStatus,
-    note: s(r.note),
+    note: t.note,
+    monitors: t.monitors,
     windowTitle: s(r.window_title),
     screenUrl: typeof r.screen_url === 'string' && r.screen_url ? r.screen_url : null,
     w: num(r.w) ?? 0,
@@ -245,7 +338,7 @@ export function parseState(r: Obj): PcState {
       kind: s(x.kind),
       args: typeof x.args === 'string' ? x.args : x.args && typeof x.args === 'object' ? describeCmd(s(x.kind), x.args as Obj) : '',
       status: s(x.status),
-      note: s(x.note),
+      note: parseMonitorTag(s(x.note)).note,
       windowTitle: s(x.window_title),
       requestedBy: s(x.requested_by),
       createdAt: s(x.created_at),
@@ -422,7 +515,7 @@ export async function pcWait(
   const interval = opts.intervalMs ?? 1000;
   const now = opts.now ?? Date.now;
   const end = now() + timeoutMs;
-  let last: PcResult = { id, status: 'queued', note: '', windowTitle: '', screenUrl: null, w: 0, h: 0, doneAt: null };
+  let last: PcResult = { id, status: 'queued', note: '', monitors: null, windowTitle: '', screenUrl: null, w: 0, h: 0, doneAt: null };
   let lastErr = '';
   while (true) {
     if (opts.signal?.aborted) return { ...last, status: 'timeout', note: '기다리기를 멈췄어요.' };
@@ -489,12 +582,32 @@ async function saveShot(id: number, base64: string, mime: string): Promise<strin
   return uri;
 }
 
+/** 받은 사진에서 화면에 둘 것만(base64 는 빼고). */
+export function shotOf(g: PcShot): PcShot {
+  return { id: g.id, uri: g.uri, w: g.w, h: g.h, windowTitle: g.windowTitle, ...(g.monitor == null ? {} : { monitor: g.monitor, monitors: g.monitors ?? null }) };
+}
+
+/** 다 본 실시간 사진 파일 지우기(폰 임시 폴더 dorothy-pc 안의 것만, 실패는 무시). */
+export async function pcDropShotFile(uri: string | null | undefined): Promise<void> {
+  if (!uri || Platform.OS === 'web' || !uri.includes('/dorothy-pc/pc_')) return;
+  await FS.deleteAsync(uri, { idempotent: true }).catch(() => {});
+}
+
 /** 결과의 스크린샷을 받아 폰에 저장한 것(PcShot). 스크린샷이 없으면 null. */
 export async function pcDownloadShot(r: PcResult): Promise<(PcShot & { base64: string; mime: string }) | null> {
   const got = await pcScreenBase64(r);
   if (!got) return null;
   const uri = await saveShot(r.id, got.base64, got.mime);
-  return { id: r.id, uri, w: r.w, h: r.h, windowTitle: r.windowTitle, base64: got.base64, mime: got.mime };
+  return {
+    id: r.id,
+    uri,
+    w: r.w,
+    h: r.h,
+    windowTitle: r.windowTitle,
+    ...(r.monitors ? { monitor: r.monitors.current, monitors: r.monitors } : {}),
+    base64: got.base64,
+    mime: got.mime,
+  };
 }
 
 /** 모델에 줄 그림: Claude 가 다시 줄이지 않는 크기로(좌표가 어긋나지 않게). 줄이지 못하면 원래 그림. */
