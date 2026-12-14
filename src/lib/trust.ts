@@ -10,7 +10,7 @@
  */
 import type { ChatDraft, ChatTurn } from './types';
 
-export type DraftCat = 'reply' | 'nudge' | 'dunning' | 'chat';
+export type DraftCat = 'reply' | 'nudge' | 'dunning' | 'chat' | 'order';
 export type Outcome = 'asis' | 'edited' | 'dropped' | 'expired' | 'auto';
 export type TrustEntry = {
   /** turnId:draftId 또는 chat:actionId — 같은 초안을 두 번 세지 않게. */
@@ -25,7 +25,7 @@ export type TrustEntry = {
   after?: string;
 };
 
-export const CAT_LABEL: Record<DraftCat, string> = { reply: '답장', nudge: '재촉', dunning: '미수 독촉', chat: '대화 중 메시지' };
+export const CAT_LABEL: Record<DraftCat, string> = { reply: '답장', nudge: '재촉', dunning: '미수 독촉', chat: '대화 중 메시지', order: '주문 전달' };
 export const EDIT_THRESHOLD = 0.95;
 export const READY_MIN = 20;
 export const READY_ASIS = 0.9;

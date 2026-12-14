@@ -106,6 +106,7 @@ export async function runBackgroundJobs(): Promise<void> {
     await step('backup', backgroundDriveBackup);
     await step('recordings', backgroundRecordings);
     await step('bookingRelay', backgroundBookingRelay);
+    await step('orderRelay', backgroundOrderRelay);
     await step('dailyBrief', backgroundDailyBrief);
     // 지사 방 주인 문의 → 카톡 기록에서 후보 찾아 대화에 올리고 알림(답장은 사장님이 [보내기]).
     await step('ownerHunt', async () => {
@@ -326,6 +327,18 @@ async function backgroundDailyBrief(): Promise<void> {
     alert: (title: string, body: string) => notifyNow('urgent', title, body, '/chat'),
     logError,
   });
+}
+
+/** 정기 주문 전달(orderRelay.ts): 정해진 요일에 주문 방 글을 품목·수량만 정리해 받는 방으로. Claude 키가 있어야 정리할 수 있다. */
+async function backgroundOrderRelay(): Promise<void> {
+  const apiKey = (await SecureStore.getItemAsync(API_KEY).catch(() => null)) ?? '';
+  if (!apiKey) return;
+  const workspaceId = await readJson<string>('dorothy.workspaceId', '');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const assistant: typeof import('./assistant') = require('./assistant');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const task: typeof import('./orderRelayTask') = require('./orderRelayTask');
+  await task.runOrderRelays((system, user, max) => assistant.quickHaiku({ apiKey, workspaceId, model: 'haiku' } as AppState, system, user, max));
 }
 
 async function runProactiveCheck(): Promise<void> {
