@@ -5,7 +5,9 @@ import { test } from 'node:test';
 
 import { OFFICE_APP } from '../src/lib/officeInbox';
 import type { OfficeRoom } from '../src/lib/officePc';
-import { isKakaoApp, phoneAppFor, planKakaoSend, REPLY_WINDOW_MS, runKakaoSend, SEND_UNSURE, shareViaFor, type RouteCard, type SendRouteDeps, type UnsureMark } from '../src/lib/sendRoute';
+import { autoVerdict, pickAutoSends, type AutoCtx } from '../src/lib/delegation';
+import { isKakaoApp, phoneAppFor, planKakaoSend, REPLY_WINDOW_MS, runKakaoSend, SEND_UNSURE, shareViaFor, textHash, type RouteCard, type SendRouteDeps, type UnsureMark } from '../src/lib/sendRoute';
+import type { ChatDraft, ChatTurn } from '../src/lib/types';
 import { unsureStore } from '../src/lib/sendRouteDeps';
 
 const ROOM = 'KF - 오선영 (세부)';
@@ -26,6 +28,8 @@ type Opts = {
   kakaoShare?: 'kakao' | 'chooser' | null;
   systemShare?: boolean;
   marks?: Map<string, UnsureMark>;
+  /** 진짜 저장소(unsureStore)를 끼울 때. */
+  unsure?: SendRouteDeps['unsure'];
 };
 
 /** 가짜 길들. calls = 실제로 불린 '나가는' 호출(읽기는 안 적음). */
@@ -60,7 +64,7 @@ function fake(o: Opts = {}) {
       calls.push(`systemShare:${text}`);
       return o.systemShare ?? true;
     },
-    unsure: {
+    unsure: o.unsure ?? {
       get: async (id) => marks.get(id) ?? null,
       set: async (id, m) => { marks.set(id, m); },
       clear: async (id) => { marks.delete(id); },
@@ -68,25 +72,28 @@ function fake(o: Opts = {}) {
   };
   return { deps, calls, marks };
 }
-const card = (over: Partial<RouteCard> = {}): RouteCard => ({ id: 'c1', kind: 'kakao', room: ROOM, text: TEXT, ...over });
+// 기본 카드는 '카카오톡' 방이라고 적힌 카드. 앱 표시가 없는 카드는 card({ app: undefined }).
+const card = (over: Partial<RouteCard> = {}): RouteCard => ({ id: 'c1', kind: 'kakao', room: ROOM, text: TEXT, app: '카카오톡', ...over });
+const H = textHash(TEXT);
 
 test('planKakaoSend: 휴대폰 카톡은 알림 답장 먼저, 사무실 PC 방·PC 카드는 PC 먼저, 다른 메신저는 카톡 길 없음', () => {
-  assert.deepEqual(planKakaoSend({ kind: 'kakao' }), ['phone', 'officePc', 'kakaoShare']);
+  assert.deepEqual(planKakaoSend({ kind: 'kakao' }), ['phone', 'systemShare']); // 어느 메신저인지 모르면 카톡 길 없음
   assert.deepEqual(planKakaoSend({ kind: 'kakao', app: '카카오톡' }), ['phone', 'officePc', 'kakaoShare']);
   assert.deepEqual(planKakaoSend({ kind: 'kakao', app: OFFICE_APP }), ['officePc', 'phone', 'kakaoShare']);
   assert.deepEqual(planKakaoSend({ kind: 'kakaoPc' }), ['officePc', 'phone', 'kakaoShare']);
   for (const app of ['Telegram', 'Viber', 'WhatsApp', 'LINE', '바이버(사무실 PC)', '문자']) {
     assert.deepEqual(planKakaoSend({ kind: 'kakao', app }), ['phone', 'systemShare'], app);
   }
-  assert.deepEqual(planKakaoSend({ kind: 'kakao', otherMessenger: true }), ['phone', 'systemShare']);
 });
 
 test('isKakaoApp · shareViaFor · phoneAppFor: 사무실 PC 카톡은 휴대폰 카카오톡과 같은 카톡', () => {
-  assert.equal(isKakaoApp(undefined), true);
+  assert.equal(isKakaoApp(undefined), false);
+  assert.equal(isKakaoApp('카카오톡'), true);
   assert.equal(isKakaoApp(OFFICE_APP), true);
   assert.equal(isKakaoApp('Telegram'), false);
   assert.equal(shareViaFor(OFFICE_APP), 'kakao');
-  assert.equal(shareViaFor(''), 'kakao');
+  assert.equal(shareViaFor(''), 'system');
+  assert.equal(shareViaFor('카카오톡'), 'kakao');
   assert.equal(shareViaFor('Viber'), 'system');
   assert.equal(phoneAppFor(OFFICE_APP), '카카오톡');
   assert.equal(phoneAppFor('Telegram'), 'Telegram');
@@ -165,7 +172,9 @@ test('두 번 보내기 금지: PC 줄에 넣는 호출의 응답이 끊기면 �
   assert.ok(r.message.startsWith(SEND_UNSURE));
   assert.match(r.message, /들어갔는지 확인하지 못했어요/);
   assert.deepEqual(f.calls, [`pc:${ROOM}:${TEXT}:c1`]);
-  assert.deepEqual(f.marks.get('c1'), { via: 'officePc', room: ROOM });
+  assert.deepEqual(f.marks.get('c1'), { via: 'officePc', room: ROOM, h: H });
+  assert.match(r.message, /\[나갔어요\]/); // 나갔을 때 카드를 끝내는 방법도 말한다
+  assert.match(r.message, /\[안 나갔어요\]/);
 });
 
 test('두 번 보내기 금지: 멈춘 카드를 다시 누르면 같은 PC 줄만(같은 client_id) — 서버가 거절해도 다른 길로 안 넘긴다', async () => {
@@ -180,10 +189,11 @@ test('두 번 보내기 금지: 멈춘 카드를 다시 누르면 같은 PC 줄�
   marks.set('c1', { via: 'officePc', room: ROOM });
   const b = fake({ recent: [ROOM], marks, pcSend: () => ({ ok: false, message: 'PC 발송 도우미가 꺼져 있어요.\n(보내지 않았어요)' }) });
   const rb = await runKakaoSend(card(), b.deps);
-  assert.equal(rb.outcome, 'failed');
+  assert.equal(rb.outcome, 'unsure');
+  assert.equal(rb.ok, false);
   assert.deepEqual(b.calls, [`pc:${ROOM}:${TEXT}:c1`]);
-  assert.equal(rb.message.startsWith(SEND_UNSURE), false); // 이때는 카드의 '공유로 보내기' 줄이 다시 보인다
-  assert.match(rb.message, /나갔는지 먼저 보시고/);
+  assert.ok(rb.message.startsWith(SEND_UNSURE)); // 멈춘 상태 그대로: 카드는 공유 줄을 숨기고 [나갔어요]·[안 나갔어요]를 보여 준다
+  assert.match(rb.message, /나갔는지 먼저 봐 주세요/);
   assert.equal(marks.has('c1'), true);
   // (3) 다른 카드는 영향 없음.
   const c = fake({ recent: [ROOM], marks });
@@ -203,7 +213,7 @@ test('두 번 보내기 금지: 알림 답장이 던지면(나갔는지 모름) 
   const ra = await runKakaoSend(card(), a.deps);
   assert.equal(ra.outcome, 'unsure');
   assert.deepEqual(a.calls, [`phone:${ROOM}:${TEXT}`]);
-  assert.deepEqual(a.marks.get('c1'), { via: 'phone', room: ROOM });
+  assert.deepEqual(a.marks.get('c1'), { via: 'phone', room: ROOM, h: H });
   const b = fake({ recent: [ROOM], pcRooms: [pc(ROOM)], reply: () => ({ ok: false, error: '전송에 실패했어요(알림이 사라졌거나 앱이 막았을 수 있어요).' }) });
   const rb = await runKakaoSend(card(), b.deps);
   assert.equal(rb.outcome, 'queued');
@@ -262,11 +272,138 @@ test('메신저 섞임 금지: 텔레그램·바이버·왓츠앱 초안은 PC �
   assert.doesNotMatch(rt.message, /⚠️/);
 });
 
-test('메신저 섞임 금지: 앱 표시 없는 카드라도 그 방 알림이 텔레그램에서 왔으면 카톡 길로 안 넘긴다', async () => {
-  const f = fake({ recent: [], lastApp: 'Telegram', pcRooms: [pc(ROOM)] });
-  const r = await runKakaoSend(card(), f.deps);
-  assert.equal(r.via, 'systemShare');
-  assert.deepEqual(f.calls, [`systemShare:${TEXT}`]);
+test('메신저 섞임 금지: 앱 표시 없는 카드(재촉 초안 등)는 증거가 없다고 카톡으로 보지 않는다 — PC 카톡 줄·카톡 공유 화면을 부르지 않는다', async () => {
+  // 텔레그램 방에 보낸 요청의 재촉: 열흘 뒤라 휴대폰 알림 기록이 없고(lastApp null), 사무실 PC 카톡에 이름이 똑같은 방이 있다.
+  for (const lastApp of [null, 'Telegram', '카카오톡']) {
+    const f = fake({ recent: [], lastApp, pcRooms: [pc(ROOM)] });
+    const r = await runKakaoSend(card({ app: undefined }), f.deps);
+    assert.equal(r.outcome, 'shared', String(lastApp));
+    assert.equal(r.via, 'systemShare', String(lastApp));
+    assert.deepEqual(f.calls, [`systemShare:${TEXT}`], String(lastApp)); // pc: · kakaoShare: 없음
+    assert.match(r.message, /어느 메신저 방인지 적혀 있지 않아/);
+  }
+  // 알림이 있으면 알림 답장은 된다(그 방 알림에 바로 답하는 것이라 메신저가 섞이지 않는다).
+  const g = fake({ recent: [ROOM], lastApp: 'Telegram', reply: (room) => ({ ok: true, room, app: 'Telegram' }) });
+  assert.equal((await runKakaoSend(card({ app: undefined }), g.deps)).via, 'phone');
+});
+
+test('받을 것·재촉 초안이 보낸 방의 메신저를 그대로 옮긴다 — 텔레그램 방의 재촉이 카톡 카드가 되지 않는다', async () => {
+  const { awaitingFromSend } = await import('../src/lib/waiting');
+  const now = Date.parse('2026-12-14T02:00:00Z');
+  const tg = awaitingFromSend({ kind: 'kakao', room: 'Maria Santos', text: '패킹리스트 보내주세요', app: 'Telegram' }, [], now);
+  assert.ok(tg);
+  assert.equal(tg.source, 'Telegram');
+  assert.deepEqual(tg.via, { kind: 'kakao', to: 'Maria Santos', app: 'Telegram' });
+  assert.deepEqual(planKakaoSend({ kind: 'kakao', app: tg.via?.app }), ['phone', 'systemShare']);
+  // 재촉 초안을 만드는 두 곳(백그라운드 확인 · 할 일의 [초안 써 줘])이 그 메신저를 초안 카드에 옮긴다.
+  for (const file of ['waitingTask.ts', 'followupDraft.ts']) {
+    const made = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
+    assert.match(made, /room: f\.via\?\.to \|\| f\.who, text: draft, \.\.\.\(f\.via\?\.app \? \{ app: f\.via\.app \} : \{\}\), who: f\.who, cat: 'nudge'/, file);
+  }
+  // 카톡 방·사무실 PC 방은 그대로 카톡. 모르는 방은 app 없이(→ 카톡 길 없음).
+  assert.equal(awaitingFromSend({ kind: 'kakao', room: '강사장님', text: '서류 보내주세요', app: OFFICE_APP }, [], now)?.source, '카카오톡');
+  assert.deepEqual(awaitingFromSend({ kind: 'kakao', room: '강사장님', text: '서류 보내주세요' }, [], now)?.via, { kind: 'kakao', to: '강사장님' });
+  // 대화에서 만든 답장 카드는 만들 때 메신저를 카드에 적는다.
+  const src = readFileSync(new URL('../src/lib/assistant.ts', import.meta.url), 'utf8');
+  const tool = src.slice(src.indexOf("case 'send_kakao_reply':"), src.indexOf("case 'dev_request':"));
+  assert.match(tool, /lastAppOf\(m\.exact\)/);
+  assert.match(tool, /\.\.\.\(app \? \{ app \} : \{\}\)/);
+});
+
+test('두 번 보내기 금지: PC 줄에서 멈춘 초안은 맡긴 일(자동 보내기)이 휴대폰으로 또 보내지 않는다', async () => {
+  const mem = new Map<string, string>();
+  const kv = { getItem: async (k: string) => mem.get(k) ?? null, setItem: async (k: string, v: string) => { mem.set(k, v); } };
+  const store = unsureStore(kv as never);
+  // 초안 카드 d1: 휴대폰 알림은 6시간이 지났고, PC 줄에 넣는 호출의 응답이 끊겼다(서버는 받았을 수 있다).
+  const f = fake({ recent: [], stored: [ROOM], pcRooms: [pc(ROOM)], pcSend: () => new Error('회사 서버에 연결할 수 없어요(인터넷 또는 응답 늦음).'), unsure: store });
+  const r = await runKakaoSend(card({ id: 'd1' }), f.deps);
+  assert.equal(r.outcome, 'unsure');
+  // 자동 보내기는 다른 실행(백그라운드)에서 같은 저장소를 읽는다.
+  const unsure = new Set(await unsureStore(kv as never).ids());
+  assert.deepEqual([...unsure], ['d1']);
+  const NOW = Date.parse('2026-12-14T02:00:00Z'); // 마닐라 10시
+  const draft = { id: 'd1', kind: 'kakao', room: ROOM, text: TEXT, app: '카카오톡', who: ROOM, cat: 'reply' } as ChatDraft;
+  const turn = { id: 't2', role: 'assistant', text: '', createdAt: new Date(NOW - 40 * 60_000).toISOString(), drafts: [draft] } as ChatTurn;
+  const ctx: AutoCtx = { modes: { reply: 'auto' }, stats: [{ cat: 'reply', ready: true } as never], rules: [], now: NOW, decided: new Set(), sentToday: 0 };
+  assert.equal(autoVerdict(turn, draft, ctx).v, 'send'); // 표시가 없으면 나갈 초안(이 시험이 헛돌지 않게)
+  assert.equal(autoVerdict(turn, draft, { ...ctx, unsure }).v, 'ask');
+  assert.match(autoVerdict(turn, draft, { ...ctx, unsure }).why, /확인이 필요/);
+  assert.deepEqual(pickAutoSends([turn], { ...ctx, unsure }), []);
+  // 사장님이 [안 나갔어요]로 멈춤을 풀면 다시 평소대로.
+  await store.clear('d1');
+  assert.deepEqual(await unsureStore(kv as never).ids(), []);
+  // 자동 보내기 작업이 실제로 그 표시를 읽어 넘기고, 못 읽으면 보내지 않는다.
+  const task = readFileSync(new URL('../src/lib/delegationTask.ts', import.meta.url), 'utf8');
+  assert.match(task, /unsure = new Set\(await unsureMarks\.ids\(\)\)/);
+  assert.ok(task.indexOf('unsureMarks.ids()') < task.indexOf('pickAutoSends(chat'));
+  assert.match(task.slice(task.indexOf('pickAutoSends(chat'), task.indexOf('if (!picks.length)')), /\bunsure,/);
+});
+
+test('막다른 길 금지: 서버가 받지 않은 게 확실한 오류(토큰 거절·배포 전)는 멈추지 않고 다음 길로 간다', async () => {
+  const refused = Object.assign(new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.'), { notSent: true });
+  const f = fake({ recent: [ROOM], pcRooms: [pc(ROOM)], pcSend: () => refused });
+  const r = await runKakaoSend(card({ app: OFFICE_APP }), f.deps);
+  assert.equal(r.outcome, 'sent');
+  assert.equal(r.via, 'phone');
+  assert.equal(f.marks.size, 0);
+  assert.match(r.message, /↪ 사무실 PC 카톡으로는 못 보냈어요 — 회사 서버가 접근을 거부했어요/);
+  // company.ts 가 그 세 가지에만 표시를 붙인다(연결 끊김·읽지 못한 응답은 '모름'으로 남는다).
+  const src = readFileSync(new URL('../src/lib/company.ts', import.meta.url), 'utf8');
+  const call = src.slice(src.indexOf('export async function companyCall'));
+  assert.equal(call.split('throw notSent(').length - 1, 3);
+  assert.match(call, /throw new Error\('회사 서버에 연결할 수 없어요/);
+  assert.match(call, /throw new Error\(`회사 서버 응답을 읽지 못했어요/);
+});
+
+test('두 번 보내기 금지: 멈춘 뒤 글을 고쳐 다시 누르면 보내지 않는다(앞 글이 이미 줄에 있을 수 있다)', async () => {
+  const marks = new Map<string, UnsureMark>([['c1', { via: 'officePc', room: ROOM, h: H }]]);
+  const f = fake({ recent: [ROOM], marks, pcRooms: [pc(ROOM)] });
+  const r = await runKakaoSend(card({ text: '네, 운임은 12,500페소입니다.' }), f.deps);
+  assert.equal(r.outcome, 'unsure');
+  assert.ok(r.message.startsWith(SEND_UNSURE));
+  assert.match(r.message, /고친 글은 보내지 않았어요/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(marks.has('c1'), true);
+  // 같은 글이면(앞뒤 빈칸만 다름) 같은 길로 다시 해 본다.
+  const g = fake({ marks, pcRooms: [pc(ROOM)] });
+  assert.equal((await runKakaoSend(card({ text: ` ${TEXT} ` }), g.deps)).outcome, 'queued');
+});
+
+test('두 번 보내기 금지: 멈춤 표시를 폰에 못 적어도 이번 실행 동안은 기억한다. 표시를 못 읽으면 보내지 않는다', async () => {
+  const kv = { getItem: async () => null, setItem: async () => { throw new Error('storage full'); } };
+  const store = unsureStore(kv as never);
+  const a = fake({ recent: [], pcRooms: [pc(ROOM)], pcSend: () => new Error('timeout'), unsure: store });
+  const ra = await runKakaoSend(card(), a.deps);
+  assert.equal(ra.outcome, 'unsure');
+  assert.match(ra.message, /멈춤 표시를 폰에 적지 못했어요/);
+  assert.deepEqual(await store.ids(), ['c1']);
+  // 다시 누름: 이번엔 PC 상태 읽기가 안 되고 휴대폰 알림은 있다 — 그래도 휴대폰으로 안 넘어간다.
+  const b = fake({ recent: [ROOM], pcRooms: new Error('down'), pcSend: () => new Error('timeout'), unsure: store });
+  const rb = await runKakaoSend(card(), b.deps);
+  assert.equal(rb.outcome, 'unsure');
+  assert.deepEqual(b.calls, [`pc:${ROOM}:${TEXT}:c1`]);
+  // 표시 읽기가 깨지면 어느 길도 부르지 않는다.
+  const broken = { get: async () => { throw new Error('io'); }, set: async () => {}, clear: async () => {} };
+  const c = fake({ recent: [ROOM], pcRooms: [pc(ROOM)], unsure: broken });
+  const rc = await runKakaoSend(card(), c.deps);
+  assert.equal(rc.outcome, 'failed');
+  assert.deepEqual(c.calls, []);
+});
+
+test('두 번 보내기 금지: 실제 알림 답장 길은 네이티브 호출이 깨지면 던진다(삼켜서 "안 됨"으로 바꾸지 않는다)', () => {
+  const deps = readFileSync(new URL('../src/lib/sendRouteDeps.ts', import.meta.url), 'utf8');
+  assert.match(deps, /replyToRoom: \(room, text\) => inbox\.replyToRoomStrict\(room, text\)/);
+  const inbox = readFileSync(new URL('../src/lib/inbox.ts', import.meta.url), 'utf8');
+  const strict = inbox.slice(inbox.indexOf('export async function replyToRoomStrict'), inbox.indexOf('export const replyDebugSupported'));
+  assert.match(strict, /return native\.replyToRoom\(room, text\);/);
+  assert.doesNotMatch(strict, /catch/);
+});
+
+test('PC 줄에 넣은 것은 보낸 게 아니다: 화면이 회신 대기를 닫지 않고 "보냄"으로 적지 않는다', () => {
+  const chat = readFileSync(new URL('../src/app/chat.tsx', import.meta.url), 'utf8');
+  assert.match(chat, /if \(!queued\) for \(const f of owed\) actions\.completeFollowup\(f\.id\);/);
+  assert.equal(chat.split("res.outcome === 'queued'").length - 1, 2); // 대화 중 카드 · 초안 카드
+  assert.match(chat, /사무실 PC 줄에 넣음\(아직 안 나감\)/);
 });
 
 test('메신저 섞임 금지: 카톡 초안인데 같은 이름 방의 알림이 다른 메신저에서 왔으면 알림 답장을 쓰지 않는다', async () => {

@@ -824,7 +824,7 @@ export async function companyCall<T = Record<string, unknown>>(
   opts: { params?: Record<string, string>; body?: Record<string, unknown>; timeoutMs?: number } = {},
 ): Promise<T & { ok?: boolean; error?: string; message?: string }> {
   if (!endpointUrl || !token) {
-    throw new Error('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
+    throw notSent('회사 현황이 아직 연결되지 않았어요. 설정 → "회사 현황 연결"에서 주소와 토큰을 넣어 주세요.');
   }
   const url = companyFileUrl(file, opts.params);
   const ctrl = new AbortController();
@@ -843,11 +843,13 @@ export async function companyCall<T = Record<string, unknown>>(
     clearTimeout(timer);
   }
   const text = await res.text();
-  if (res.status === 401 || res.status === 403) throw new Error('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
-  if (res.status === 404 && !text.trim().startsWith('{')) throw new Error(`이 기능의 서버 파일(${file})이 아직 배포되지 않았어요.`);
+  if (res.status === 401 || res.status === 403) throw notSent('회사 서버가 접근을 거부했어요(토큰 불일치). 설정의 토큰을 확인해 주세요.');
+  if (res.status === 404 && !text.trim().startsWith('{')) throw notSent(`이 기능의 서버 파일(${file})이 아직 배포되지 않았어요.`);
   try {
     return JSON.parse(text);
   } catch {
     throw new Error(`회사 서버 응답을 읽지 못했어요 (${res.status}).`);
   }
 }
+/** 서버가 요청을 받지 않은 게 확실한 오류(연결 안 함·토큰 거절·서버 파일 없음). 길 이어 보내기(sendRoute)가 이 표시를 보고 '분명한 실패'로 다룬다. */
+const notSent = (message: string): Error => Object.assign(new Error(message), { notSent: true });

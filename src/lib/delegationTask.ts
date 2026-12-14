@@ -8,6 +8,7 @@ import { DELEGABLE, GATE_DAYS, manilaDay, parseDelegation, pickAutoSends, type D
 import { logError } from './errorLog';
 import { peekIncoming, pushIncoming, pushIncomingChat } from './incoming';
 import { rulesFrom } from './rules';
+import { unsureMarks } from './sendUnsure';
 import { trustStats, type DraftCat } from './trust';
 import { readTrustLog, recordAutoSent } from './trustLog';
 import type { ChatTurn, Followup, Memory } from './types';
@@ -51,6 +52,15 @@ export async function runDelegation(opts: { now?: number } = {}): Promise<number
   const ids = new Set(stored.map((t) => t.id));
   const chat = [...stored, ...incoming.filter((t) => t && !ids.has(t.id))];
   const today = manilaDay(now);
+  // 사장님이 [보내기]를 눌렀는데 나갔는지 모르는 채 멈춘 초안(사무실 PC 줄 응답 끊김 등)은 대신 보내지 않는다 — 같은 글이 두 번 나간다.
+  // 그 표시를 못 읽으면 이번에는 아무것도 대신 보내지 않는다.
+  let unsure: Set<string>;
+  try {
+    unsure = new Set(await unsureMarks.ids());
+  } catch (e) {
+    logError('delegation.unsure', e);
+    return 0;
+  }
   const picks = pickAutoSends(chat, {
     modes,
     stats: trustStats(log, now, GATE_DAYS),
@@ -58,6 +68,7 @@ export async function runDelegation(opts: { now?: number } = {}): Promise<number
     now,
     decided: new Set(log.map((e) => e.key)),
     sentToday: log.filter((e) => e.outcome === 'auto' && manilaDay(e.at) === today).length,
+    unsure,
   });
   if (!picks.length) return 0;
 

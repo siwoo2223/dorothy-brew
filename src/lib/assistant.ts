@@ -36,7 +36,7 @@ import { callTimeOf } from './callStore';
 import { getNeverShare } from './neverShare';
 import { checkOutgoing, unackedRed } from './sendCheck';
 import type { SendOutcome } from './sendRoute';
-import { sendKakaoCard } from './sendRouteDeps';
+import { lastAppOf, sendKakaoCard } from './sendRouteDeps';
 import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
 import { Platform, Share } from 'react-native';
 
@@ -1623,7 +1623,7 @@ export function buildContext(state: AppState, googleEmails: string[] = [], relea
 export type PendingAction =
   /** acked = 확인 카드에서 '그래도 보내기'로 사장님이 확인한 빨간 경고 코드(sendCheck). */
   | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; acked?: string[] }
-  /** app = 초안이 나온 메신저(없으면 카톡). 보낼 길을 고를 때 쓴다(sendRoute.ts) — 카톡이 아닌 방의 글은 카톡 길로 안 보낸다. */
+  /** app = 초안이 나온 메신저. 보낼 길을 고를 때 쓴다(sendRoute.ts) — '카카오톡'·사무실 PC 카톡이라고 적힌 글만 카톡 길(PC 줄·카톡 공유 화면)로 가고, 다른 메신저·적혀 있지 않은 글은 안 간다. */
   | { id: string; kind: 'kakao'; room: string; text: string; app?: string; acked?: string[] }
   /** 전화 전 브리핑: text = 브리핑 줄들. [전화 걸기]를 눌러야 전화 앱이 열린다(걸기는 그 앱에서 사장님이). */
   | { id: string; kind: 'call'; who: string; number: string; label: string; text: string; brief: CallBrief }
@@ -1928,7 +1928,9 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
           m.candidates.length ? ` 가까운 방: ${m.candidates.join(', ')} — "○○ 방이 맞나요?"처럼 후보를 보여 주고 사장님이 고른 뒤에만 다시 send_kakao_reply를 부르세요.` : ' 사장님께 정확한 방 이름을 물어보세요(사진에서 읽은 이름이면 잘못 읽었을 수 있어요).'
         }`;
       }
-      ctx.onPendingAction({ id: localId(), kind: 'kakao', room: m.exact, text });
+      // 그 방 알림이 온 메신저를 카드에 적어 둔다 — 카드의 안내 글·공유 줄·보낼 길이 모두 이 값 하나로 정해진다(모르면 카톡 길 없음).
+      const app = await lastAppOf(m.exact).catch(() => null);
+      ctx.onPendingAction({ id: localId(), kind: 'kakao', room: m.exact, text, ...(app ? { app } : {}) });
       return AWAITING_CONFIRM;
     }
     case 'dev_request': {

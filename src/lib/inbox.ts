@@ -151,6 +151,11 @@ export async function replyToRoom(room: string, text: string): Promise<{ ok: boo
   if (!native?.replyToRoom) return { ok: false, error: '이 기기에서는 알림 답장을 쓸 수 없어요.' };
   return native.replyToRoom(room, text).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
 }
+/** 길 이어 보내기(sendRoute)용: 네이티브가 일부러 돌려준 {ok:false}만 '안 됨'이고, 호출 자체가 깨지면 그대로 던진다(나갔는지 모름 → 다른 길로 넘기지 않는다). */
+export async function replyToRoomStrict(room: string, text: string): Promise<{ ok: boolean; room?: string; app?: string; error?: string }> {
+  if (!native?.replyToRoom) return { ok: false, error: '이 기기에서는 알림 답장을 쓸 수 없어요.' };
+  return native.replyToRoom(room, text);
+}
 export const replyDebugSupported = () => !!native && typeof native.setReplyDebug === 'function';
 export const setReplyDebug = (on: boolean) => native?.setReplyDebug?.(on);
 export const isReplyDebug = () => native?.isReplyDebug?.() ?? false;

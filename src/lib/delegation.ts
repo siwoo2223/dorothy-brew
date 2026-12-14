@@ -73,6 +73,8 @@ export type AutoCtx = {
   decided: ReadonlySet<string>;
   /** 오늘(마닐라) 이미 대신 보낸 수. */
   sentToday: number;
+  /** [보내기]를 눌렀는데 나갔는지 모르는 채 멈춘 초안 id(sendUnsure.ts) — 대신 보내면 두 번 나갈 수 있어 사장님께 남긴다. */
+  unsure?: ReadonlySet<string>;
 };
 
 /**
@@ -86,6 +88,7 @@ export function autoVerdict(turn: Pick<ChatTurn, 'id' | 'createdAt'>, d: ChatDra
   if (d.status || !Number.isFinite(created)) return no('이미 처리됨');
   const key = `${turn.id}:${d.id}`;
   if (ctx.decided.has(key)) return no('이미 처리됨');
+  if (ctx.unsure?.has(d.id)) return no('보냈는지 확인이 필요한 초안');
   const cat = draftCat(d);
   if (ctx.modes[cat] !== 'auto') return no('맡기지 않은 일');
   const stat = ctx.stats.find((s) => s.cat === cat);

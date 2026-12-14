@@ -355,7 +355,7 @@ export function mailAddress(header: string): string {
  * 카톡은 그 방, 메일은 받는 사람으로 — 상대가 그 방·주소로 답하면 저절로 정리된다.
  */
 export function awaitingFromSend(
-  a: { kind: 'kakao'; room: string; text: string } | { kind: 'gmail'; to: string; subject: string; body: string; threadId?: string },
+  a: { kind: 'kakao'; room: string; text: string; app?: string } | { kind: 'gmail'; to: string; subject: string; body: string; threadId?: string },
   sailings: Sailing[] | undefined,
   now: number,
 ): Omit<Followup, 'id' | 'done' | 'createdAt'> | null {
@@ -369,7 +369,10 @@ export function awaitingFromSend(
     return { who: mailName(a.to) || to, what: ask.what, source: 'Gmail', direction: 'awaiting', dueAt: due.dueAt, dueNote: due.dueNote, via: { kind: 'gmail', to, threadId: a.threadId, subject: a.subject } };
   }
   if (!a.room.trim()) return null;
-  return { who: a.room.trim(), what: ask.what, source: '카카오톡', direction: 'awaiting', dueAt: due.dueAt, dueNote: due.dueNote, via: { kind: 'kakao', to: a.room.trim() } };
+  // 보낸 방의 메신저(카드에 적혀 있던 것)를 그대로 옮긴다 — 텔레그램 방의 받을 것이 '카카오톡'으로 적혀 재촉이 카톡으로 가지 않게.
+  const app = String(a.app ?? '').trim();
+  const other = !!app && app !== '카카오톡' && !app.startsWith('카카오톡(');
+  return { who: a.room.trim(), what: ask.what, source: other ? app : '카카오톡', direction: 'awaiting', dueAt: due.dueAt, dueNote: due.dueNote, via: { kind: 'kakao', to: a.room.trim(), ...(app ? { app } : {}) } };
 }
 
 /** 기한 한 줄: '기한 지남(12/02 10:00)' / '12/02 10:00까지'. */

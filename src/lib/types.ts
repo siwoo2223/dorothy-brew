@@ -34,7 +34,7 @@ export type Followup = {
   /** 기한을 어떻게 잡았는지 한 줄(예: "HMM 18차 서류마감 12/03 하루 전"). */
   dueNote?: string;
   /** 어디서 연락하는지(재촉 초안·상대가 답했는지 확인용): 카톡 방 이름 / 문자 번호 / 메일 주소. */
-  via?: { kind: 'kakao' | 'sms' | 'gmail'; to: string; threadId?: string; subject?: string };
+  via?: { kind: 'kakao' | 'sms' | 'gmail'; to: string; threadId?: string; subject?: string; /** kind 'kakao'(메신저 방)일 때 그 방의 메신저 이름(카카오톡·Telegram 등). 모르면 없음 — 재촉 초안이 카톡 길로 잘못 가지 않게 그대로 옮긴다. */ app?: string };
   /** 기한 알림(expo-notifications) id — 처리하거나 지우면 취소한다. */
   notificationId?: string;
 };

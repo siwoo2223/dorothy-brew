@@ -85,6 +85,7 @@ export async function runShipNotice(opts: { force?: boolean; now?: number } = {}
     id: `d-${stamp}-ntc${i}`,
     kind: 'kakao',
     room: g.room,
+    app: '카카오톡', // 거래처 연결에서 정해 둔 카톡 방
     text: noticeText(g.customer, g.items),
     who: g.customer,
     cat: 'notice',

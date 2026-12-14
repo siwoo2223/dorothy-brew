@@ -1402,7 +1402,7 @@ export default function Chat() {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
     if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite' || a.kind === 'pcAction' || a.kind === 'phoneAction') return '';
     // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
-    const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text } : a;
+    const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text, app: OFFICE_APP } : a;
     recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
     const aw = awaitingFromSend(sent, getState().sailings, Date.now());
     // 이미 같은 받을 것이 열려 있으면(재촉을 보낸 경우 등) 새로 넣지 않는다.
@@ -1411,8 +1411,13 @@ export default function Chat() {
     return `\n📥 받을 것에 넣었어요: ${f.who} — ${f.what}${f.dueNote ? ` (${f.dueNote})` : ''}`;
   };
   /** '도로시가 한 일'에 보낸 것을 적는다(전화 브리핑 카드는 executePendingAction 이 적는다). */
-  const logSent = (a: PendingAction, turnId?: string) => {
+  const logSent = (a: PendingAction, turnId?: string, queued = false) => {
     if (a.kind === 'call') return;
+    // 사무실 PC 보낼 줄에 넣은 것은 아직 나간 게 아니다 — '보냄'으로 적지 않는다(결과는 PC 소식으로 따로 올라온다).
+    if (queued && (a.kind === 'kakao' || a.kind === 'kakaoPc')) {
+      logActivity({ kind: 'sent', what: `사무실 PC 줄에 넣음(아직 안 나감): ${a.text}`, to: a.room, turnId }).catch(() => {});
+      return;
+    }
     const kind = a.kind === 'devRequest' ? 'devRequest' : a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' ? 'other' : 'sent';
     const what = a.kind === 'gmail' ? `메일: ${a.subject}` : a.kind === 'devRequest' ? `개발 요청: ${a.title}` : a.kind === 'quoteRates' ? '견적 단가 저장' : a.kind === 'brainLesson' ? `Leo-Brain 교훈 저장: ${a.lesson.title}` : a.kind === 'brainNote' ? 'Leo-Brain 위키 저장' : a.kind === 'aiCall' ? `대신 전화: ${a.text}` : a.kind === 'kakaoPc' ? `사무실 PC 카톡: ${a.text}` : a.text;
     const to = a.kind === 'gmail' ? a.to : a.kind === 'kakao' || a.kind === 'kakaoPc' ? a.room : a.kind === 'aiCall' ? a.to : undefined;
@@ -1433,14 +1438,20 @@ export default function Chat() {
     if (!res.ok) throw new Error(res.message);
     // #239: 다른 길이 다 막혀 공유 화면을 연 경우 — 보낸 것으로 적지 않고 카드만 닫는다(전송은 그 화면에서 사장님이).
     if (res.outcome === 'shared') return sharedPending(a, res.message);
-    logSent(a);
+    closePendingSent(a, res.message, res.outcome === 'queued');
+  };
+  /** 대화 중 확인 카드를 '보냄'(또는 PC 줄에 넣음)으로 닫는다. */
+  const closePendingSent = (a: PendingAction, message: string, queued = false) => {
+    logSent(a, undefined, queued);
     const orig = pending.find((x) => x.id === a.id);
     const [before, after] = [orig ? msgText(orig) : null, msgText(a)];
     if (before != null && after != null) recordChatSend(a.id, 'chat', before, after).catch(() => {});
     setPending((p) => p.filter((x) => x.id !== a.id));
-    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+    actions.appendChat({ role: 'assistant', text: `${queued ? '🕓' : '✅'} ${message}${afterSent(a)}` });
     stickToEnd();
   };
+  /** 나갔는지 몰라 멈춘 카드에서 사장님이 [나갔어요]를 눌렀을 때 대화에 남기는 말(도로시가 확인한 게 아니라 사장님 확인). */
+  const ownerSaidSent = (a: PendingAction) => `사장님이 나갔다고 확인해 주셔서 보낸 것으로 적었어요${a.kind === 'kakao' || a.kind === 'kakaoPc' ? ` — ${a.room}: "${a.text}"` : ''}`;
   /** 도로시가 먼저 써 둔 초안(백그라운드 확인) → 확인 카드에 넣을 보낼 것. */
   const draftAction = (d: ChatDraft): PendingAction =>
     d.kind === 'gmail'
@@ -1461,14 +1472,20 @@ export default function Chat() {
       actions.appendChat({ role: 'assistant', text: `📤 ${res.message}` });
       return;
     }
-    logSent(a, turnId);
+    closePreparedSent(turnId, d, a, res.message, res.outcome === 'queued');
+  };
+  /** 초안 카드를 '보냄'(또는 PC 줄에 넣음)으로 닫는다. 카드는 어느 쪽이든 닫힌다(다시 눌러 두 번 나가지 않게). */
+  const closePreparedSent = (turnId: string, d: ChatDraft, a: PendingAction, message: string, queued = false) => {
+    logSent(a, turnId, queued);
     actions.setChatDraftStatus(turnId, d.id, 'sent');
     recordDraftSent(turnId, d, msgText(a) ?? '').catch(() => {});
     const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
     const own = open.find((f) => f.id === d.followupId);
-    if (own) actions.completeFollowup(own.id);
-    else if (d.followupId && d.who) for (const f of open.filter((x) => x.id.startsWith('wr-') && sameName(x.who, d.who!))) actions.completeFollowup(f.id);
-    actions.appendChat({ role: 'assistant', text: `✅ ${res.message}${afterSent(a)}` });
+    const owed = own ? [own] : d.followupId && d.who ? open.filter((x) => x.id.startsWith('wr-') && sameName(x.who, d.who!)) : [];
+    // PC 줄에 넣은 것은 아직 나간 게 아니라(20분 안에 못 보내면 취소) 회신 대기를 닫지 않는다 — 할 일에 그대로 남는다.
+    if (!queued) for (const f of owed) actions.completeFollowup(f.id);
+    const kept = queued && owed.length ? '\n📌 회신 대기는 닫지 않고 그대로 뒀어요 — PC가 실제로 보냈다는 소식을 보고 정리해 주세요.' : '';
+    actions.appendChat({ role: 'assistant', text: `${queued ? '🕓' : '✅'} ${message}${kept}${afterSent(a)}` });
   };
   const cancelPrepared = (turnId: string, d: ChatDraft) => (a: PendingAction) => {
     tap();
@@ -1499,6 +1516,7 @@ export default function Chat() {
         onSend={sendPrepared(item.id, d)}
         onCancel={cancelPrepared(item.id, d)}
         onShared={sharedPrepared(item.id, d)}
+        onUnsureSent={(a) => closePreparedSent(item.id, d, a, ownerSaidSent(a))}
         quote={d.quote}
         note={autoNoteOf(item, d)}
       />
@@ -1999,7 +2017,7 @@ export default function Chat() {
                   onDraftMessage={companyDocDraft}
                 />
               ) : (
-                <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} onShared={sharedPending} />
+                <SendConfirmCard key={a.id} action={a} onSend={confirmSend} onCancel={cancelSend} onShared={sharedPending} onUnsureSent={(x) => closePendingSent(x, ownerSaidSent(x))} />
               ),
             )}
             {!busy ? <MemoryNoteRows notes={memNotes} onOpen={openMemory} onUndo={undoMemory} /> : null}
