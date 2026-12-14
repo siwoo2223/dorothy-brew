@@ -12,7 +12,7 @@ PC 카톡을 쓰는 동안엔 휴대폰에 알림이 안 와서 도로시(폰)�
 .env
   KF_ROOM_PHOTO_ROOMS  받을 방(; 로 여러 개). 기본 'KF - KINGS FOOD'. 빈 값이면 끔.
   KF_ROOM_PHOTO_DAYS   요일(월화수목금토일 글자, 또는 '매일'). 기본 '월'.
-  KF_ROOM_PHOTO_HOURS  시간(이 PC 시계, HH:MM-HH:MM). 기본 07:00-20:00.
+  KF_ROOM_PHOTO_HOURS  시간(이 PC 시계, HH:MM-HH:MM). 기본 08:00-11:00(Leo 2026-12-14 "오전 8시부터 11시").
 순수 함수(parse_rooms, parse_days, in_hours, dest_for)는 tests/test_room_photo.py.
 """
 from __future__ import annotations
@@ -51,14 +51,14 @@ def parse_days(raw: str | None) -> set[int]:
 
 
 def in_hours(now: dt.datetime, raw: str | None) -> bool:
-    """now 가 'HH:MM-HH:MM' 안인지. 못 읽으면 07:00-20:00."""
+    """now 가 'HH:MM-HH:MM' 안인지. 못 읽으면 08:00-11:00."""
     try:
-        a, b = (raw or "07:00-20:00").split("-")
+        a, b = (raw or "08:00-11:00").split("-")
         ah, am = (int(x) for x in a.strip().split(":"))
         bh, bm = (int(x) for x in b.strip().split(":"))
         start, end = dt.time(ah, am), dt.time(bh, bm)
     except ValueError:
-        start, end = dt.time(7), dt.time(20)
+        start, end = dt.time(8), dt.time(11)
     return start <= now.time() < end
 
 

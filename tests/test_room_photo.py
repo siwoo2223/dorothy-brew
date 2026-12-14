@@ -20,9 +20,11 @@ def test_parse_days():
 def test_in_hours():
     mon = dt.datetime(2026, 12, 14, 9, 30)
     assert rp.in_hours(mon, None)
-    assert not rp.in_hours(mon.replace(hour=6), None)
-    assert not rp.in_hours(mon.replace(hour=20), "07:00-20:00")
-    assert rp.in_hours(mon.replace(hour=21), "bad")  is False
+    assert rp.in_hours(mon.replace(hour=8, minute=0), None)
+    assert not rp.in_hours(mon.replace(hour=7, minute=59), None)
+    assert not rp.in_hours(mon.replace(hour=11, minute=0), None)  # 11시 정각부터는 안 봄
+    assert rp.in_hours(mon.replace(hour=15), "07:00-20:00")
+    assert not rp.in_hours(mon.replace(hour=12), "bad")
 
 
 def test_dest_for_and_move(tmp_path: Path):
@@ -47,4 +49,5 @@ def test_watcher_due(monkeypatch):
     monkeypatch.setenv("KF_ROOM_PHOTO_DAYS", "월")
     w = rp.RoomPhotoWatcher(print, lambda: 999, lambda: 0, state_path=Path("nonexistent_dir_x") / "s.json")
     assert w.due(dt.datetime(2026, 12, 14, 10))
+    assert not w.due(dt.datetime(2026, 12, 14, 12))
     assert not w.due(dt.datetime(2026, 12, 15, 10))
