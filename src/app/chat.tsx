@@ -21,8 +21,10 @@ import { noteMemoryId, undoNote, type MemoryNote } from '../lib/memoryNotes';
 import { hasTurnExtras, TurnExtras } from '../layouts/a/TurnExtras';
 import { PcActionCard } from '../components/PcActionCard';
 import { PhoneActionCard } from '../components/PhoneActionCard';
+import { WpPostCard, type WpLeft } from '../components/WpPostCard';
 import { statusText as pcStatusText, type PcAction, type PcResult } from '../lib/pcRemote';
 import type { PhoneAction, PhoneResult } from '../lib/phoneControl';
+import type { WpMode, WpPostAction, WpResult } from '../lib/wordpress';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -1400,7 +1402,7 @@ export default function Chat() {
    */
   const afterSent = (a: PendingAction): string => {
     // 개발 요청은 사람에게 보낸 게 아니다(회신 대기·받을 것 없음).
-    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite' || a.kind === 'pcAction' || a.kind === 'phoneAction') return '';
+    if (a.kind === 'devRequest' || a.kind === 'quoteRates' || a.kind === 'brainLesson' || a.kind === 'brainNote' || a.kind === 'call' || a.kind === 'aiCall' || a.kind === 'companyWrite' || a.kind === 'pcAction' || a.kind === 'wpPost' || a.kind === 'phoneAction') return '';
     // 사무실 PC 카톡(wave4 PB)도 그 방에 도로시가 보낸 것으로 본다(보낼 줄에 넣은 때 기준).
     const sent = a.kind === 'kakaoPc' ? { kind: 'kakao' as const, room: a.room, text: a.text, app: OFFICE_APP } : a;
     recordDorothySend(sent.kind === 'gmail' ? { kind: 'gmail', to: sent.to, text: `${sent.subject}\n${sent.body}` } : { kind: 'kakao', to: sent.room, text: sent.text }).catch(() => {});
@@ -1541,6 +1543,30 @@ export default function Chat() {
   const pcDone = (a: PcAction, r: PcResult) => {
     logActivity({ kind: 'other', what: `PC 조작 — ${a.text} (${pcStatusText(r)})` }).catch(() => {});
     actions.appendChat({ role: 'assistant', text: `${r.status === 'done' ? '✅' : '⚠️'} PC 조작: ${a.text} — ${pcStatusText(r)}` });
+    stickToEnd();
+  };
+  /** 블로그 글 카드: 워드프레스에 올리기가 끝났을 때(성공·실패·글 주소를 대화와 '도로시가 한 일'에 남긴다). 카드는 그대로 둔다. */
+  const wpDone = (a: WpPostAction, mode: WpMode, r: WpResult) => {
+    if (r.ok) logActivity({ kind: 'sent', what: `블로그 글 ${mode === 'publish' ? '게시' : '초안 올림'}: ${a.title}`, to: '워드프레스' }).catch(() => {});
+    actions.appendChat({ role: 'assistant', text: r.ok ? `✅ ${r.message}` : `⚠️ 워드프레스에 ${mode === 'publish' ? '게시' : '초안으로 올리기'} 실패 — ${a.title}\n${r.message}` });
+    stickToEnd();
+  };
+  /** 블로그 글 카드의 [취소]·[닫기]: 워드프레스에 글이 남아 있으면(또는 남았을 수 있으면) '올리지 않음'이라고 적지 않는다. */
+  const wpCancel = (a: WpPostAction, left?: WpLeft) => {
+    if (!left) return cancelSend(a);
+    tap();
+    const note =
+      left === 'draft'
+        ? '글은 워드프레스에 초안으로 남아 있어요(공개까지 됐는지는 관리자 화면 → 글에서 확인해 주세요). 필요 없으면 거기서 지워 주세요.'
+        : '올라갔는지 확인하지 못한 초안이 워드프레스에 남아 있을 수 있어요. 관리자 화면 → 글 → 초안에서 확인해 주세요.';
+    logActivity({ kind: 'cancelled', what: `블로그 글 카드 닫음 — ${a.title} (${left === 'draft' ? '워드프레스에 초안 남음' : '초안이 올라갔는지 확인 못 함'})` }).catch(() => {});
+    setPending((p) => p.filter((x) => x.id !== a.id));
+    actions.appendChat({ role: 'assistant', text: `✋ 블로그 글 카드를 닫았어요 — ${a.title}\n${note}` });
+    stickToEnd();
+  };
+  /** 블로그 글 카드의 [네이버 블로그에 붙여넣기]: 복사하고 글쓰기 화면만 열었다(발행은 사장님이 네이버에서). */
+  const wpNaver = (a: WpPostAction, copied: boolean) => {
+    actions.appendChat({ role: 'assistant', text: `${copied ? '📋 글을 복사하고 네이버 블로그 글쓰기 화면을 열었어요' : '📤 공유창으로 글을 넘겼어요'} — ${a.title}\n붙여넣기와 발행은 직접 눌러 주세요(도로시는 네이버에 올리지 않았어요).` });
     stickToEnd();
   };
   /** 휴대폰 조작 카드의 [실행]이 끝났을 때: 카드는 그대로 두고, 대화와 '도로시가 한 일'에 남긴다. */
@@ -2006,6 +2032,8 @@ export default function Chat() {
                 <PcActionCard key={a.id} action={a} onCancel={cancelSend} onDone={pcDone} />
               ) : a.kind === 'phoneAction' ? (
                 <PhoneActionCard key={a.id} action={a} onCancel={cancelSend} onDone={phoneDone} />
+              ) : a.kind === 'wpPost' ? (
+                <WpPostCard key={a.id} action={a} onCancel={wpCancel} onDone={wpDone} onNaver={wpNaver} />
               ) : a.kind === 'companyWrite' ? (
                 <CompanyWriteCard
                   key={a.id}
