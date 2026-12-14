@@ -43,6 +43,7 @@ import { DevRequestCard } from '../components/DevRequestCard';
 import { CostCard } from '../components/CostCard';
 import { DailyWrapCard } from '../components/DailyWrapCard';
 import { DunningCard } from '../components/DunningCard';
+import { FixedCostCard } from '../components/FixedCostCard';
 import { MeetingBriefCard } from '../components/MeetingBriefCard';
 import { OrderRelayCard } from '../components/OrderRelayCard';
 import { ShipNoticeCard } from '../components/ShipNoticeCard';
@@ -237,6 +238,7 @@ export default function Settings() {
         <MeetingBriefCard />
         <DailyWrapCard />
         <DunningCard />
+        <FixedCostCard />
         <OrderRelayCard />
         <ShipNoticeCard />
         <DepositMatchCard />

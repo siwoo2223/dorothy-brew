@@ -15,6 +15,7 @@ export const SCREENS = {
   journal: '/journal',
   documents: '/documents',
   expenses: '/expenses',
+  fixedcosts: '/fixedcosts',
   meeting: '/meeting',
   today: '/today',
   watches: '/watches',
@@ -91,7 +92,7 @@ export function parseAppLink(url: string): ScreenReq | null {
 export const SCREEN_LABEL: Record<ScreenName, string> = {
   camera: '카메라', schedule: '출항 스케줄', finance: '회사 돈', receivables: '미수금', company: '회사 화물',
   shipments: '화물 목록', shipment: '화물 상세', tasks: '할 일', memory: '기억', journal: '여행 일지',
-  documents: '견적·인보이스 보관함', expenses: '지출', meeting: '회의 녹음', today: '오늘 한눈에',
+  documents: '견적·인보이스 보관함', expenses: '지출', fixedcosts: '월 고정지출', meeting: '회의 녹음', today: '오늘 한눈에',
   watches: '예약·감시',
   activity: '도로시가 한 일·회사 변경 기록',
   logs: '기록 검색',

@@ -68,7 +68,7 @@ export const TEAM: readonly TeamMember[] = [
   {
     id: 'finance', division: 'work', name: '정산팀', emoji: '💰',
     role: '견적·미수금·비용·컨테이너 손익·관계회사 내부거래 담당. 회사 서버 숫자를 통화별(₱·₩ 따로)로 정확히 맞춘다.',
-    tools: [...COMMON, ...COMPANY_READ, ...MAIL_MSG, ...DOCS, 'get_exchange_rate', 'quick_quote', 'itemized_freight', 'read_sheet', 'customer_contacts', 'team_overview'],
+    tools: [...COMMON, ...COMPANY_READ, 'fixed_costs', ...MAIL_MSG, ...DOCS, 'get_exchange_rate', 'quick_quote', 'itemized_freight', 'read_sheet', 'customer_contacts', 'team_overview'],
   },
   {
     id: 'sales', division: 'work', name: '영업팀', emoji: '🤝',

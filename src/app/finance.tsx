@@ -207,6 +207,17 @@ export default function FinanceScreen() {
             </View>
           </Pressable>
 
+          {/* 매달 나가는 돈(급여·4대보험·임대료…) 목록과 이번 달 대조 */}
+          <Pressable
+            onPress={() => router.navigate('/fixedcosts')}
+            style={({ pressed }) => [styles.listCard, { backgroundColor: t.card, borderColor: t.border, opacity: pressed ? 0.85 : 1 }]}
+          >
+            <View style={styles.line}>
+              <Text style={{ color: t.text, fontSize: 15, fontWeight: '700', flex: 1 }}>💸 월 고정지출 (한국 통장)</Text>
+              <Text style={{ color: t.accent, fontSize: 14 }}>대조 ›</Text>
+            </View>
+          </Pressable>
+
           {/* 이번 달 지출 분류별 (통장 출금 기준) */}
           {fin.expenseByCategory.length > 0 && (
             <>
