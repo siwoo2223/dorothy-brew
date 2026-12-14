@@ -12,6 +12,8 @@ import { InBubble, LongPressBubble, MessageMenu, type BubbleRect, type MenuActio
 import { markExternalLaunch } from '../lib/appReturn';
 import { CARRY_MAX_MS, planCarry, type Carried } from '../lib/attachCarry';
 import { prepareImage } from '../lib/imageShrink';
+import { mailCardDrafts, sendMailCard, sentStampText, supersededMailCards, supersededNote } from '../lib/mailCard';
+import { MailSentStamp } from '../components/MailSentStamp';
 import { askShotPermission, clipboardImage, findRecentShot, readShot, type ShotState } from '../lib/recentShot';
 import { plainText, widestTable } from '../lib/markdown';
 import { useNavReady } from '../lib/useNavReady';
@@ -1310,6 +1312,20 @@ export default function Chat() {
     if (atts.length || carried.length) setCarried(carry.next);
     const docs = [...pdfFiles.map((p) => ({ name: p.name, base64: p.base64 })), ...carry.docs];
     const defaultAsk = imgs.length ? '이 사진(들)에서 중요한 내용을 읽어서 정리해 줘.' : atts.length ? '첨부한 파일을 읽고 중요한 내용을 정리해 줘.' : '';
+    // 메일 확인 카드(#230)는 화면 기억이 아니라 이 답(대화 턴)에 저장한다 — 다음 말을 보내도, 앱을 다시 열어도 남게.
+    const mailCards: Extract<PendingAction, { kind: 'gmail' }>[] = [];
+    const keepMailCards = (text: string) => {
+      const drafts = mailCardDrafts(mailCards);
+      if (!drafts.length) return { text };
+      // 같은 메일을 다시 쓴 것이면 아직 안 보낸 옛 카드는 닫는다(옛 글이 실수로 나가지 않게). 닫은 것은 이 답 끝과 '도로시가 한 일'에 적는다.
+      const closed = supersededMailCards(getState().chat, drafts, Date.now());
+      for (const old of closed) {
+        actions.setChatDraftStatus(old.turnId, old.draftId, 'cancelled');
+        logActivity({ kind: 'cancelled', what: '안 보냄 — 메일을 새로 써서 옛 초안을 닫음', turnId: old.turnId }).catch(() => {});
+      }
+      const note = supersededNote(closed.length);
+      return { text: note ? `${text}\n\n${note}` : text, drafts };
+    };
     try {
       // '화면 기준' 대화(C 화면의 '도' 버튼): 보던 화면 요약을 이 턴에만 숨은 자료로 함께 보낸다(기록엔 안 남음).
       const scope = getChatScope();
@@ -1336,7 +1352,9 @@ export default function Chat() {
           if (inflight.current?.controller === controller) inflight.current.wrote.push(name);
         },
         onPendingAction: (a) => {
-          if (live()) setPending((p) => [...p, a]);
+          if (!live()) return;
+          if (a.kind === 'gmail') mailCards.push(a);
+          else setPending((p) => [...p, a]);
         },
         // 멈춘 뒤 끝난 작업도 되돌릴 수 있게 항상 남긴다.
         onUndoable: (u) => setUndos((l) => [...l, u]),
@@ -1364,7 +1382,7 @@ export default function Chat() {
       const capNote = takeCapNotice();
       const full = capNote ? `${reply}\n\n${capNote}` : reply;
       const costTurnId = sentTurn?.role === 'user' ? sentTurn.id : undefined;
-      actions.appendChat({ role: 'assistant', text: full, model: usedModel, ...(costTurnId ? { costTurnId } : {}) });
+      actions.appendChat({ role: 'assistant', model: usedModel, ...(costTurnId ? { costTurnId } : {}), ...keepMailCards(full) });
       // 도트 + '한 글자씩': 흘러나오며 이미 보인 곳부터 이어서 친다(스트리밍 없이 한 번에 온 답은 처음부터).
       const arrived = getState().chat[getState().chat.length - 1];
       if (t.pixel && getSkinPref().typing && arrived?.role === 'assistant' && typedSoFar < full.length) setTyping({ id: arrived.id, from: typedSoFar });
@@ -1382,7 +1400,7 @@ export default function Chat() {
       if (controller.signal.aborted) return; // 멈춤에 따른 취소 오류는 조용히 무시
       logError('chat.send', e); // 건의·버그 신고에 '최근 오류'로 실린다
       const msg = describeError(e);
-      actions.appendChat({ role: 'assistant', text: `⚠️ ${msg}` });
+      actions.appendChat({ role: 'assistant', ...keepMailCards(`⚠️ ${msg}`) });
       if (!draggedSinceSend.current) stickToEnd();
       if (voiceReply) speak(msg, afterReply);
     } finally {
@@ -1457,7 +1475,7 @@ export default function Chat() {
   /** 도로시가 먼저 써 둔 초안(백그라운드 확인) → 확인 카드에 넣을 보낼 것. */
   const draftAction = (d: ChatDraft): PendingAction =>
     d.kind === 'gmail'
-      ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId }
+      ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId, mail: d.mail }
       : d.kind === 'brainNote'
         ? { id: d.id, kind: 'brainNote', text: d.text, note: d.note }
         : d.cat === 'order' && d.app === OFFICE_APP
@@ -1466,7 +1484,11 @@ export default function Chat() {
           : { id: d.id, kind: 'kakao', room: d.room, text: d.text, ...(d.app ? { app: d.app } : {}) };
   /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
   const sendPrepared = (turnId: string, d: ChatDraft) => async (a: PendingAction) => {
-    const res = await executePendingAction(a);
+    // 메일은 sendMailCard 하나로만 보낸다(#230): 누른 그 순간의 저장 상태를 다시 보고(이미 보냄·취소·기한), 결과를 카드에 남긴다.
+    const res =
+      d.kind === 'gmail'
+        ? await sendMailCard(turnId, d.id, a, { chat: () => getState().chat, patch: actions.setChatDraftMail, execute: executePendingAction, now: Date.now })
+        : await executePendingAction(a);
     if (!res.ok) throw new Error(res.message);
     // #239: 다른 길이 다 막혀 공유 화면을 연 경우 — 보낸 것으로 세지 않고(나갔는지 알 수 없음) 카드만 닫는다.
     if (res.outcome === 'shared') {
@@ -1479,7 +1501,8 @@ export default function Chat() {
   /** 초안 카드를 '보냄'(또는 PC 줄에 넣음)으로 닫는다. 카드는 어느 쪽이든 닫힌다(다시 눌러 두 번 나가지 않게). */
   const closePreparedSent = (turnId: string, d: ChatDraft, a: PendingAction, message: string, queued = false) => {
     logSent(a, turnId, queued);
-    actions.setChatDraftStatus(turnId, d.id, 'sent');
+    // 메일 카드는 sendMailCard 가 보낸 결과(도장)를 카드에 남기므로 닫지 않는다(#230).
+    if (d.kind !== 'gmail') actions.setChatDraftStatus(turnId, d.id, 'sent');
     recordDraftSent(turnId, d, msgText(a) ?? '').catch(() => {});
     const open = getState().followups.filter((f) => !f.done && f.direction !== 'awaiting');
     const own = open.find((f) => f.id === d.followupId);
@@ -1509,9 +1532,12 @@ export default function Chat() {
    */
   const draftCards = (item: ChatTurn) => {
     const extras = hasTurnExtras(item) ? <TurnExtras key="a-extras" item={item} /> : null;
-    const list = Array.isArray(item.drafts) ? item.drafts.filter((d) => d && !d.status) : [];
-    if (!list.length || !(Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS)) return extras;
-    const cards = list.map((d) => (
+    const all = Array.isArray(item.drafts) ? item.drafts.filter((d) => d) : [];
+    // 보낸 메일은 카드 자리에 도장 한 줄로 남는다(#230: 언제·어디로·어느 계정). 기한과 상관없이 보인다.
+    const stamps = all.map((d) => (d.kind === 'gmail' && d.status === 'sent' && sentStampText(d.mail) ? <MailSentStamp key={`s-${d.id}`} to={d.to} subject={d.subject} text={sentStampText(d.mail)} /> : null)).filter((x) => x != null);
+    const list = Date.now() - Date.parse(item.createdAt) < DRAFT_TTL_MS ? all.filter((d) => !d.status) : [];
+    if (!list.length && !stamps.length) return extras;
+    const cards = [...stamps, ...list.map((d) => (
       <SendConfirmCard
         key={d.id}
         action={draftAction(d)}
@@ -1522,7 +1548,7 @@ export default function Chat() {
         quote={d.quote}
         note={autoNoteOf(item, d)}
       />
-    ));
+    ))];
     return extras ? [extras, ...cards] : cards;
   };
   const cancelSend = (a: PendingAction) => {

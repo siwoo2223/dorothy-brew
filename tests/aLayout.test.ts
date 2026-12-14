@@ -42,6 +42,16 @@ test('unsent reply drafts count, sent/cancelled/expired/answered ones do not', (
   assert.equal(a.waitingItems({ ...empty, chat, followups: [{ ...owe, done: true }] }, now).length, 0);
 });
 
+test('사장님이 부탁한 메일 카드(#230)는 받을 것이 없어도 보낼 때까지 서랍에 남는다', () => {
+  const m = (id: string, extra: object = {}) => ({ id, kind: 'gmail' as const, to: 'buyer@a.example', subject: 'Re: 문의', body: 'x', threadId: 'me@kf.example|~|T1', cat: 'chat' as const, ...extra });
+  const chat = [
+    turn({ id: 't1', drafts: [m('live'), m('sent', { status: 'sent' as const }), m('cancelled', { status: 'cancelled' as const })] }),
+    turn({ id: 'old', createdAt: iso(now - 49 * H), drafts: [m('old')] }),
+  ];
+  const items = a.waitingItems({ ...empty, chat }, now);
+  assert.deepEqual(items.map((i) => [i.title, i.value, i.turnId]), [['buyer@a.example 메일 보내기', '카드 있음', 't1']]);
+});
+
 test('nudge drafts need an open 받을 것; late 받을 것 without a draft is listed once', () => {
   const aw: Followup = { id: 'f1', who: '가나푸드', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - H) };
   const aw2: Followup = { id: 'f2', who: '누리식당', what: '패킹리스트', done: false, createdAt: iso(now - 30 * H), direction: 'awaiting', dueAt: iso(now - 2 * H) };

@@ -6,7 +6,7 @@
 import type { BriefItem } from '../../lib/briefItems';
 import type { AppState } from '../../lib/store';
 import type { ChatTurn, TodoCandidate } from '../../lib/types';
-import { sameName } from '../../lib/waiting';
+import { mailName, sameName } from '../../lib/waiting';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -86,7 +86,10 @@ export function waitingItems(s: WaitState, now = Date.now()): WaitItem[] {
     for (const d of turn.drafts) {
       if (!d || d.status || d.kind === 'brainNote') continue; // 위키 정리 카드는 답장 기다림이 아니다
       const who = (d.who || (d.kind === 'kakao' ? d.room : d.to) || '').trim();
-      if (d.followupId) {
+      if (d.cat === 'chat' && d.kind === 'gmail') {
+        // 사장님이 부탁해 만든 메일 카드(#230): 회신 대기와 상관없이 보낼 때까지 남는다.
+        drafts.push({ key: `d-${turn.id}-${d.id}`, tone: 'warn', title: `${d.who || mailName(d.to) || who ? `${d.who || mailName(d.to) || who} ` : ''}메일 보내기`, value: '카드 있음', turnId: turn.id });
+      } else if (d.followupId) {
         // 사장님이 카톡에서 직접 답해 회신 대기가 저절로 빠졌으면 더는 기다리는 게 아니다.
         const f = followups.find((x) => x.id === d.followupId);
         if (f?.done) continue;

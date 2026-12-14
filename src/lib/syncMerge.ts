@@ -167,6 +167,40 @@ export function sortChat(chat: ChatTurn[]): ChatTurn[] {
   return [...chat].sort((a, b) => str(a.createdAt).localeCompare(str(b.createdAt)) || a.id.localeCompare(b.id));
 }
 
+const draftRank = (s: unknown): number => (s === 'sent' ? 2 : s === 'cancelled' ? 1 : 0);
+
+/**
+ * 초안 카드의 '보냄·취소' 표시는 되돌아가지 않는다(#230). 대화는 말(턴) 통째로 최근 쪽이 이기는데, 한 말에 카드가 둘이면
+ * 한 기기에서 보낸 표시가 다른 기기의 더 늦은 변경(다른 카드 취소)에 덮여 지워질 수 있다 — 그러면 보낸 메일 카드가
+ * 안 보낸 카드로 되살아나 한 번 더 나간다. 그래서 이긴 쪽 말에, 진 쪽(이 기기·원격)의 더 앞선 표시를 카드마다 되붙인다:
+ * 보냄 > 취소 > 없음. (표시가 없는 카드끼리는 예전처럼 최근 쪽 말 그대로다.)
+ * 바뀐 게 없으면 받은 말을 그대로 돌려준다.
+ */
+export function keepDraftMarks(merged: ChatTurn[], ...sides: (ChatTurn[] | undefined)[]): ChatTurn[] {
+  type D = NonNullable<ChatTurn['drafts']>[number];
+  const maps = sides.map((side) => new Map((side ?? []).filter((t) => t && Array.isArray(t.drafts)).map((t) => [t.id, t] as const)));
+  return merged.map((turn) => {
+    if (!turn || !Array.isArray(turn.drafts)) return turn;
+    let changed = false;
+    const drafts = turn.drafts.map((d) => {
+      let out: D = d;
+      for (const m of maps) {
+        const other = m.get(turn.id);
+        if (!out || !other || other === turn) continue;
+        const o = other.drafts?.find((x) => x && x.id === out.id) as D | undefined;
+        if (!o || o.kind !== out.kind) continue;
+        if (draftRank(o.status) > draftRank(out.status)) {
+          // 보낸(닫은) 쪽의 카드를 통째로: 표시와 함께 보낸 결과(도장)·실제로 나간 제목·내용이 따라온다.
+          out = o;
+          changed = true;
+        }
+      }
+      return out;
+    });
+    return changed ? { ...turn, drafts } : turn;
+  });
+}
+
 /** 알림 번호처럼 이 기기에서만 뜻이 있는 값은 이 기기 것을 지킨다. */
 const keepNotification = <T extends { notificationId?: string }>(l: T, r: T): T => ({ ...r, notificationId: l.notificationId });
 
@@ -188,7 +222,7 @@ export function mergeData(local: SyncData, remote: Partial<SyncData> | null, now
     const have = new Set(local.chat.map((t) => t.id));
     remoteChat = remoteChat.filter((t) => have.has(t.id) || str(t.createdAt) >= oldest);
   }
-  const chat = sortChat(mergeList(local.chat, remoteChat, tombs.chat));
+  const chat = sortChat(keepDraftMarks(mergeList(local.chat, remoteChat, tombs.chat), local.chat, remoteChat));
   const memories = mergeList(local.memories, remote?.memories, tombs.memories);
   const tasks = mergeList(local.tasks, remote?.tasks, tombs.tasks, { pick: keepNotification });
   const followups = mergeList(local.followups, remote?.followups, tombs.followups, { pick: keepNotification });

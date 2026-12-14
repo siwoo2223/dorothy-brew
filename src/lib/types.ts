@@ -1,4 +1,5 @@
 import type { NoteSave } from './brainText';
+import type { MailCardState } from './mailCard';
 
 export type Task = {
   id: string;
@@ -196,7 +197,8 @@ export type ChatTurn = {
  */
 export type ChatDraft = (
   | { id: string; kind: 'kakao'; room: string; text: string; app?: string }
-  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string }
+  /** mail(#230): 보내는 계정·경고·보낸 결과. 사장님 부탁으로 만든 메일 카드와, 보낸 뒤의 도장에 쓴다. 예전 초안엔 없음. */
+  | { id: string; kind: 'gmail'; to: string; subject: string; body: string; threadId?: string; mail?: MailCardState }
   /** Leo-Brain 위키 정리 제안(하루 한 번). 밖으로 보내지 않고 [저장]을 누르면 위키에 쓴다. */
   | { id: string; kind: 'brainNote'; text: string; note: NoteSave }
 ) & {

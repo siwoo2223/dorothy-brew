@@ -16,6 +16,8 @@ import {
   userJustActed,
   WEB_CLIENT_ID_KEY,
 } from './googleWeb';
+import { buildRawMail, toBase64Url } from './mailCompose';
+import { planMail, sendPlannedMail, type MailDeps, type MailPlan, type MailSent } from './mailSend';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -395,6 +397,7 @@ export function describeGoogleError(status: number, body: string, email: string,
   const who = email ? `${email} 계정` : '구글 계정';
   const err = (m: string) => new GoogleApiError(m, status, reasons);
   if (has('insufficientpermissions', 'access_token_scope_insufficient') || /insufficient authentication scopes/i.test(message)) {
+    if (!has('insufficientpermissions', 'access_token_scope_insufficient')) reasons.push('insufficientPermissions');
     return err(`${who}에 ${service} 권한이 없어요. 설정 → 구글 연결에서 이 계정을 "해제"하고 다시 연결할 때, 구글 화면의 '${service}' 항목에 꼭 체크해 주세요.`);
   }
   if (has('storagequotaexceeded')) return err('구글 드라이브 용량이 가득 찼어요. 드라이브에서 필요 없는 파일(오래된 통화 녹음 등)을 지우거나 용량을 늘린 뒤 다시 해 주세요.');
@@ -425,7 +428,14 @@ async function api<T>(token: string, url: string, init: RequestInit = {}, reauth
   let res = await call(token);
   // A token Google rejects (401) though our clock thinks it is fresh — force a new one and retry once.
   // (토큰을 쓴 그 계정을 새로 고친다 — 예전엔 늘 첫 계정을 새로 고쳐, 두 번째 계정은 계속 401이었다.)
-  if (res.status === 401) res = await call(await freshToken(reauthEmail, true));
+  // 새 토큰을 못 받으면 구글의 답은 여전히 401(거절)이다 — 그 코드를 붙여 둔다(메일 보내기가 '안 나감'으로 읽게, #230).
+  if (res.status === 401) {
+    res = await call(
+      await freshToken(reauthEmail, true).catch((e: unknown) => {
+        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { status: 401 });
+      }),
+    );
+  }
   if (!res.ok) throw describeGoogleError(res.status, await res.text().catch(() => ''), reauthEmail, serviceOf(url));
   return res.json() as Promise<T>;
 }
@@ -631,11 +641,6 @@ function utf8Decode(bytes: Uint8Array): string {
   return out;
 }
 
-function utf8ToBase64Url(text: string): string {
-  const bin = unescape(encodeURIComponent(text));
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 function findBody(part: RawPart, mime: string): string | undefined {
   if (part.mimeType === mime && part.body?.data) return utf8Decode(base64UrlToBytes(part.body.data));
   for (const p of part.parts ?? []) {
@@ -677,8 +682,32 @@ export async function readAttachment(messageId: string, attachmentId: string): P
   return b64 + '='.repeat((4 - (b64.length % 4)) % 4);
 }
 
-/** A header value on one line: a CR/LF inside To/Subject would let the text inject extra headers (Bcc:…). */
-const headerSafe = (v: string) => String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
+/**
+ * 메일 보내기 규칙(mailSend.ts)이 쓰는 실제 통신: 계정 목록, 원래 대화의 머리글 읽기, 한 통 보내기.
+ * 토큰은 늘 그 계정 것만 쓴다(계정이 없으면 첫 계정으로 돌리는 freshToken 의 기본 동작을 여기서는 쓰지 않는다).
+ */
+async function tokenForExactly(email: string): Promise<string> {
+  const account = (await loadAccounts()).find((a) => a.email === email);
+  if (!account) throw new Error(`${email} 계정이 연결되어 있지 않아요. 설정 → 구글 연결에서 연결해 주세요.`);
+  return accessTokenFor(account);
+}
+const gmailDeps: MailDeps = {
+  accounts: connectedEmails,
+  thread: async (email, threadId) => {
+    const q = new URLSearchParams({ format: 'metadata' });
+    for (const h of ['Message-ID', 'References', 'Subject', 'From', 'To', 'Cc', 'Reply-To']) q.append('metadataHeaders', h);
+    const t = await api<{ messages?: { id: string; labelIds?: string[]; payload?: RawPart }[] }>(await tokenForExactly(email), `${GMAIL}/threads/${encodeURIComponent(threadId)}?${q}`, {}, email);
+    return (t.messages ?? []).map((m) => ({ id: m.id, labelIds: m.labelIds, headers: m.payload?.headers }));
+  },
+  token: tokenForExactly,
+  post: async (email, token, payload) =>
+    api<{ id?: string; threadId?: string }>(token, `${GMAIL}/messages/send`, { method: 'POST', body: JSON.stringify(payload) }, email),
+};
+
+/** 카드를 띄우기 전에: 어느 계정으로, 새 메일인지 답장인지(답장이면 원래 제목·낯선 받는 사람). 보내지 않는다. */
+export function planMailSend(input: { to: string; subject: string; threadId?: string; from?: string }): Promise<MailPlan> {
+  return planMail(input, gmailDeps);
+}
 
 /**
  * Saves a draft in Gmail; Dorothy never sends mail on her own, so the user reviews and sends it.
@@ -686,28 +715,22 @@ const headerSafe = (v: string) => String(v ?? '').replace(/[\r\n]+/g, ' ').trim(
  * mail uses the first connected account.
  */
 export async function createDraft(input: { to: string; subject: string; body: string; threadId?: string }) {
-  const routed = input.threadId ? routeId(input.threadId) : { email: '', realId: undefined as string | undefined };
-  const token = await tokenForEmail(routed.email);
-  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(headerSafe(input.subject))))}?=`;
-  const raw = [`To: ${headerSafe(input.to)}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
-  const draft = await api<{ id: string }>(token, `${GMAIL}/drafts`, {
+  const plan = await planMail(input, gmailDeps);
+  const raw = buildRawMail({ to: input.to, subject: plan.subject, body: input.body, inReplyTo: plan.inReplyTo, references: plan.references });
+  const draft = await api<{ id: string }>(await tokenForExactly(plan.from), `${GMAIL}/drafts`, {
     method: 'POST',
-    body: JSON.stringify({ message: { raw: utf8ToBase64Url(raw), threadId: routed.realId } }),
-  });
+    body: JSON.stringify({ message: { raw: toBase64Url(raw), threadId: plan.threadId } }),
+  }, plan.from);
   return { id: draft.id };
 }
 
-/** Actually sends an email. Only call after the user has clearly confirmed sending. */
-export async function sendMail(input: { to: string; subject: string; body: string; threadId?: string }) {
-  const routed = input.threadId ? routeId(input.threadId) : { email: '', realId: undefined as string | undefined };
-  const token = await tokenForEmail(routed.email);
-  const subject = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(headerSafe(input.subject))))}?=`;
-  const raw = [`To: ${headerSafe(input.to)}`, `Subject: ${subject}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.body].join('\r\n');
-  const sent = await api<{ id: string }>(token, `${GMAIL}/messages/send`, {
-    method: 'POST',
-    body: JSON.stringify({ raw: utf8ToBase64Url(raw), threadId: routed.realId }),
-  });
-  return { id: sent.id, from: routed.email || undefined };
+/**
+ * Actually sends an email. Only call after the user has clearly confirmed sending.
+ * 답장(threadId)은 그 메일의 계정에서 답장 머리글을 붙여 보내고, 어디로 갔는지(where)를 Gmail 답에서 읽어 돌려준다.
+ * 못 보냈으면 MailSendError(sent: 'no' = 안 나감 · 'unknown' = 나갔는지 모름). 한 번만 요청하고 다시 시도하지 않는다.
+ */
+export async function sendMail(input: { to: string; subject: string; body: string; threadId?: string; from?: string }): Promise<MailSent> {
+  return sendPlannedMail(input, gmailDeps);
 }
 
 /** Deletes an event Dorothy just created (the chat's ↩ 되돌리기). Same account as createEvent's default. */
