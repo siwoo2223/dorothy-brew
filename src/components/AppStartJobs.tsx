@@ -132,7 +132,7 @@ export function AppStartJobs() {
         if (Platform.OS !== 'web') {
           runTeamRoutines({
             run: (member, task) => runTeamMember(member, task, getState(), actions),
-            post: (text) => actions.appendChat({ role: 'assistant', text }),
+            post: (text, room) => actions.appendChat({ role: 'assistant', text }, room),
           }).catch((e) => logError('appJobs.teamRoutines', e));
         }
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;

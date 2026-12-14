@@ -71,14 +71,16 @@ export default function TopicsScreen() {
     useCallback(() => {
       let live = true;
       const chat = getState().chat ?? [];
+      // 팀별 대화방의 말도 같이 나눈다(목록 줄에 [○○ 방]으로 보인다).
+      const roomTurns = Object.values(getState().rooms?.turns ?? {}).flat();
       const end = chat[chat.length - 1];
       archiveTurns(chat[0]?.id ?? 'none')
         .then((old) => {
           if (!live) return;
-          const sig = `${chat[0]?.id ?? 'none'}|${old.length}|${chat.length}|${end?.id ?? ''}|${end?.updatedAt ?? ''}|${end?.text.length ?? 0}`;
+          const sig = `${chat[0]?.id ?? 'none'}|${old.length}|${chat.length}|${end?.id ?? ''}|${end?.updatedAt ?? ''}|${end?.text.length ?? 0}|${roomTurns.length}|${roomTurns.reduce((m, x) => (x.createdAt > m ? x.createdAt : m), '')}`;
           if (sig !== seen.current) {
             seen.current = sig;
-            setTurns(joinTurns(old, chat));
+            setTurns(joinTurns(old, chat, roomTurns));
           }
           setReady(true);
         })
@@ -200,12 +202,15 @@ export default function TopicsScreen() {
         t={t}
         item={shown}
         folders={folders}
-        isLive={!!shown && (state.chat ?? []).some((x) => x.id === shown.ex.id)}
+        isLive={!!shown && (!!shown.ex.turns[0]?.room || (state.chat ?? []).some((x) => x.id === shown.ex.id))}
         onClose={() => setDetail(null)}
         onMove={move}
         onOpenChat={(id) => {
           setDetail(null);
-          openTurn(id, getState().chat ?? [], () => router.navigate('/chat'));
+          // 팀 대화방의 말이면 그 방으로.
+          const room = shown?.ex.turns[0]?.room;
+          if (room) router.navigate({ pathname: '/room', params: { id: room } });
+          else openTurn(id, getState().chat ?? [], () => router.navigate('/chat'));
         }}
       />
     </>

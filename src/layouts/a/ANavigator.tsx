@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { UpdateChip } from '../../components/AppStartJobs';
 import { setChatScope, useChatScope } from '../../lib/chatScope';
 import { manilaDateLabel } from '../../lib/feedData';
+import { totalUnread } from '../../lib/rooms';
 import { useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
 import { ADrawerHost } from './ADrawer';
@@ -59,6 +60,7 @@ function ChatHeader() {
         )}
       </View>
       <UpdateChip />
+      <RoomsButton />
       {n > 0 && (
         <Pressable
           onPress={() => openADrawer('pending')}
@@ -74,13 +76,31 @@ function ChatHeader() {
   );
 }
 
+/** 대화방 목록(도로시 + 팀 대화방). 팀 방에 안 읽은 말이 있으면 수를 붙인다. */
+function RoomsButton() {
+  const t = useTheme();
+  const { state, loaded } = useStore();
+  const unread = loaded ? totalUnread(state.rooms) : 0;
+  return (
+    <Pressable
+      onPress={() => router.navigate('/rooms')}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={`대화방 목록${unread ? `, 안 읽은 말 ${unread}개` : ''}`}
+      style={({ pressed }) => [styles.pill, { backgroundColor: unread ? t.accentSoft : 'transparent', opacity: pressed ? 0.75 : 1, marginRight: 2 }]}
+    >
+      <Text style={{ color: unread ? t.accent : t.subtext, fontSize: 13, fontWeight: '800' }}>💬{unread ? ` ${unread > 99 ? '99+' : unread}` : ' 방'}</Text>
+    </Pressable>
+  );
+}
+
 /** 다른 화면 머리줄 왼쪽 ‹: 대화로(안드로이드 뒤로 가기와 같다). */
 function BackToChat() {
   return <BackTo href="/chat" label="대화" />;
 }
 
 /** 머리줄 왼쪽 '‹ 이름' 버튼: 그 화면으로 돌아간다(팀원 화면 → 비서 팀). */
-function BackTo({ href, label }: { href: '/chat' | '/team'; label: string }) {
+function BackTo({ href, label }: { href: '/chat' | '/team' | '/rooms'; label: string }) {
   const t = useTheme();
   return (
     <Pressable
@@ -179,6 +199,8 @@ export function ANavigator() {
         <Tabs.Screen name="rules" options={{ title: '회사 규칙집' }} />
         <Tabs.Screen name="team" options={{ title: '비서 팀' }} />
         <Tabs.Screen name="team-member" options={{ title: '팀원', headerLeft: () => <BackTo href="/team" label="비서 팀" /> }} />
+        <Tabs.Screen name="rooms" options={{ title: '대화방' }} />
+        <Tabs.Screen name="room" options={{ title: '팀 대화방', headerLeft: () => <BackTo href="/rooms" label="대화방" /> }} />
         <Tabs.Screen name="customer" options={{ title: '거래처' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}
