@@ -65,7 +65,7 @@ export function OrderRelayCard() {
       <Title>🥛 정기 주문 전달</Title>
       <Body muted>
         정해진 요일에 한 방에 올라오는 주문 글을 품목·수량만 정리해 다른 방으로 보내요. 주문 글이 다 올라오고 20분 뒤에 정리하고, 원문에 없는 수량이 나오면 바로 보내지 않고
-        &lsquo;확인 필요&rsquo;로 결재함에 올려요. 주문표가 사진(거래처별 칸 + TOTAL)으로 오면 사진을 읽어 품목별 총수량만 보내고, 칸 합이 TOTAL과 다르면 확인 필요로 올려요. 휴대폰 알림으로 받은 글·사진만 읽어요.
+        &lsquo;확인 필요&rsquo;로 결재함에 올려요. 주문표가 사진(거래처별 칸 + TOTAL)으로 오면 사진을 읽어 품목별 총수량만 보내고, 칸 합이 TOTAL과 다르면 확인 필요로 올려요. 휴대폰 알림으로 받은 글·사진을 읽고, 알림이 없으면 사무실 PC 도우미가 서랍에서 받아 둔 사진(Leo-Brain raw/카카오톡/_방사진)을 읽어요.
       </Body>
       {(list ?? []).map((r) => (
         <View key={r.id} style={{ gap: 8, borderTopWidth: 1, borderTopColor: t.border, paddingTop: 10 }}>

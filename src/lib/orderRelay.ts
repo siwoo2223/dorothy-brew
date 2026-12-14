@@ -169,3 +169,15 @@ export function totalsText(r: Pick<OrderRelay, 'from' | 'label'>, t: OrderTable,
   const lines = t.rows.map((x) => `- ${x.name} ${x.total ?? x.cells.reduce((a, b) => a + b, 0)}`);
   return `${head}\n\n${lines.join('\n')}\n\n확인 부탁드립니다. 감사합니다.`;
 }
+
+/** 카톡 PC 가 받은 파일 이름 KakaoTalk_YYYYMMDD_HHMMSSmmm = 보낸 시각(사무실 PC 시계, 한국 시간). 아니면 null. */
+export function kakaoNameTime(name: string): number | null {
+  const m = /KakaoTalk_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(name);
+  if (!m) return null;
+  const t = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+09:00`);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** 못 찾았다고 알릴 때: 한국 11시 = 마닐라 10시(사무실 PC 도우미가 사진을 보는 시간 08~11시가 끝남). */
+export const LATE_HOUR_MANILA = 10;
+export const isLate = (now: number) => new Date(now + OFF).getUTCHours() >= LATE_HOUR_MANILA;
