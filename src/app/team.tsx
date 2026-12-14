@@ -49,6 +49,7 @@ export default function Team() {
   );
 
   const counts = moodCounts(progress);
+  const openCount = tasks.filter((x) => !x.done).length + followups.filter((x) => !x.done).length;
   const total = teamTotal(levels);
   const top = topTeam(levels);
   const soft = (c: string, light: string) => (t.dark ? `${c}2E` : light);
@@ -75,6 +76,18 @@ export default function Team() {
           </View>
         </View>
       </View>
+      <Pressable
+        onPress={() => router.navigate({ pathname: '/chat', params: { ask: '할 일 정리해서 팀에 나눠줘' } })}
+        disabled={!openCount}
+        accessibilityRole="button"
+        accessibilityLabel={`할 일 나눠 주기, 열린 일 ${openCount}개`}
+        style={({ pressed }) => [styles.dispatch, { backgroundColor: t.accent, opacity: !openCount ? 0.5 : pressed ? 0.85 : 1 }]}
+      >
+        <Text style={{ color: t.accentText, fontSize: 16, fontWeight: '800' }}>📋 할 일 나눠 주기</Text>
+        <Text style={{ color: t.accentText, fontSize: 12, marginTop: 2 }}>
+          {openCount ? `열린 일 ${openCount}개를 도로시가 팀별로 나눠요 · [진행]을 눌러야 팀이 움직여요` : '지금 열린 할 일·회신 대기가 없어요'}
+        </Text>
+      </Pressable>
       <Text style={{ color: t.subtext, fontSize: 12, textAlign: 'center' }}>팀을 누르면 하는 일 · 해야 할 일 · 할 수 있는 것이 보여요</Text>
 
       {DIVISIONS.map((d) => {
@@ -131,7 +144,7 @@ export default function Team() {
       <Card>
         <Body muted>
           Lv = 지금까지 한 일(보고서 +20 · 끝낸 할 일 +10 · 처리한 회신 +15 · 자동 업무 1건 +5, 최고 Lv.99). ⚙️ 자동 업무 켜짐/전체 · ⏰ 정기 업무 켜짐/전체 · 📋 맡은 일(할 일·답할 것·받을 것을 낱말로 나눈 추정).{'\n'}
-          도로시에게 &quot;물류운영팀은 FROZEN25, 정산팀은 이번 달 미수 정리해&quot;처럼 말해도 나눠 맡겨요. 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
+          도로시에게 &quot;물류운영팀은 FROZEN25, 정산팀은 이번 달 미수 정리해&quot;처럼 말해도 나눠 맡겨요. [할 일 나눠 주기]는 열린 할 일·회신 대기를 급한 것부터 한 번에 8개까지 팀별로 나눠요(개인 일은 개인 팀에만). 팀원은 읽기·조사·초안만 하고, 보내기·저장은 늘 사장님 확인 카드로 올라와요.
         </Body>
       </Card>
 
@@ -197,6 +210,7 @@ function Stat({ label }: { label: string }) {
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12, paddingBottom: 40 },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 22, borderWidth: 1.5, padding: 16 },
+  dispatch: { borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
   tile: { width: '48.5%', alignItems: 'center', borderRadius: 20, borderWidth: 1.5, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 8 },

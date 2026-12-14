@@ -37,10 +37,14 @@ const RULES: [TeamMemberId, RegExp][] = [
 ];
 
 export function teamOfItem(...texts: (string | null | undefined)[]): TeamMemberId | null {
+  return teamsOfItem(...texts)[0] ?? null;
+}
+
+/** 낱말이 걸리는 팀 전부(위 순서대로). 할 일 나눠 주기(todoDispatch.ts)가 부서가 맞는 첫 팀을 고를 때 쓴다. */
+export function teamsOfItem(...texts: (string | null | undefined)[]): TeamMemberId[] {
   const t = texts.filter(Boolean).join(' ');
-  if (!t.trim()) return null;
-  for (const [id, re] of RULES) if (re.test(t)) return id;
-  return null;
+  if (!t.trim()) return [];
+  return RULES.filter(([, re]) => re.test(t)).map(([id]) => id);
 }
 
 export type ProgressItem = { id: string; text: string; kind: 'task' | 'owe' | 'awaiting'; dueAt?: string };
