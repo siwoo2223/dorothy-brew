@@ -24,8 +24,8 @@ export type OrderRelay = {
   mode: 'confirm' | 'auto';
 };
 
-/** 사장님이 처음 부탁한 것: 월요일 킹스푸드 우유 주문 → 서울우유 김포대리점(결재함 확인부터). */
-export const PRESET_RELAY: OrderRelay = { id: 'kings-milk', on: true, from: '킹스푸드', to: '서울우유-김포대리점', weekday: 1, label: '우유 주문', mode: 'confirm' };
+/** 사장님이 부탁한 것: 월요일 킹스푸드 우유 주문표 → 서울우유-김포대리점, 자동으로(칸 합·TOTAL이 다 맞을 때만 — 아니면 결재함). */
+export const PRESET_RELAY: OrderRelay = { id: 'kings-milk', on: true, from: '킹스푸드', to: '서울우유-김포대리점', weekday: 1, label: '우유 주문', mode: 'auto' };
 export const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 export const SETTLE_MS = 20 * 60_000;
 const OFF = 8 * 3600_000;
