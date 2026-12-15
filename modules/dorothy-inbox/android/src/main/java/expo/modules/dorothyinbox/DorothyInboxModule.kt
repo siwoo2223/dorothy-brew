@@ -123,6 +123,11 @@ class DorothyInboxModule : Module() {
       SentStore.readSeen(context, sinceMs.toLong(), limit)
     }
 
+    // --- 카톡 알림을 회사 서버로 (설정에서 켠 폰만) ---
+    Function("configurePhoneUplink") { on: Boolean, url: String, token: String -> PhoneUplink.configure(context, on, url, token) }
+    Function("refreshPhoneUplink") { url: String, token: String -> PhoneUplink.refresh(context, url, token) }
+    Function("phoneUplinkStatus") { PhoneUplink.status(context) }
+
     Function("setOwnerHunt") { on: Boolean, rooms: List<String> -> OwnerHuntAlert.configure(context, on, rooms) }
 
     AsyncFunction("getChatPhotos") { sinceMs: Double, limit: Int ->

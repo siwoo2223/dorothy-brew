@@ -20,6 +20,7 @@ import { SheetsCard } from '../components/SheetsCard';
 import { ImportCard } from '../components/ImportCard';
 import { CallCard } from '../components/CallCard';
 import { KeywordAlertCard } from '../components/KeywordAlertCard';
+import { PhoneUplinkCard } from '../components/PhoneUplinkCard';
 import { TodoWatchCard } from '../components/TodoWatchCard';
 import { AdRoomCard } from '../components/AdRoomCard';
 import { FxRoomCard } from '../components/FxRoomCard';
@@ -178,6 +179,7 @@ export default function Settings() {
 
       <Section icon="📱" title="내 폰 연결" hint="메시지 · 통화 · 녹음">
         <InboxCard />
+        <PhoneUplinkCard />
         <KeywordAlertCard />
         <TodoWatchCard />
         <FxRoomCard />

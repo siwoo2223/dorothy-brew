@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.READ_CALL_LOG" />
   <uses-permission android:name="android.permission.READ_SMS" />
+  <!-- PhoneUplink: KakaoTalk notifications to the company server, retried by a network-constrained job. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
   <!-- Android 11+ package visibility: lets Dorothy open these messengers when a digest line is tapped (ConversationOpener; same list as InboxStore.APPS). -->
   <queries>
@@ -65,5 +68,11 @@
         android:name="android.accessibilityservice"
         android:resource="@xml/dorothy_phone_control_config" />
     </service>
+
+    <!-- Retries KakaoTalk notifications that could not reach the company server (only when turned on in Settings). -->
+    <service
+      android:name="expo.modules.dorothyinbox.PhoneUplinkJob"
+      android:exported="false"
+      android:permission="android.permission.BIND_JOB_SERVICE" />
   </application>
 </manifest>

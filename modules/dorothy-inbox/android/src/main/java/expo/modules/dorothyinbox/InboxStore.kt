@@ -10,8 +10,9 @@ import java.io.RandomAccessFile
 import java.util.PriorityQueue
 
 /**
- * Messenger notifications saved as JSON lines in the app's private storage. Nothing leaves the
- * phone from here; the app reads these only when the user asks Dorothy to sum things up.
+ * Messenger notifications saved as JSON lines in the app's private storage. The app reads these when
+ * the user asks Dorothy to sum things up. KakaoTalk ones also go to the company server, but only when
+ * the owner turned that on in Settings (see PhoneUplink).
  */
 object InboxStore {
   /**
@@ -100,6 +101,7 @@ object InboxStore {
 
     // Real-time keyword alerts on each genuinely new message.
     for (o in fresh) {
+      PhoneUplink.offer(context, sbn.packageName, o)
       KeywordAlert.check(context, o.optString("conversation"), o.optString("sender"), o.optString("text"), o.optString("app"))
       OwnerHuntAlert.check(context, o.optString("conversation"), o.optString("sender"), o.optString("text"), o.optString("app"))
     }
