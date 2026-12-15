@@ -552,6 +552,7 @@ class InboxWatcher:
         self.warned = False
         rows = [r for r in rows if not is_folder_row(r)]  # 조용한 채팅방은 필요 없음(Leo 2026-12-11)
         if self.names is not None:
+            self._learn_phone_rooms()
             unsure: list[tuple[ChatRow, str]] = []
             for r in rows:
                 old = r.room
@@ -585,6 +586,17 @@ class InboxWatcher:
         append_brain(self.brain_dir, new, seen, self.label)
         self.log(f"💬 {self.label} 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
         return len(new)
+
+    def _learn_phone_rooms(self) -> None:
+        """폰 알림에서 온 정확한 방 이름을 정답 목록에 더한다 → 방을 열어 볼(읽음 처리할) 일이 준다. 실패해도 계속."""
+        fn = getattr(self.api, "phone_rooms", None)
+        if fn is None or not hasattr(self.names, "learn"):
+            return
+        try:
+            for name in fn():
+                self.names.learn(name)  # 이미 아는 이름이면 아무것도 안 함
+        except Exception:
+            pass  # 사이트가 아직 옛 버전이거나 잠깐 끊김 - 다음 확인 때 다시
 
     def _rename_state(self, old: str, new: str) -> None:
         if old != new and old in self.state.rooms and new not in self.state.rooms:

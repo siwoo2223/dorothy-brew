@@ -362,3 +362,27 @@ def test_aliases_survive_restart(tmp_path):
     st = InboxState(rooms={}, ready=True, aliases={"k": TITLE})
     st.save(tmp_path / "s.json")
     assert InboxState.load(tmp_path / "s.json").aliases == {"k": TITLE}
+
+
+def test_phone_room_names_avoid_opening_room(tmp_path):
+    """폰 알림에서 온 정확한 이름이 있으면 글자 인식 이름을 그걸로 고치고 방을 열지 않는다."""
+    from receivables.room_names import KnownRooms
+
+    opened = []
+    state = {"rows": [ChatRow("KF - 새고객 마트", "a", "오전 10:00", 0)]}
+    w, Api = _watcher(tmp_path, lambda: [ChatRow(**vars(r)) for r in state["rows"]],
+                      lambda rows, log: opened.extend(rows) or ["" for _ in rows], KnownRooms(["HANA F&B"]))
+    w.api.phone_rooms = lambda: ["KF - 새고객 마트 (다바오)"]
+    w.check(False)
+    state["rows"] = [ChatRow("KF - 세고객 마트 (다바오)", "b", "오전 10:01", 1)]
+    assert w.check(False) == 1 and opened == []
+    assert Api.posted[-1]["room"] == "KF - 새고객 마트 (다바오)"
+
+
+def test_phone_rooms_failure_is_quiet(tmp_path):
+    def boom():
+        raise RuntimeError("옛 사이트")
+
+    w, Api = _watcher(tmp_path, lambda: [ChatRow("A", "a", "오전 10:00", 0)], None, _Names(["A"]))
+    w.api.phone_rooms = boom
+    assert w.check(False) == 0 and w.state.ready
