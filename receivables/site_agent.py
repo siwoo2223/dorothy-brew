@@ -118,6 +118,12 @@ class SiteAPI:
         if items:
             self._post({"action": "inbox", "items": items})
 
+    def inbox_photos(self, items: list[dict]) -> dict:
+        """2026-12-15 - 송장방 사진에서 읽은 라벨 글자(songjang_ocr) 올리기. 도로시가 dorothy_kakao_inbox.php 의 photos 로 읽는다."""
+        if not items:
+            return {}
+        return self._post({"action": "inbox_photos", "items": items[:20]})
+
     def inbox_ping(self, source: str) -> None:
         """2026-12-07 #197 - 채팅 목록을 잘 읽고 있다는 신호(kakao|viber). 멈추면 도로시가 알린다."""
         self._post({"action": "inbox_ping", "source": source})

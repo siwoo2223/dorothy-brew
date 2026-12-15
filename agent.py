@@ -20,10 +20,10 @@ from dotenv import load_dotenv  # noqa: E402
 
 from receivables import (  # noqa: E402
     control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
-from receivables import kf_knowledge, log_shipper, pc_remote, room_photo, viber_files  # noqa: E402
+from receivables import kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files  # noqa: E402
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-14d"
+VERSION = "2026-12-15a"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -194,6 +194,9 @@ def main(argv: list[str]) -> int:
     night = night_read.NightReader(log)  # 새벽에 어제 대화 있던 방 전체 읽기 - 2026-12-06
     # 2026-12-14 정해 둔 방(기본 KF - KINGS FOOD, 월요일)의 새 사진을 낮에 서랍에서 받아 Leo-Brain 에(도로시 주문 전달용)
     photos = room_photo.RoomPhotoWatcher(log, user_activity.idle_seconds, user_activity.last_input_tick)
+    # 2026-12-15 송장방 박스·라벨 사진도 받아(매일 07-21시) 글자를 읽고 송장번호·보내는 분·KF 코드를 사이트로(도로시 박스 주인 찾기)
+    songjang = songjang_ocr.SongjangOcr(api, log, user_activity.idle_seconds, photos=songjang_ocr.make_photo_watcher(
+        log, user_activity.idle_seconds, user_activity.last_input_tick))
     next_inbox_check = time.time() + 30
     errors = 0
     next_update_check = time.time() + 120  # 켠 직후 2분 뒤 한 번, 그 뒤로 1시간마다
@@ -236,6 +239,7 @@ def main(argv: list[str]) -> int:
             if agent.inbox_check:
                 night.maybe_run(agent.user_busy)
                 photos.maybe_run()  # PC 를 90초 넘게 안 쓸 때만 서랍을 만진다
+                songjang.maybe_run()  # 송장방 사진 받기 + 쉬는 틈에 글자 읽기(한 번에 3장까지)
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
                 next_lalamove_check = time.time() + LALAMOVE_CHECK_SECONDS

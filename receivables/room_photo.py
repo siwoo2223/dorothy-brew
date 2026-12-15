@@ -108,16 +108,23 @@ def move_new(new_files: list[Path], dest: Path, log: Callable[[str], None]) -> i
 # ───────────────────────── 실행 ─────────────────────────
 class RoomPhotoWatcher:
     def __init__(self, log: Callable[[str], None], idle_seconds: Callable[[], float], input_tick: Callable[[], int],
-                 state_path: Path = STATE_FILE):
+                 state_path: Path = STATE_FILE, env: str = "KF_ROOM_PHOTO", default_rooms: str | None = None,
+                 default_days: str | None = None, default_hours: str | None = None, every: int = EVERY,
+                 first_max: int = FIRST_MAX):
+        """env: .env 이름 앞부분(<env>_ROOMS/_DAYS/_HOURS). 2026-12-15 송장방 사진(songjang_ocr)이 다른 이름·기본값으로 하나 더 쓴다."""
         self.log = log
         self.idle_seconds = idle_seconds
         self.input_tick = input_tick
         self.state = State(state_path)
         self.next_at = time.time() + 120
-        self.rooms = parse_rooms(os.getenv("KF_ROOM_PHOTO_ROOMS"))
-        self.days = parse_days(os.getenv("KF_ROOM_PHOTO_DAYS"))
-        self.hours = os.getenv("KF_ROOM_PHOTO_HOURS")
+        self.every = every
+        self.first_max = first_max
+        rooms_raw = os.getenv(f"{env}_ROOMS")
+        self.rooms = parse_rooms(rooms_raw if rooms_raw is not None or default_rooms is None else default_rooms)
+        self.days = parse_days(os.getenv(f"{env}_DAYS", default_days))
+        self.hours = os.getenv(f"{env}_HOURS", default_hours)
         self.warned = False
+        self.last_moved: list[Path] = []  # 마지막 run_once 에서 Leo-Brain 으로 옮긴 사진(송장방 OCR 이 바로 읽음)
 
     def due(self, now: dt.datetime) -> bool:
         return bool(self.rooms) and now.weekday() in self.days and in_hours(now, self.hours)
@@ -127,12 +134,12 @@ class RoomPhotoWatcher:
             return
         now = now or dt.datetime.now()
         if not self.due(now):
-            self.next_at = time.time() + EVERY
+            self.next_at = time.time() + self.every
             return
         if self.idle_seconds() < IDLE_NEED:
             self.next_at = time.time() + 60  # 쓰는 중이면 1분 뒤 다시 본다
             return
-        self.next_at = time.time() + EVERY
+        self.next_at = time.time() + self.every
         try:
             self.run_once()
         except Exception as exc:  # 도우미를 멈추지 않는다
@@ -158,6 +165,7 @@ class RoomPhotoWatcher:
                 self.log(f"🖼️ 방 사진: Leo-Brain 폴더({raw})가 없어 건너뜁니다.")
                 self.warned = True
             return 0
+        self.last_moved = []
         _dpi_aware()
         guard = Guard(self.input_tick)
         drawer = dfz.find_drawer() or dfz.open_drawer(guard, self.log)
@@ -176,9 +184,11 @@ class RoomPhotoWatcher:
             before = dfz._snapshot(folders)
             # 빈 목록(DriveIndex())을 넘겨 받은 사진을 지우지 않게 한다 - 옮기는 건 아래 move_new 가 한다.
             got, failed = dfz.room_photos(drawer, guard, self.log, room, dfz.DriveIndex(), self.state.data, folders,
-                                          first_max=FIRST_MAX)
+                                          first_max=self.first_max)
             new_files = [p for p in dfz._snapshot(folders) if p not in before]
-            moved = move_new(new_files, dest_for(raw, room), self.log)
+            dest = dest_for(raw, room)
+            moved = move_new(new_files, dest, self.log)
+            self.last_moved += [dest / p.name for p in new_files if is_photo(p) and (dest / p.name).exists()]
             total += moved
             if moved or failed:
                 self.log(f"🖼️ 방 사진 '{room}': 새 사진 {moved}장 → Leo-Brain raw/카카오톡/_방사진"
