@@ -12,6 +12,8 @@ test('맡은 일 나누기: 킹스푸드·돈이 화물보다 먼저', () => {
   assert.equal(teamOfItem('통관사 jun jun: 이번 출항 건 미수금 확인'), 'finance');
   assert.equal(teamOfItem('손팀장: 이번 세부 항차 부킹 진행 요청'), 'logistics');
   assert.equal(teamOfItem('블로그 작업 시작'), 'content');
+  assert.equal(teamOfItem('블로그 작업 시작 (주제: 필리핀 한식 식자재 해상 배송 가이드)'), 'content');
+  assert.equal(teamOfItem('냉동 화물 유튜브 링크 확인'), 'logistics');
   assert.equal(teamOfItem('PDAX·GCash 답장 확인 (XRP 623)'), 'invest');
   assert.equal(teamOfItem('DK 카피앱 만들기'), 'agency');
   assert.equal(teamOfItem('한국 수출자 역검색'), 'research');

@@ -275,6 +275,31 @@ export async function brainListFresh(dir: string, max = 100): Promise<{ email: s
   return { email: index.root.email, entries: await google.driveQuery(index.root.email, `'${esc(id)}' in parents`, max) };
 }
 
+const XLSX_MIMES = ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel'];
+/**
+ * <dir>/<YYYY-MM-DD>/ 폴더 중 최근 max개 안의 엑셀 파일 목록(드라이브에 바로 물음). 날짜 폴더에는 사진이 수천 장이라
+ * 전체 목록(loadIndex)은 중간에 잘릴 수 있어, 엑셀만 골라 묻는다.
+ */
+export async function brainDatedSheets(dir: string, max: number): Promise<{ email: string; files: { id: string; name: string; folder: string }[] }> {
+  const found = await brainListFresh(dir, 1000);
+  if (!found) throw new Error(`Leo-Brain에 ${dir} 폴더가 없어요.`);
+  const days = found.entries
+    .filter((e) => e.mimeType === google.FOLDER_MIME && /^\d{4}-\d{2}-\d{2}$/.test(e.name))
+    .sort((a, z) => z.name.localeCompare(a.name))
+    .slice(0, max);
+  const name = new Map(days.map((d) => [d.id, d.name]));
+  const files: { id: string; name: string; folder: string }[] = [];
+  for (let i = 0; i < days.length; i += 15) {
+    const parents = days.slice(i, i + 15).map((d) => `'${esc(d.id)}' in parents`).join(' or ');
+    const types = XLSX_MIMES.map((m) => `mimeType='${m}'`).join(' or ');
+    for (const e of await google.driveQuery(found.email, `(${parents}) and (${types})`, 1000)) {
+      const folder = (e.parents ?? []).map((p) => name.get(p)).find(Boolean);
+      if (folder) files.push({ id: e.id, name: e.name, folder });
+    }
+  }
+  return { email: found.email, files };
+}
+
 // ── kf-project 자동 위키(kfSync.ts): _원본/kf-project 를 읽어 wiki/kf-project 에만 쓴다. 지우는 일은 없다. ──
 export const KF_SOURCE_DIR = '_원본/kf-project';
 export const KF_WIKI_DIR = 'wiki/kf-project';
