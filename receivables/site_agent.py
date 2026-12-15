@@ -128,6 +128,13 @@ class SiteAPI:
         """2026-12-07 #197 - 채팅 목록을 잘 읽고 있다는 신호(kakao|viber). 멈추면 도로시가 알린다."""
         self._post({"action": "inbox_ping", "source": source})
 
+    def forwarder_invoices(self, items: list[dict]) -> dict:
+        """2026-12-15 - 카톡 방 인보이스 파일에서 읽은 BL 번호·금액 등을 올린다(사이트가 항차에 연결해 보여 줌).
+        반환: {saved, matched, unmatched, skipped, results:[{file_sha1, id, matched, voyages, file}]}"""
+        if not items:
+            return {}
+        return self._post({"action": "forwarder_invoice", "items": items})
+
     def log_append(self, entries: list[dict]) -> dict:
         """2026-12-07 - 도우미 기록(이벤트 정보만)을 사이트 기록 보관소(dorothy_log.php)에 올린다. 한 번에 200개까지."""
         if not entries:

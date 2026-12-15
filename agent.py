@@ -20,10 +20,11 @@ from dotenv import load_dotenv  # noqa: E402
 
 from receivables import (  # noqa: E402
     control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
-from receivables import kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files  # noqa: E402
+from receivables import (  # noqa: E402
+    forwarder_invoice, kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-15a"
+VERSION = "2026-12-15b"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -194,6 +195,8 @@ def main(argv: list[str]) -> int:
     night = night_read.NightReader(log)  # 새벽에 어제 대화 있던 방 전체 읽기 - 2026-12-06
     # 2026-12-14 정해 둔 방(기본 KF - KINGS FOOD, 월요일)의 새 사진을 낮에 서랍에서 받아 Leo-Brain 에(도로시 주문 전달용)
     photos = room_photo.RoomPhotoWatcher(log, user_activity.idle_seconds, user_activity.last_input_tick)
+    # 2026-12-15 기나대표방 등에 올라온 포워더 인보이스 파일의 BL 번호를 읽어 사이트로(항차에 연결해 보여 주기만, 결제 없음)
+    fwd_inv = forwarder_invoice.ForwarderInvoiceWatcher(api, log, user_activity.idle_seconds, user_activity.last_input_tick)
     # 2026-12-15 송장방 박스·라벨 사진도 받아(매일 07-21시) 글자를 읽고 송장번호·보내는 분·KF 코드를 사이트로(도로시 박스 주인 찾기)
     songjang = songjang_ocr.SongjangOcr(api, log, user_activity.idle_seconds, photos=songjang_ocr.make_photo_watcher(
         log, user_activity.idle_seconds, user_activity.last_input_tick))
@@ -220,6 +223,10 @@ def main(argv: list[str]) -> int:
                     files.check()  # 화면을 건드리지 않으므로 PC 를 쓰는 중에도 한다
                 except Exception as exc:
                     log(f"받은 파일 확인 실패(다음에 다시 시도): {exc}")
+                try:
+                    fwd_inv.check()  # 받은 파일 폴더만 읽는다(화면 안 건드림)
+                except Exception as exc:
+                    log(f"포워더 인보이스 확인 실패(다음에 다시 시도): {type(exc).__name__}: {exc}")
             if time.time() >= next_vfiles_check:
                 next_vfiles_check = time.time() + VIBER_FILES_SECONDS
                 try:
@@ -239,6 +246,7 @@ def main(argv: list[str]) -> int:
             if agent.inbox_check:
                 night.maybe_run(agent.user_busy)
                 photos.maybe_run()  # PC 를 90초 넘게 안 쓸 때만 서랍을 만진다
+                fwd_inv.maybe_fetch()  # 인보이스 방의 새 파일 받기(역시 PC 를 안 쓸 때만, 30분마다)
                 songjang.maybe_run()  # 송장방 사진 받기 + 쉬는 틈에 글자 읽기(한 번에 3장까지)
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
