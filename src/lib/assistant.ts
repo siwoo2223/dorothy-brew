@@ -12,6 +12,7 @@ import * as contacts from './contacts';
 import * as fx from './fx';
 import * as google from './google';
 import * as inbox from './inbox';
+import * as mismatch from './mismatch';
 import type { MailCardState } from './mailCard';
 import { strangerWarning, whereText } from './mailSend';
 import * as officeInbox from './officeInbox';
@@ -730,6 +731,20 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
     description:
       '오늘 결산(마닐라 오늘): 도로시가 한 일·사장님이 고친 초안·남은 것·확신 없는 것을 이 폰 기록에서 세어 글로 돌려준다. "오늘 결산해줘 / 오늘 뭐 했어 / 오늘 정리" 같은 요청에 부르고, 숫자를 바꾸거나 더하지 말고 그대로 보여 준다.',
     input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+  },
+  {
+    name: 'find_mismatches',
+    description:
+      '어긋난 숫자 찾기(읽기만): 최근 카톡·바이버(휴대폰 알림 + 사무실 PC 목록) 글에서 같은 화물(FROZEN17·DRY35·냉동 17차·17차 등)을 두고 방마다 다르게 말한 박스 수·CBM·kg·날짜를 찾는다. 예: 고객방엔 15박스, 한국지사 방엔 12박스. 물류운영팀 아침 점검, "숫자 안 맞는 거 없어?", "○○ 화물 방마다 말 다른 거 있나" 같은 요청에 쓴다. 결과의 후보는 회사 서버(company_lookup·company_shipments) 값과 맞춰 보고 어느 쪽이 맞는지 확인할 사람을 적는다. 사무실 PC 글은 글자 인식이라 숫자가 틀릴 수 있다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        hours: { type: ['integer', 'null'], description: '몇 시간 전 글까지(기본 72, 최대 336)' },
+        query: { type: ['string', 'null'], description: '화물 번호·차수·고객·방 이름 일부로 좁히기(예: FROZEN17, 17차, 다래정). 전체면 null' },
+      },
+      required: ['hours', 'query'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'team_dispatch',
@@ -1766,6 +1781,7 @@ const TOOL_STATUS: Record<string, string> = {
   dev_request: '개발 요청 정리 중…', dev_request_status: '개발 요청 확인 중…',
   read_meetings: '회의 기록 찾는 중…',
   team_dispatch: '비서 팀이 나눠서 일하는 중…',
+  find_mismatches: '방마다 숫자 맞춰 보는 중…',
   brain_search: '위키 찾는 중…', brain_read: '위키 읽는 중…', skill_read: '스킬 읽는 중…', skill_list: '스킬 목록 보는 중…',
 };
 
@@ -2589,6 +2605,26 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
       const dw: typeof import('./dailyWrapStore') = require('./dailyWrapStore');
       const w = await dw.wrapNow(ctx.state);
       return w.empty ? '오늘은 기록된 일이 없어요(대신 보낸 것·남은 것 모두 없음).' : w.text;
+    }
+    case 'find_mismatches': {
+      const hours = Math.min(Math.max(Number(input.hours) || 72, 1), 336);
+      const q = (str(input.query) ?? '').trim().toLowerCase().replace(/\s+/g, '');
+      const sinceMs = hoursAgo(hours);
+      const phone = await inbox.collectMessages({ keyword: undefined, room: undefined, sinceMs, untilMs: undefined, limit: 3000 }).catch(() => []);
+      const office = await officeInbox.fetchOfficeInbox(hours).catch(() => null);
+      const officeMsgs = office ? officeInbox.toMessages(office.items) : [];
+      let msgs: mismatch.ChatMsg[] = [...phone, ...officeMsgs]
+        .filter((m) => m.time >= sinceMs && m.text)
+        .map((m) => ({ time: m.time, app: m.app, room: m.conversation, sender: m.sender, text: m.text }));
+      if (q) {
+        msgs = msgs.filter((m) => {
+          const hay = `${m.room} ${m.text} ${mismatch.shipmentKeys(m.text).join(' ')}`.toLowerCase().replace(/\s+/g, '');
+          return hay.includes(q);
+        });
+      }
+      const conflicts = mismatch.findConflicts(mismatch.mentions(msgs));
+      ctx.outside = true;
+      return wrapUntrusted('find_mismatches', mismatch.formatConflicts(conflicts, msgs.length));
     }
     case 'team_dispatch': {
       if (ctx.readOnly) return '지금은 읽기 전용(백그라운드) 실행이라 비서 팀을 가동하지 않아요.';
