@@ -7,7 +7,7 @@ import { useLayoutEffect } from 'react';
 import { Text, View } from 'react-native';
 
 import { TeamMascot } from '../components/TeamMascot';
-import { MAIN_ROOM, roomLabel, roomMember, validRoomId } from '../lib/rooms';
+import { isTalkRoom, MAIN_ROOM, roomLabel, roomMember, validRoomId } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { TEAM_LOOK } from '../lib/teamLook';
 import { useTheme } from '../lib/theme';
@@ -27,11 +27,9 @@ function RoomTitle({ room }: { room: string }) {
         <Text style={{ color: t.text, fontSize: 17, fontWeight: '800', fontFamily: t.font }} numberOfLines={1}>
           {roomLabel(room, state.rooms?.info?.[room])}
         </Text>
-        {look ? (
-          <Text style={{ color: t.subtext, fontSize: 11 }} numberOfLines={1}>
-            {look.nickname} · 팀 대화방
-          </Text>
-        ) : null}
+        <Text style={{ color: t.subtext, fontSize: 11 }} numberOfLines={1}>
+          {look ? `${look.nickname} · 팀 대화방` : '도로시 · 따로 연 대화'}
+        </Text>
       </View>
     </View>
   );
@@ -41,11 +39,15 @@ export default function RoomScreen() {
   const navigation = useNavigation();
   const params = useLocalSearchParams<{ id?: string }>();
   const room = validRoomId(params.id) ? params.id : MAIN_ROOM;
+  const { state, loaded } = useStore();
+  // 지운 새 대화의 링크면 대화 목록으로.
+  const gone = loaded && isTalkRoom(room) && !state.rooms?.info?.[room];
 
   useLayoutEffect(() => {
     navigation.setOptions({ title: roomLabel(room), headerTitle: () => <RoomTitle room={room} /> });
   }, [navigation, room]);
 
   if (room === MAIN_ROOM) return <Redirect href="/chat" />;
+  if (gone) return <Redirect href="/rooms" />;
   return <Chat key={room} room={room} />;
 }

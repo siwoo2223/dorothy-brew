@@ -86,10 +86,10 @@ function RoomsButton() {
       onPress={() => router.navigate('/rooms')}
       hitSlop={8}
       accessibilityRole="button"
-      accessibilityLabel={`대화방 목록${unread ? `, 안 읽은 말 ${unread}개` : ''}`}
+      accessibilityLabel={`대화 목록(새 대화·팀 대화방)${unread ? `, 안 읽은 말 ${unread}개` : ''}`}
       style={({ pressed }) => [styles.pill, { backgroundColor: unread ? t.accentSoft : 'transparent', opacity: pressed ? 0.75 : 1, marginRight: 2 }]}
     >
-      <Text style={{ color: unread ? t.accent : t.subtext, fontSize: 13, fontWeight: '800' }}>💬{unread ? ` ${unread > 99 ? '99+' : unread}` : ' 방'}</Text>
+      <Text style={{ color: unread ? t.accent : t.subtext, fontSize: 13, fontWeight: '800' }}>💬{unread ? ` ${unread > 99 ? '99+' : unread}` : ' 대화'}</Text>
     </Pressable>
   );
 }
@@ -199,8 +199,8 @@ export function ANavigator() {
         <Tabs.Screen name="rules" options={{ title: '회사 규칙집' }} />
         <Tabs.Screen name="team" options={{ title: '비서 팀' }} />
         <Tabs.Screen name="team-member" options={{ title: '팀원', headerLeft: () => <BackTo href="/team" label="비서 팀" /> }} />
-        <Tabs.Screen name="rooms" options={{ title: '대화방' }} />
-        <Tabs.Screen name="room" options={{ title: '팀 대화방', headerLeft: () => <BackTo href="/rooms" label="대화방" /> }} />
+        <Tabs.Screen name="rooms" options={{ title: '대화 목록' }} />
+        <Tabs.Screen name="room" options={{ title: '팀 대화방', headerLeft: () => <BackTo href="/rooms" label="대화 목록" /> }} />
         <Tabs.Screen name="customer" options={{ title: '거래처' }} />
         <Tabs.Screen name="receivables" options={{ title: '미수금' }} />
         {/* C 화면(도로시 v2) 전용 화면 — 본앱에서는 열 일이 없다. */}

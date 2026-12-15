@@ -13,7 +13,7 @@ import type { ChatTurn } from './types';
 export const MAIN_ROOM = 'main';
 
 /** 방 하나의 곁정보. seenAt = 사장님이 그 방을 마지막으로 본 시각(안 읽은 수 세기). */
-export type RoomInfo = { createdAt: string; seenAt?: string; title?: string };
+export type RoomInfo = { createdAt: string; seenAt?: string; title?: string; /** 사장님이 직접 정한 제목. */ titleSet?: boolean };
 
 /** 저장소의 방 상태: 방 id → 말 목록, 방 id → 곁정보. main 은 여기 없다(AppState.chat). */
 export type RoomsState = { turns: Record<string, ChatTurn[]>; info: Record<string, RoomInfo> };
@@ -29,9 +29,62 @@ const TEAM_IDS = new Set<string>(TEAM.map((m) => m.id));
 /** 팀 대화방인가(방 id = 팀원 id). */
 export const isTeamRoom = (id: unknown): boolean => typeof id === 'string' && TEAM_IDS.has(id);
 
+/** 사장님이 [새 대화]로 연 도로시 대화인가(방 id = 't-…'). */
+export const isTalkRoom = (id: unknown): boolean => typeof id === 'string' && /^t-[a-z0-9-]{3,40}$/.test(id);
+
 /** 쓸 수 있는 방 id 인가(main 포함). */
 export function validRoomId(id: unknown): id is string {
-  return id === MAIN_ROOM || isTeamRoom(id);
+  return id === MAIN_ROOM || isTeamRoom(id) || isTalkRoom(id);
+}
+
+/** 새 대화의 방 id. */
+export const newTalkId = (now: number = Date.now(), rnd: string = Math.random().toString(36).slice(2, 8)): string => `t-${now.toString(36)}-${rnd.replace(/[^a-z0-9]/g, '') || 'x'}`;
+
+export const TITLE_MAX = 30;
+
+/** 새 대화 제목: 첫 사장님 말에서(첨부 표시·가림 안내 줄 빼고, 한 줄, 30자). */
+export function autoTitle(text: string): string {
+  const line = String(text ?? '')
+    .split('\n')[0]
+    .replace(/^(📷(×\d+)?\s)?(📎(×\d+)?\s)?/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line;
+}
+
+/** 새 대화를 만든다(빈 방 + 곁정보). */
+export function createTalk(s: RoomsState, id: string, nowIso: string): RoomsState {
+  if (!isTalkRoom(id) || s.info[id]) return s;
+  return { turns: { ...s.turns, [id]: [] }, info: { ...s.info, [id]: { createdAt: nowIso, seenAt: nowIso } } };
+}
+
+/** 대화 제목 바꾸기(새 대화만). 빈 제목이면 '자동'으로(첫 말에서 다시). */
+export function renameTalk(s: RoomsState, id: string, title: string): RoomsState {
+  const cur = s.info[id];
+  if (!isTalkRoom(id) || !cur) return s;
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX);
+  const rest: RoomInfo = { ...cur };
+  delete rest.title;
+  delete rest.titleSet;
+  return { ...s, info: { ...s.info, [id]: t ? { ...rest, title: t, titleSet: true } : rest } };
+}
+
+/** 대화 지우기(새 대화만 — 도로시 대화(main)·팀 방은 못 지움). */
+export function deleteTalk(s: RoomsState, id: string): RoomsState {
+  if (!isTalkRoom(id) || (!s.info[id] && !s.turns[id])) return s;
+  const turns = { ...s.turns };
+  const info = { ...s.info };
+  delete turns[id];
+  delete info[id];
+  return { turns, info };
+}
+
+/** 사장님 첫 말이면 제목을 붙인다(직접 정한 제목은 그대로). */
+export function withAutoTitle(s: RoomsState, id: string, turn: Pick<ChatTurn, 'role' | 'text'>): RoomsState {
+  const cur = s.info[id];
+  if (!isTalkRoom(id) || !cur || cur.title || turn.role !== 'user') return s;
+  const title = autoTitle(turn.text);
+  return title ? { ...s, info: { ...s.info, [id]: { ...cur, title } } } : s;
 }
 
 /** 팀 대화방의 팀원(아니면 null). */
@@ -44,7 +97,7 @@ export function roomLabel(id: string, info?: RoomInfo): string {
   if (id === MAIN_ROOM) return '도로시';
   const m = roomMember(id);
   if (m) return `${m.emoji} ${m.name}`;
-  return info?.title?.trim() || '대화';
+  return info?.title?.trim() || (info ? '새 대화' : '따로 연 대화');
 }
 
 /** 대화 속 링크로 그 방을 연다(screenLinks: dorothy:/room?code=…). */
@@ -67,6 +120,7 @@ export function sanitizeRooms(raw: unknown): RoomsState {
       createdAt: typeof x.createdAt === 'string' ? x.createdAt : '',
       ...(typeof x.seenAt === 'string' && x.seenAt ? { seenAt: x.seenAt } : {}),
       ...(typeof x.title === 'string' && x.title.trim() ? { title: x.title.trim().slice(0, 40) } : {}),
+      ...(x.titleSet === true ? { titleSet: true } : {}),
     };
   }
   return out;
@@ -140,9 +194,11 @@ export function roomRows(main: readonly ChatTurn[], s: RoomsState): RoomRow[] {
       count: list.length,
     };
   };
+  // 팀 방은 말이 있을 때만, 새 대화는 비어 있어도(방금 만든 것) 보인다.
   const others = Object.entries(s.turns)
-    .filter(([id, list]) => id !== MAIN_ROOM && validRoomId(id) && list.length)
+    .filter(([id, list]) => id !== MAIN_ROOM && validRoomId(id) && (list.length || (isTalkRoom(id) && s.info[id])))
     .map(([id, list]) => row(id, list))
+    .map((r) => (r.lastAt ? r : { ...r, lastAt: s.info[r.id]?.createdAt ?? '' }))
     .sort((a, b) => b.lastAt.localeCompare(a.lastAt));
   return [row(MAIN_ROOM, main), ...others];
 }
@@ -157,8 +213,9 @@ export function teamUnread(s: RoomsState): Record<string, number> {
   return out;
 }
 
-/** 모든 방의 안 읽은 수 합(대화 머리줄 배지). */
-export const totalUnread = (s: RoomsState): number => Object.values(teamUnread(s)).reduce((a, b) => a + b, 0);
+/** 모든 방(팀 방 + 새 대화)의 안 읽은 수 합(대화 머리줄 배지). */
+export const totalUnread = (s: RoomsState): number =>
+  Object.entries(s.turns).reduce((n, [id, list]) => n + (validRoomId(id) && id !== MAIN_ROOM ? unreadCount(list, s.info[id]?.seenAt) : 0), 0);
 
 /** 넘친 방의 오래된 말(보관함으로 옮길 것). 넘치지 않았으면 빈 목록. */
 export function overflowTurns(list: readonly ChatTurn[], keep = ROOM_KEEP, slack = ROOM_SLACK): ChatTurn[] {
@@ -231,4 +288,12 @@ export function dispatchRoomText(r: { member: TeamMember; task: string; ok: bool
 /** appendChat 이 말을 놓을 곳: 방을 안 줬거나 main 이거나 모르는 방이면 main(말을 잃지 않게), 아니면 그 방. */
 export function appendTarget(room?: string | null): string {
   return room && room !== MAIN_ROOM && validRoomId(room) ? room : MAIN_ROOM;
+}
+
+const NO_TURNS: ChatTurn[] = [];
+
+/** 그 방 기준으로 본 상태(main 이면 그대로): chat = 그 방의 말, 대화 요약은 없음(요약은 main 것). */
+export function scopeState<S extends { chat: ChatTurn[]; chatSummary: string; chatSummaryUpto: number; rooms?: RoomsState }>(s: S, room: string): S {
+  if (room === MAIN_ROOM) return s;
+  return { ...s, chat: s.rooms?.turns?.[room] ?? NO_TURNS, chatSummary: '', chatSummaryUpto: 0 };
 }
