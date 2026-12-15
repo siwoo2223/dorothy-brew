@@ -22,10 +22,10 @@ from dotenv import load_dotenv  # noqa: E402
 from receivables import (  # noqa: E402
     control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
 from receivables import (  # noqa: E402
-    forwarder_invoice, kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
+    customer_photos, forwarder_invoice, kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-15e"
+VERSION = "2026-12-16a"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -162,9 +162,13 @@ def main(argv: list[str]) -> int:
     log(f"사이트 {url} 에 연결됐습니다. {POLL_SECONDS}초마다 보낼 메시지를 확인합니다. (끄려면 이 창을 닫으세요)")
     log("PC 를 쓰는 중에는 기다렸다가, 마우스·키보드를 잠시(기본 60초) 안 쓰면 보냅니다. 보내는 중에 손을 대면 바로 멈춥니다.")
     from receivables import room_names
+    # 2026-12-16 고객방에 사진으로 온 송장 읽기(고객 요청·송장 장부) - 채팅 목록에 '사진'이 보인 방만 서랍에서 받는다
+    cust_photo = customer_photos.make(api, log, user_activity.idle_seconds, user_activity.last_input_tick)
+    on_new = (lambda rows: customer_photos.note_rows(cust_photo[0], rows, cust_photo[1])) if cust_photo else None
     inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir(),
                                      names=room_names.known_rooms(),  # 2026-12-10 방 이름 OCR 고치기
-                                     opener=kakao_inbox.open_rows_windows)  # 2026-12-15 확실하지 않은 이름은 방을 열어 창 제목으로
+                                     opener=kakao_inbox.open_rows_windows,  # 2026-12-15 확실하지 않은 이름은 방을 열어 창 제목으로
+                                     on_new=on_new)
     viber = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "viber_state.json", viber_inbox.default_brain_dir(),
                                      reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ", source="viber")
     # 2026-12-07 - 바이버로 받은 엑셀·PDF 를 읽어 Leo-Brain raw/바이버/첨부 에 넣는다(파일만 읽음)
@@ -252,6 +256,8 @@ def main(argv: list[str]) -> int:
                 photos.maybe_run()  # PC 를 90초 넘게 안 쓸 때만 서랍을 만진다
                 fwd_inv.maybe_fetch()  # 인보이스 방의 새 파일 받기(역시 PC 를 안 쓸 때만, 30분마다)
                 songjang.maybe_run()  # 송장방 사진 받기 + 쉬는 틈에 글자 읽기(한 번에 3장까지)
+                if cust_photo:
+                    cust_photo[2].maybe_run()  # 고객방 사진 송장 받기 + 읽기(사진이 새로 온 방만, PC 를 안 쓸 때)
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
             if agent.lalamove_check and time.time() >= next_lalamove_check:
                 next_lalamove_check = time.time() + LALAMOVE_CHECK_SECONDS
