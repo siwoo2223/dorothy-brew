@@ -7,6 +7,7 @@
  * React Native 없이 돈다 → tests/topics.test.ts.
  */
 import { maskText } from './secretMask';
+import { roomTag } from './rooms';
 import type { ChatTurn } from './types';
 
 export const TOPICS_KEY = 'dorothy.topics';
@@ -289,16 +290,20 @@ const isPosted = (t: ChatTurn) => !!t.morning || !!t.todoIds?.length || !!t.draf
 export function exchangesOf(turns: ChatTurn[]): Exchange[] {
   const out: Exchange[] = [];
   const asks = new Map<string, Exchange>();
-  let cur: Exchange | null = null; // 마지막 사장님 묶음
+  // 마지막 사장님 묶음(대화방마다 따로 — 팀 대화방의 답이 도로시 대화의 질문에 붙지 않게).
+  const lastAsk = new Map<string, Exchange>();
   for (const t of turns ?? []) {
     if (!t || typeof t.id !== 'string' || typeof t.text !== 'string') continue;
     const at = String(t.createdAt ?? '');
+    const room = t.room ?? 'main';
     if (t.role === 'user') {
-      cur = { id: t.id, kind: 'ask', turns: [t], at, lastAt: at };
-      asks.set(t.id, cur);
-      out.push(cur);
+      const ask: Exchange = { id: t.id, kind: 'ask', turns: [t], at, lastAt: at };
+      asks.set(t.id, ask);
+      lastAsk.set(room, ask);
+      out.push(ask);
       continue;
     }
+    const cur = lastAsk.get(room) ?? null;
     if (!isPosted(t)) {
       const owner = typeof t.costTurnId === 'string' ? asks.get(t.costTurnId) : undefined;
       const to: Exchange | null = owner ?? (cur && !!ms(at) && !!ms(cur.lastAt) && ms(at) - ms(cur.lastAt) <= REPLY_GAP_MS ? cur : null);
@@ -484,7 +489,7 @@ export const folderRows = (filed: Filed[], folderId: string): Filed[] => filed.f
 const HEAD = 400;
 /** 목록 한 줄: 사장님 말(없으면 도로시 말)의 앞부분. 카드번호·비밀번호·인증번호는 다른 화면처럼 가린다. */
 export function exchangeLine(ex: Exchange, max = 90): string {
-  const src = oneLine(maskText(String(ex.turns[0]?.text ?? '').slice(0, HEAD), { otp: true }));
+  const src = roomTag(ex.turns[0] ?? {}) + oneLine(maskText(String(ex.turns[0]?.text ?? '').slice(0, HEAD), { otp: true }));
   return src.length > max ? `${src.slice(0, max)}…` : src;
 }
 

@@ -7,6 +7,7 @@ import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
 import { TeamRoutineList } from '../components/TeamRoutineList';
 import { PIXEL_FONT } from '../lib/skins';
+import { unreadCount } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { teamMember, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
@@ -103,6 +104,7 @@ export default function TeamMemberScreen() {
   const routines = (p?.autos ?? []).filter((a) => routineById(a.id));
   const doing = [...autos.filter((a) => a.on), ...routines.filter((a) => a.on)];
   const items = p?.items ?? [];
+  const unread = unreadCount(state.rooms?.turns?.[member.id], state.rooms?.info?.[member.id]?.seenAt);
   const order: ProgressItem['kind'][] = ['owe', 'awaiting', 'task'];
   const sorted = [...items].sort((a, z) => order.indexOf(a.kind) - order.indexOf(z.kind));
 
@@ -134,6 +136,16 @@ export default function TeamMemberScreen() {
           </View>
         ) : null}
       </View>
+
+      {/* 팀 대화방: 이 팀원과 바로 이야기(읽기·조사만, 보낼 글은 팀장 도로시가 확인 카드로). */}
+      <Pressable
+        onPress={() => router.push({ pathname: '/room', params: { id: member.id } })}
+        accessibilityRole="button"
+        accessibilityLabel={`${member.name} 대화방${unread ? `, 안 읽은 말 ${unread}개` : ''}`}
+        style={({ pressed }) => [styles.talk, { backgroundColor: look.color, opacity: pressed ? 0.85 : 1 }]}
+      >
+        <Text style={{ color: '#fff', fontSize: 16, fontWeight: '800' }}>💬 {member.name}과 대화{unread ? ` · 새 말 ${unread}` : ''}</Text>
+      </Pressable>
 
       {lv ? (
         <Section icon="🏅" title="지금까지 한 일" color={look.color}>
@@ -314,6 +326,7 @@ function Row({ left, text, sub }: { left: string; text: string; sub?: string }) 
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12, paddingBottom: 48 },
+  talk: { borderRadius: 16, paddingVertical: 14, alignItems: 'center' },
   hero: { alignItems: 'center', borderRadius: 26, borderWidth: 1.5, paddingVertical: 18, paddingHorizontal: 16 },
   bubble: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 5, marginBottom: 6 },
   chip: { borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },

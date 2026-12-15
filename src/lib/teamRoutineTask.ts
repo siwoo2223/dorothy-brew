@@ -4,6 +4,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { logError } from './errorLog';
+import { teamReportPosts } from './rooms';
+import { hasDraft } from './todoDispatch';
 import { teamMember, type MemberResult, type TeamMember } from './team';
 import { saveTeamRun, toEntry } from './teamLog';
 import { dueRoutines, parseRoutineOn, routineById, routineTask, routineTurnText, type Routine } from './teamRoutine';
@@ -42,8 +44,8 @@ export async function readRoutineLast(): Promise<Record<string, number>> {
 export type RoutineDeps = {
   /** 팀원 한 명 가동(assistant.runTeamMember). */
   run: (member: TeamMember, task: string) => Promise<MemberResult>;
-  /** 대화에 도로시 글 하나. */
-  post: (text: string) => Promise<void> | void;
+  /** 대화에 도로시 글 하나. room 이 있으면 그 대화방(팀 id), 없으면 도로시 대화(main). */
+  post: (text: string, room?: string) => Promise<void> | void;
 };
 
 let inFlight = false;
@@ -75,7 +77,11 @@ export async function runTeamRoutines(deps: RoutineDeps, opts: { now?: number; o
     for (const x of results) {
       if (!x) continue;
       saveTeamRun(toEntry([x.res], new Date().toISOString())).catch(() => {});
-      await deps.post(routineTurnText(x.r, x.member.emoji, x.member.name, x.res.ok, x.res.text));
+      // 전체 보고서는 그 팀 대화방에, 도로시 대화에는 결론 한 줄 + 방 링크(놓치지 않게 — rooms.teamReportPosts).
+      const full = routineTurnText(x.r, x.member.emoji, x.member.name, x.res.ok, x.res.text);
+      const p = teamReportPosts(x.member, `${x.r.label} (정기 업무)`, full, { ok: x.res.ok, draft: x.res.ok && hasDraft(x.res.text) });
+      await deps.post(p.roomText, p.room);
+      await deps.post(p.mainText);
     }
     const done = results.filter((x): x is NonNullable<typeof x> => x != null);
     if (done.length) {
@@ -85,7 +91,7 @@ export async function runTeamRoutines(deps: RoutineDeps, opts: { now?: number; o
         await notifications.notifyNow('todo', {
           title: `📋 팀 정기 보고 ${done.length}건`,
           body: done.map((x) => `${x.member.emoji} ${x.member.name} · ${x.r.label}${x.res.ok ? '' : '(실패)'}`).join(' · '),
-          url: '/',
+          url: done.length === 1 ? `/room?id=${done[0].member.id}` : '/',
           ai: false,
         });
       } catch (e) {
