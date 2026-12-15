@@ -110,7 +110,7 @@ class RoomPhotoWatcher:
     def __init__(self, log: Callable[[str], None], idle_seconds: Callable[[], float], input_tick: Callable[[], int],
                  state_path: Path = STATE_FILE, env: str = "KF_ROOM_PHOTO", default_rooms: str | None = None,
                  default_days: str | None = None, default_hours: str | None = None, every: int = EVERY,
-                 first_max: int = FIRST_MAX):
+                 first_max: int = FIRST_MAX, raw_dir: Path | None = None):
         """env: .env 이름 앞부분(<env>_ROOMS/_DAYS/_HOURS). 2026-12-15 송장방 사진(songjang_ocr)이 다른 이름·기본값으로 하나 더 쓴다."""
         self.log = log
         self.idle_seconds = idle_seconds
@@ -123,6 +123,7 @@ class RoomPhotoWatcher:
         self.rooms = parse_rooms(rooms_raw if rooms_raw is not None or default_rooms is None else default_rooms)
         self.days = parse_days(os.getenv(f"{env}_DAYS", default_days))
         self.hours = os.getenv(f"{env}_HOURS", default_hours)
+        self.raw_dir = raw_dir  # 2026-12-16 고객방 사진(customer_photos)은 Leo-Brain 이 아니라 이 PC 안에만 둔다
         self.warned = False
         self.last_moved: list[Path] = []  # 마지막 run_once 에서 Leo-Brain 으로 옮긴 사진(송장방 OCR 이 바로 읽음)
 
@@ -159,7 +160,9 @@ class RoomPhotoWatcher:
         from .night_read import Guard
 
         raw_env = os.getenv("KF_BRAIN_RAW_DIR")
-        raw = Path(raw_env) if raw_env else BRAIN_RAW
+        raw = self.raw_dir if self.raw_dir is not None else (Path(raw_env) if raw_env else BRAIN_RAW)
+        if self.raw_dir is not None:
+            raw.mkdir(parents=True, exist_ok=True)
         if not raw.is_dir():
             if not self.warned:
                 self.log(f"🖼️ 방 사진: Leo-Brain 폴더({raw})가 없어 건너뜁니다.")

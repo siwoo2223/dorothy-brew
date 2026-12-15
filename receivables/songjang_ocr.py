@@ -439,11 +439,14 @@ class Busy(Exception):
 class SongjangOcr:
     """agent.py 가 쉬는 틈마다 maybe_run() 을 부른다. photos = 송장방용 room_photo.RoomPhotoWatcher(없으면 받기는 안 함)."""
 
+    label = "송장방 사진"  # 기록에 쓰는 이름(고객방 사진은 customer_photos 가 바꿈)
+
     def __init__(self, api, log: Callable[[str], None], idle_seconds: Callable[[], float], photos=None,
                  state_path: Path = STATE_FILE, raw_dir: Path | None = None, rooms: list[str] | None = None,
                  reader: Callable[..., Reading] = read_photo, probe: Callable[[], Any] | None = None, now: Callable[[], dt.datetime] = dt.datetime.now,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, accept: Callable[[dict, str], bool] | None = None):
         self.api = api
+        self.accept = accept or looks_like_label  # 2026-12-16 고객방 사진은 송장번호가 나온 것만
         self.log = log
         self.idle_seconds = idle_seconds
         self.photos = photos
@@ -481,7 +484,7 @@ class SongjangOcr:
         try:
             n = self.run_once()
         except Exception as exc:
-            self.log(f"📦 송장방 사진 읽기 실패(다음에 다시): {type(exc).__name__}")
+            self.log(f"📦 {self.label} 읽기 실패(다음에 다시): {type(exc).__name__}")
             n = 0
         try:
             self.flush()
@@ -503,7 +506,7 @@ class SongjangOcr:
             self.probe()
         except Exception as exc:  # 글자 인식을 못 쓰는 PC(_winrt 없음·한국어 OCR 없음) - 사진은 그대로 두고 1시간 뒤 다시
             self.ocr_off_until = self.clock() + 3600
-            self.log(f"📦 송장방 사진: 글자 인식을 쓸 수 없어 1시간 뒤 다시 합니다({type(exc).__name__}: {str(exc)[:120]}).")
+            self.log(f"📦 {self.label}: 글자 인식을 쓸 수 없어 1시간 뒤 다시 합니다({type(exc).__name__}: {str(exc)[:120]}).")
             return 0
         fails = self.state.data.setdefault("fails", {})
         read = sent = codes = nums = 0
@@ -527,18 +530,18 @@ class SongjangOcr:
                 if fails[path.stem] >= 2:
                     fails.pop(path.stem, None)
                     self.state.mark(digest, path.stem)
-                    self.log(f"📦 송장방 사진 '{path.name}' 을 읽지 못해 건너뜁니다: {type(exc).__name__}")
+                    self.log(f"📦 {self.label} '{path.name}' 을 읽지 못해 건너뜁니다: {type(exc).__name__}")
                 continue
             fails.pop(path.stem, None)
             self.state.mark(digest, path.stem)
             read += 1
-            if looks_like_label(reading.fields, reading.text):
+            if self.accept(reading.fields, reading.text):
                 self.state.queue(build_item(room, path, reading, self.now().strftime("%Y-%m-%d %H:%M:%S")))
                 sent += 1
                 nums += len(reading.fields["tracking_nos"])
                 codes += bool(reading.fields["label_code"])
         if read:  # 장수·개수만 적는다(이름·전화·번호는 기록에 남기지 않음)
-            self.log(f"📦 송장방 사진 {read}장 읽음: 라벨 {sent}장, 송장번호 {nums}개, 라벨 코드 {codes}개")
+            self.log(f"📦 {self.label} {read}장 읽음: 라벨 {sent}장, 송장번호 {nums}개, 라벨 코드 {codes}개")
         return read
 
     def flush(self) -> int:
@@ -553,7 +556,7 @@ class SongjangOcr:
             fn(items)
         except Exception as exc:  # 사이트가 아직 모르는 기능(예전 서버)이거나 연결 문제 - 다음에 다시
             if not self.send_warned:
-                self.log(f"📦 송장방 사진 글자를 사이트에 올리지 못했습니다(다음에 다시): {str(exc)[:150]}")
+                self.log(f"📦 {self.label} 글자를 사이트에 올리지 못했습니다(다음에 다시): {str(exc)[:150]}")
                 self.send_warned = True
             return 0
         self.send_warned = False

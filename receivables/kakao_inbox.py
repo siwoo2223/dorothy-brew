@@ -576,8 +576,10 @@ class InboxWatcher:
                  reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
                  now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = "",
                  source: str = "kakao", names=None,
-                 opener: Callable[[list[ChatRow], Callable[[str], None]], list[str]] | None = None):
+                 opener: Callable[[list[ChatRow], Callable[[str], None]], list[str]] | None = None,
+                 on_new: Callable[[list[ChatRow]], None] | None = None):
         self.api = api
+        self.on_new = on_new  # 2026-12-16 새 줄을 받아 볼 곳(고객방 사진 송장: 미리보기가 '사진'인 방)
         # 2026-12-15 확실하지 않은 방 이름 → 그 방을 열어 창 제목을 읽는다(사장님 허락: 그 방은 읽음 처리됨). 카톡만.
         self.opener = opener
         self.names = names  # room_names.KnownRooms - OCR 방 이름을 정확한 이름으로(2026-12-10 '조선지간'→'조선치킨')
@@ -633,6 +635,11 @@ class InboxWatcher:
         items += [{"room": self.room_prefix + r.room, "handled": 1, "seen_at": stamp} for r in handled]
         if items:
             self.api.inbox(items)
+        if new and self.on_new is not None:
+            try:
+                self.on_new(new)
+            except Exception as exc:  # 사진 줄 넣기가 실패해도 새 메시지 확인은 계속
+                self.log(f"{self.label} 사진 방 표시 실패: {type(exc).__name__}")
         self.ping(seen)
         if handled:
             self.log(f"{self.label} 답장한 방 {len(handled)}개를 사이트에 알렸습니다.")
