@@ -21,6 +21,7 @@ import { loadMeter } from '../lib/costMeter';
 import { noteFromInput, quickHaiku, quickVision, runTeamMember } from '../lib/assistant';
 import { dailyQuestionOnce } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
+import { runFixedCostCheck } from '../lib/fixedCostTask';
 import { runTeamRoutines } from '../lib/teamRoutineTask';
 import { teamPageIfDue } from '../lib/teams';
 import { unidentifiedPageIfDue } from '../lib/unidentified';
@@ -206,6 +207,10 @@ export function AppStartJobs() {
               logError,
             }),
           );
+          // 월 고정지출 알림·대조(9일·12일·말일에만 서버를 읽는다. AI 없음).
+          await step('fixedCost', async () => {
+            if (companyConfigured()) await runFixedCostCheck();
+          });
           await step('brainQuestion', async () => {
             const q = await dailyQuestionOnce();
             if (q) actions.appendChat({ role: 'assistant', text: q });

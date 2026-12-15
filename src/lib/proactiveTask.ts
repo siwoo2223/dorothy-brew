@@ -147,6 +147,12 @@ export async function runBackgroundJobs(): Promise<void> {
       const d: typeof import('./dunningTask') = require('./dunningTask');
       await d.runDunningCheck();
     });
+    // 월 고정지출: 9일 미리 알림, 12일·말일 대조(원화 통장 장부 읽기만, AI 없음. 꺼져 있으면 아무것도 안 함).
+    await step('fixedCost', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fc: typeof import('./fixedCostTask') = require('./fixedCostTask');
+      await fc.runFixedCostCheck();
+    });
     // 화물 진행 안내: 3시간에 한 번(마닐라 월~토 9~18시) 상태가 바뀐 화물의 거래처에 안내 초안 → 결재함(꺼져 있으면 아무것도 안 함).
     await step('shipNotice', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
