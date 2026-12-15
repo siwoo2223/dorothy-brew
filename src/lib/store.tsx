@@ -1562,6 +1562,15 @@ function useStoreValue() {
           ),
         );
       },
+      /** 송장방 카드(2026-12-15): 후보를 누르면 초안 글을 그 고객 답으로 바꾼다(보내기는 여전히 사장님이). */
+      setChatDraftText: (turnId: string, draftId: string, text: string) => {
+        update(
+          'chat',
+          ref.current.chat.map((t) =>
+            t.id === turnId && Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'kakao' && !d.status ? { ...d, text } : d)), updatedAt: new Date().toISOString() } : t,
+          ),
+        );
+      },
       /** 메일 카드(#230)의 보내는 중·실패 이유·보낸 결과를 초안에 적는다. status 가 오면 같이 적는다(보냄). 보냈으면 실제로 나간 제목·내용도. */
       setChatDraftMail: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState; subject?: string; body?: string }) => {
         const fix = (t: ChatTurn): ChatTurn =>

@@ -33,7 +33,23 @@ export type OfficeAgentState = {
   /** 서버 지금 시각(ok_at 과 같은 시간대). */
   now?: string;
 };
-export type OfficeInbox = { items: OfficeInboxItem[]; handled?: OfficeHandled[]; agent: OfficeAgentState };
+/**
+ * 2026-12-15 송장방 박스 정리: 도우미가 방 사진의 라벨 글자를 읽어 주면 같은 응답의 photos[] 로 온다(없으면 빈 목록 — 예전 서버).
+ * 칸 설명은 SONGJANG 데이터 흐름(PR 설명) 참고. 시각은 items 와 같은 서버 시각(마닐라).
+ */
+export type OfficePhotoText = {
+  room: string;
+  seen_at: string;
+  sent_at?: string;
+  id?: string;
+  sender?: string;
+  ocr_text: string;
+  tracking_nos?: string[];
+  label_code?: string;
+  supplier?: string;
+  supplier_phone?: string;
+};
+export type OfficeInbox = { items: OfficeInboxItem[]; handled?: OfficeHandled[]; photos?: OfficePhotoText[]; agent: OfficeAgentState };
 
 export const OFFICE_APP = '카카오톡(사무실 PC)';
 export const OFFICE_VIBER_APP = '바이버(사무실 PC)';
@@ -147,7 +163,7 @@ export async function fetchOfficeInbox(hours = 24): Promise<OfficeInbox | null> 
   const company: typeof import('./company') = require('./company');
   if (!company.companyConfigured() && !(await company.loadCompanyConfig().catch(() => false))) return null;
   try {
-    const r = await company.companyCall<{ items?: OfficeInboxItem[]; handled?: OfficeHandled[]; agent?: OfficeAgentState }>('dorothy_kakao_inbox.php', {
+    const r = await company.companyCall<{ items?: OfficeInboxItem[]; handled?: OfficeHandled[]; photos?: OfficePhotoText[]; agent?: OfficeAgentState }>('dorothy_kakao_inbox.php', {
       params: { hours: String(hours) },
       timeoutMs: 15000,
     });
@@ -155,6 +171,7 @@ export async function fetchOfficeInbox(hours = 24): Promise<OfficeInbox | null> 
     return {
       items: r.items.filter((x) => x && typeof x.room === 'string'),
       handled: (Array.isArray(r.handled) ? r.handled : []).filter((x) => x && typeof x.room === 'string' && typeof x.seen_at === 'string'),
+      photos: (Array.isArray(r.photos) ? r.photos : []).filter((x) => x && typeof x.room === 'string' && typeof x.seen_at === 'string' && typeof x.ocr_text === 'string'),
       agent: {
         online: !!r.agent?.online,
         seen: r.agent?.seen ?? '',

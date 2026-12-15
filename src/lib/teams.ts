@@ -113,13 +113,14 @@ export async function teamPageIfDue(state: { tasks: Task[]; followups: Followup[
 /** 자동 업무가 켜져 있는지(각 기능의 저장 칸을 그대로 읽는다 — 키는 각 기능 파일과 같다). */
 export async function readAutoStates(): Promise<AutoStates> {
   const get = (k: string) => AsyncStorage.getItem(k).catch(() => null);
-  const [booking, ship, owner, deposit, dunning, relays] = await Promise.all([
+  const [booking, ship, owner, deposit, dunning, relays, songjang] = await Promise.all([
     get('dorothy.bookingRelay.on'),
     get('dorothy.shipNotice.on'),
     get('dorothy.ownerHunt.on'),
     get('dorothy.depositMatch.on'),
     get('dorothy.dunning'),
     get('dorothy.orderRelays'),
+    get('dorothy.songjang.on'),
   ]);
   const json = (raw: string | null): unknown => {
     try {
@@ -136,6 +137,7 @@ export async function readAutoStates(): Promise<AutoStates> {
     shipNotice: ship === 'true',
     unidentified: true, // 신원미상 매칭 페이지는 늘 돈다(Leo-Brain 연결 시 3시간마다)
     ownerHunt: owner !== 'false', // 기본 켜짐(ownerHuntSettings와 같음)
+    songjang: songjang !== 'false', // 기본 켜짐(songjangSettings와 같음)
     depositMatch: deposit === 'true',
     dunning: (json(dunning) as { on?: unknown } | null)?.on === true,
     orderRelay: relayList.some((r) => r.on),

@@ -30,6 +30,8 @@ import type { PhoneAction, PhoneResult } from '../lib/phoneControl';
 import type { WpMode, WpPostAction, WpResult } from '../lib/wordpress';
 import type { TodoDispatchAction, TodoPlan } from '../lib/todoDispatch';
 import { runTodoPlan } from '../lib/todoDispatchTask';
+import { SongjangEvidence } from '../components/SongjangEvidence';
+import { textHash } from '../lib/sendRoute';
 import { MAIN_ROOM, roomChat } from '../lib/roomChat';
 import { RoomEmpty } from '../components/RoomEmpty';
 
@@ -1485,8 +1487,8 @@ export default function Chat({ room = MAIN_ROOM }: { room?: string } = {}) {
       ? { id: d.id, kind: 'gmail', to: d.to, subject: d.subject, body: d.body, threadId: d.threadId, mail: d.mail }
       : d.kind === 'brainNote'
         ? { id: d.id, kind: 'brainNote', text: d.text, note: d.note }
-        : d.cat === 'order' && d.app === OFFICE_APP
-          ? // 주문 전달: 받는 방이 사무실 PC 카톡에 있으면 PC 카톡으로(그 방 휴대폰 알림이 없어도 보냄).
+        : (d.cat === 'order' || d.songjang) && d.app === OFFICE_APP
+          ? // 주문 전달·송장방 답: 받는 방이 사무실 PC 카톡에 있으면 PC 카톡으로(그 방 휴대폰 알림이 없어도 보냄).
             { id: d.id, kind: 'kakaoPc', room: d.room, text: d.text, agentNote: '사무실 PC 카톡으로 보냄' }
           : { id: d.id, kind: 'kakao', room: d.room, text: d.text, ...(d.app ? { app: d.app } : {}) };
   /** 초안 카드의 [보내기]: 누른 그때만 보낸다. 보냈으면 그 방의 회신 대기도 정리한다. */
@@ -1546,7 +1548,8 @@ export default function Chat({ room = MAIN_ROOM }: { room?: string } = {}) {
     if (!list.length && !stamps.length) return extras;
     const cards = [...stamps, ...list.map((d) => (
       <SendConfirmCard
-        key={d.id}
+        // 송장방 카드: 후보를 눌러 글이 바뀌면 카드를 새로 그린다(고치기 칸도 새 글로).
+        key={d.songjang && d.kind === 'kakao' ? `${d.id}-${textHash(d.text)}` : d.id}
         action={draftAction(d)}
         onSend={sendPrepared(item.id, d)}
         onCancel={cancelPrepared(item.id, d)}
@@ -1555,7 +1558,12 @@ export default function Chat({ room = MAIN_ROOM }: { room?: string } = {}) {
         quote={d.quote}
         note={autoNoteOf(item, d)}
       />
-    ))];
+    )).flatMap((card, i) => {
+      const d = list[i];
+      return d.songjang && d.kind === 'kakao'
+        ? [<SongjangEvidence key={`sj-${d.id}`} info={d.songjang} text={d.text} onPick={(draft) => actions.setChatDraftText(item.id, d.id, draft)} />, card]
+        : [card];
+    })];
     return extras ? [extras, ...cards] : cards;
   };
   const cancelSend = (a: PendingAction) => {
