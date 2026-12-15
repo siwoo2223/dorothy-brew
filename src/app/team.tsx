@@ -7,6 +7,7 @@ import { Markdown } from '../components/Markdown';
 import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
 import { PIXEL_FONT } from '../lib/skins';
+import { teamUnread } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { DIVISIONS, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
@@ -35,6 +36,7 @@ export default function Team() {
   const [levels, setLevels] = useState<Partial<Record<TeamMemberId, TeamLevel>>>({});
   const { state } = useStore();
   const { tasks, followups } = state;
+  const unread = teamUnread(state.rooms);
 
   useFocusEffect(
     useCallback(() => {
@@ -133,6 +135,18 @@ export default function Team() {
                       {routines.length ? <Stat label={`⏰ ${routines.filter((a) => a.on).length}/${routines.length}`} /> : null}
                       <Stat label={`📋 ${p.items.length}`} />
                     </View>
+                    {/* 팀 대화방: 이 팀원과 바로 이야기. 안 읽은 말이 있으면 수. */}
+                    <Pressable
+                      onPress={() => router.push({ pathname: '/room', params: { id: p.id } })}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${p.name} 대화방${unread[p.id] ? `, 안 읽은 말 ${unread[p.id]}개` : ''}`}
+                      style={({ pressed }) => [styles.talk, { backgroundColor: unread[p.id] ? look.color : t.card, borderColor: look.color, opacity: pressed ? 0.8 : 1 }]}
+                    >
+                      <Text style={{ color: unread[p.id] ? '#fff' : t.text, fontSize: 12, fontWeight: '800' }}>
+                        💬 대화{unread[p.id] ? ` ${unread[p.id]}` : ''}
+                      </Text>
+                    </Pressable>
                   </Pressable>
                 );
               })}
@@ -209,6 +223,7 @@ function Stat({ label }: { label: string }) {
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12, paddingBottom: 40 },
+  talk: { marginTop: 8, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 5 },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 22, borderWidth: 1.5, padding: 16 },
   dispatch: { borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },

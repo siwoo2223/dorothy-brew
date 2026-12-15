@@ -13,6 +13,8 @@ import * as meetings from './meetings';
 import { cancelDailyBriefing, cancelNightlyPlan, cancelReceivablesWeekly, cancelWeeklyReport, ensureNotificationPermission, armDailyBriefing, RECEIVABLES_WEEKDAY_KEY, receivablesWeekday, scheduleNightlyPlan, scheduleReceivablesWeekly, scheduleWeeklyReport } from './notifications';
 import type { AppState } from './store';
 import type { ChatTurn } from './types';
+import { emptyRooms, type RoomsState } from './rooms';
+import { loadRooms } from './roomStorage';
 
 /**
  * 도로시 백업: 사장님의 기억·할 일·설정(과 v2부터 견적 보관함·단가·일지·말투·최근 대화·통화 요약)을 구글
@@ -28,6 +30,8 @@ const PREFIX = 'dorothy-backup-';
 const HISTORY_FILE = 'dorothy-history.jsonl';
 /** 백업에 넣을 최근 대화 수(앱이 보관하는 최근 대화와 같음). */
 const CHAT_IN_BACKUP = 300;
+/** 대화방 하나당 백업에 싣는 최근 턴 수. */
+const ROOM_IN_BACKUP = 120;
 
 const LAST_OK_KEY = 'dorothy.backupLast';
 const LAST_ERROR_KEY = 'dorothy.backupLastError';
@@ -82,6 +86,8 @@ export type Backup = {
   journal?: AppState['journal'];
   styleProfile?: AppState['styleProfile'];
   chat?: AppState['chat'];
+  /** 팀별 대화방 등(방마다 최근 ROOM_IN_BACKUP 턴). 예전 백업엔 없다 → 복구하면 예전 대화는 main 으로. */
+  rooms?: RoomsState;
   chatSummary?: string;
   chatSummaryUpto?: number;
   todoCandidates?: AppState['todoCandidates'];
@@ -210,12 +216,27 @@ export function buildBackup(s: AppState, calls?: callStore.CallData | null): Bac
       const text = maskText(t.text, { otp: true });
       return text === t.text ? t : { ...t, text };
     }),
+    rooms: roomsForBackup(s.rooms),
     chatSummary: maskText(s.chatSummary ?? '', { otp: true }),
     chatSummaryUpto: Math.max(0, (s.chatSummaryUpto ?? 0) - dropped),
     todoCandidates: s.todoCandidates ?? [],
     calls: calls ?? undefined,
     memoryQueue: s.memoryQueue ?? [],
   };
+}
+
+/** 대화방을 백업 모양으로: 방마다 최근 ROOM_IN_BACKUP 턴, 카드번호·비밀번호·인증번호는 가린다. */
+export function roomsForBackup(r: RoomsState | undefined): RoomsState {
+  const out = emptyRooms();
+  for (const [room, list] of Object.entries(r?.turns ?? {})) {
+    if (!Array.isArray(list) || !list.length) continue;
+    out.turns[room] = list.slice(-ROOM_IN_BACKUP).map((t) => {
+      const text = maskText(t.text, { otp: true });
+      return text === t.text ? t : { ...t, text };
+    });
+  }
+  for (const [room, info] of Object.entries(r?.info ?? {})) out.info[room] = info;
+  return out;
 }
 
 /**
@@ -291,7 +312,7 @@ const STORED: Partial<Record<keyof AppState, string>> = {
  * 목록 칸. 읽지 못한 채 백업하면 빈 목록이 올라가고, 복구는 가장 최근 백업을 고르므로 그 빈 백업이 뽑힌다 —
  * 그래서 이 중 하나라도 못 읽었으면 자동 백업을 건너뛴다(다음 기회에 다시).
  */
-const LIST_KEYS = new Set<string>(['memories', 'tasks', 'followups', 'routines', 'sailings', 'expenses', 'todoRooms', 'fxRooms', 'documents', 'journal', 'chat', 'todoCandidates', 'memoryQueue']);
+const LIST_KEYS = new Set<string>(['memories', 'tasks', 'followups', 'routines', 'sailings', 'expenses', 'todoRooms', 'fxRooms', 'documents', 'journal', 'chat', 'todoCandidates', 'memoryQueue', 'rooms']);
 
 /**
  * 백그라운드용: 저장소에서 백업에 필요한 칸만 읽어 상태 모양으로 만든다. 못 읽은 칸은 비워 두고
@@ -308,6 +329,10 @@ export async function readStoredState(failed?: string[]): Promise<AppState> {
       failed?.push(k);
     }
   }
+  // 대화방은 방마다 따로 저장돼 있다(roomStorage). 못 읽으면 빈 방으로 올리지 않게 실패로 적는다.
+  const rooms = await loadRooms(AsyncStorage);
+  if (rooms.failed) failed?.push('rooms');
+  out.rooms = rooms.rooms;
   try {
     const hour = await AsyncStorage.getItem('dorothy.briefingHour');
     out.briefingHour = hour ? Number(hour) : null;

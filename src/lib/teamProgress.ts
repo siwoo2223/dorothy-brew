@@ -12,6 +12,7 @@ export const AUTO_JOBS = [
   { id: 'shipNotice', team: 'logistics', name: '화물 진행 안내' },
   { id: 'unidentified', team: 'logistics', name: '신원미상 화물 매칭' },
   { id: 'ownerHunt', team: 'logistics', name: '"누구 화물?" 주인 찾기' },
+  { id: 'songjang', team: 'logistics', name: '송장방 박스 정리' },
   { id: 'dunning', team: 'finance', name: '미수 독촉 초안' },
   { id: 'depositMatch', team: 'finance', name: '입금 확인 → 미수 정리' },
   { id: 'orderRelay', team: 'kingsfood', name: '정기 주문 전달(우유)' },
