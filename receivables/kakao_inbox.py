@@ -30,13 +30,14 @@ from typing import Callable
 
 from .kakao_names import OcrLine, clean_name
 from .room_names import alias_key, plausible_title
+from .user_activity import idle_seconds
 
 # ───────────────────────── 목록 글자 → 방 줄 ─────────────────────────
 TIME_PATTERNS = [
     r"^(오전|오후)\s*\d{1,2}\s*[:;.]\s*\d{2}$",
     r"^\d{1,2}\s*:\s*\d{2}$",
     r"^(어제|그저께)$",
-    r"^\d{4}\s*[-.]\s*\d{1,2}\s*[-.]\s*\d{1,2}\.?$",
+    r"^\d{4}\s*[-.•·]\s*\d{1,2}\s*[-.•·]\s*\d{1,2}\.?$",
     r"^\d{1,2}\s*월\s*\d{1,2}\s*일$",
     r"^[월화수목금토일]요일$",
     # 바이버(영문/숫자 날짜) - 2026-12-05
@@ -57,6 +58,24 @@ AD_PREFIXES = ("(광고)", "[광고]")
 def is_time_label(text: str) -> bool:
     t = text.strip()
     return any(re.match(p, t) for p in TIME_PATTERNS)
+
+
+# 2026-12-15 - 바이버를 하루 종일, 카톡을 자주 못 읽던 원인: 글자 인식이 '오후 7:05' 의 콜론을 놓치거나 '후'를 틀리게 읽음
+# (실제로 읽힌 글자: '오후 951' '오구 705' '오수 659' '오후 2•24' '오전 1106' '구/ 오후 859').
+# 앞에 붙은 글자는 짧은 것(읽음 표시 ✓ 를 읽은 '구/' 등)만 허락한다 - 미리보기 글 끝의 '내일 오후 330' 은 그대로 둔다.
+_MISREAD_TIME_RE = re.compile(r"^(\S{0,2}[/\\|✓√]\s+)?오\s?([전후구수추])\s*(\d{1,2})\s*[:;.,•·]?\s*(\d{2})$")
+
+
+def fix_time_text(text: str) -> str:
+    """틀리게 읽힌 오전/오후 시각 → '오후 7:05'. 시각이 아니면(시 1~12, 분 00~59 밖) 그대로."""
+    m = _MISREAD_TIME_RE.match(text.strip())
+    if not m or not 1 <= int(m.group(3)) <= 12 or int(m.group(4)) > 59:
+        return text
+    return f"{m.group(1) or ''}{'오전' if m.group(2) == '전' else '오후'} {int(m.group(3))}:{m.group(4)}"
+
+
+def fix_times(lines: list[OcrLine]) -> list[OcrLine]:
+    return [OcrLine(fix_time_text(ln.text), ln.x, ln.y, ln.w, ln.h) for ln in lines]
 
 
 def badge_count(text: str) -> int | None:
@@ -157,7 +176,7 @@ def parse_chat_list(lines: list[OcrLine], left: float, width: float) -> list[Cha
     """
     if not lines:
         return []
-    lines = split_merged(lines, left, width)
+    lines = split_merged(fix_times(lines), left, width)
     right_edge = left + width * 0.78
 
     def is_side(ln: OcrLine) -> bool:
@@ -443,6 +462,40 @@ def save_debug(label: str, img, lines: list[OcrLine], folder: Path | None = None
         pass
 
 
+SEARCH_IDLE = 60  # 검색 화면은 사람이 이만큼(초) 손을 뗐을 때만 지운다(찾던 중인 검색을 지우지 않게)
+
+
+def leftover_search(children: list[tuple[int, str, str, int]]) -> int:
+    """검색 결과 목록이 떠 있으면 그 검색칸(Edit) 창 번호, 아니면 0.
+    children: 보이는 자식 창들의 (창 번호, 클래스, 제목, 너비)."""
+    if not any(title.startswith("SearchListCtrl") and w > 0 for _h, _c, title, w in children):
+        return 0
+    return next((h for h, cls, _t, w in children if cls == "Edit" and w > 0), 0)
+
+
+def clear_leftover_search(main: int, log: Callable[[str], None]) -> bool:
+    """카톡 메인 창에 검색 결과가 남아 있으면 검색칸을 비워 채팅 목록으로 되돌린다(창을 앞으로 가져오지 않음).
+
+    2026-12-15: 방을 검색한 뒤 검색 글자가 남으면 목록에 그 방 한 줄만 보여, 새 메시지를 계속 못 읽었다."""
+    import win32con
+    import win32gui
+
+    from .kakao_names import _child_windows
+
+    kids = []
+    for h in _child_windows(main):
+        if win32gui.IsWindowVisible(h):
+            left, _t, right, _b = win32gui.GetWindowRect(h)
+            kids.append((h, win32gui.GetClassName(h), win32gui.GetWindowText(h), right - left))
+    box = leftover_search(kids)
+    if not box:
+        return False
+    win32gui.SendMessage(box, win32con.WM_SETTEXT, 0, "")
+    time.sleep(0.6)
+    log("카톡에 남아 있던 검색을 지우고 채팅 목록으로 되돌렸습니다.")
+    return True
+
+
 def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[ChatRow] | None:
     """PC 카톡 채팅 목록 맨 위 화면을 읽는다. 지금 읽으면 안 되면(사람이 카톡을 쓰는 중 등) None."""
     import win32con
@@ -465,6 +518,8 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
         if hidden or minimized:
             _keep_on_top(main, True)
             shown = True
+        if not user_busy and idle_seconds() >= SEARCH_IDLE:
+            clear_leftover_search(main, log)
         lst = _list_window(main)
         if fg != main:  # 보고 있지 않을 때만 맨 위로 올린다(보는 중이면 그 화면 그대로 읽음)
             for _ in range(5):
@@ -509,7 +564,7 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
             except Exception:
                 pass
     if not looks_like_chat_list(rows):
-        log("카톡 새 메시지 확인: 지금 카톡 창이 '채팅' 목록이 아닌 것 같습니다(친구 목록 등). 채팅 탭을 눌러 두세요.")
+        log("카톡 새 메시지 확인: 지금 카톡 창이 '채팅' 목록이 아닌 것 같습니다(친구 목록·검색 결과 등). 채팅 탭을 누르고 검색은 지워 두세요.")
         return None
     return rows
 
