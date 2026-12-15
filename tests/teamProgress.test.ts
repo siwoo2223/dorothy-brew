@@ -18,6 +18,17 @@ test('맡은 일 나누기: 킹스푸드·돈이 화물보다 먼저', () => {
   assert.equal(teamOfItem('안녕하세요'), null);
 });
 
+test('맡은 일 나누기: 구매팀은 매입·재구매·명세표, 돈·킹스푸드·화물은 안 뺏음', () => {
+  assert.equal(teamOfItem('고등어 재구매 시기 확인'), 'purchasing');
+  assert.equal(teamOfItem('11/25 명세표 매입 등록'), 'purchasing');
+  assert.equal(teamOfItem('엠플러스 구매 목록 정리'), 'purchasing');
+  assert.equal(teamOfItem('공급사 단가 비교'), 'purchasing');
+  assert.equal(teamOfItem('공급사 대금 송금'), 'finance'); // 줄 돈은 정산팀
+  assert.equal(teamOfItem('킹스푸드 발주표 확인'), 'kingsfood');
+  assert.equal(teamOfItem('엠플러스 화물 통관 확인'), 'logistics');
+  assert.equal(teamOfItem('이번 세부 항차 부킹'), 'logistics');
+});
+
 test('상태: 자동 업무 켜짐/하루 안 가동 = 일하는 중, 맡은 일만 = 아직 안 움직임, 없음 = 대기', () => {
   const runs: TeamRunEntry[] = [
     { id: 'r1', at: new Date(NOW - 2 * 3600_000).toISOString(), members: [{ id: 'sales', name: '영업팀', emoji: '🤝', task: '필리핀 기업 10곳 조사', ok: true, text: '## 결론\n- 10곳 찾음', ms: 3000 }] },
@@ -38,7 +49,7 @@ test('상태: 자동 업무 켜짐/하루 안 가동 = 일하는 중, 맡은 일
   assert.equal(by.content.items.length, 1); // 끝난 일은 빼기
   assert.equal(by.logistics.status, 'waiting'); // 자동 업무 꺼짐 + 맡은 일 1
   assert.equal(by.life.status, 'idle');
-  assert.equal(list.length, 10);
+  assert.equal(list.length, 11);
 });
 
 test('하루 지난 가동은 일하는 중이 아님', () => {

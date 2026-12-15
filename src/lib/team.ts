@@ -1,5 +1,5 @@
 /**
- * 비서 팀: 팀장 도로시(한 명)가 일을 부서(업무·개인·부업) 아래 팀원 10팀에게 나눠 주고, 팀원들이 동시에 알아본 결과를 모아 보고한다.
+ * 비서 팀: 팀장 도로시(한 명)가 일을 부서(업무·개인·부업) 아래 팀원 11팀에게 나눠 주고, 팀원들이 동시에 알아본 결과를 모아 보고한다.
  * 순수 계산만 — 실행은 assistant.ts의 team_dispatch, 기록은 teamLog.ts.
  *
  * 안전 규칙(지금 도로시와 같음):
@@ -27,7 +27,7 @@ export const DIVISIONS: readonly Division[] = [
 ];
 
 export type TeamMemberId =
-  | 'logistics' | 'finance' | 'sales' | 'kingsfood' | 'research'
+  | 'logistics' | 'finance' | 'sales' | 'kingsfood' | 'purchasing' | 'research'
   | 'life' | 'invest'
   | 'commerce' | 'content' | 'agency';
 
@@ -55,7 +55,7 @@ const MAIL_MSG = ['gmail_search', 'gmail_read', 'read_messages'] as const;
 const DOCS = ['list_documents', 'get_document'] as const;
 
 /**
- * 사장님이 정한 조직(2026-12-13): 팀장은 도로시 한 명, 부서 3개 아래 팀 10개.
+ * 사장님이 정한 조직(2026-12-13): 팀장은 도로시 한 명, 부서 3개 아래 팀 10개 → 구매팀 추가(2026-12-15)로 11개.
  * 팀 나누기·합치기는 나중에 — 여기 목록만 고치면 된다.
  */
 export const TEAM: readonly TeamMember[] = [
@@ -79,6 +79,12 @@ export const TEAM: readonly TeamMember[] = [
     id: 'kingsfood', division: 'work', name: '킹스푸드팀', emoji: '🛒',
     role: '킹스푸드(식자재 도매, kf21.xyz) 주문·재고·품목·거래처 문의 담당. KF로지스틱 숫자와 섞지 않는다.',
     tools: [...COMMON, ...MAIL_MSG, ...DOCS, 'customer_contacts', 'get_exchange_rate', 'team_overview'],
+  },
+  {
+    // KF로지스틱 자체 무역(매입·판매)의 사는 쪽. 킹스푸드(kf21.xyz) 주문·재고는 킹스푸드팀, 공급사에 줄 돈·미지급은 정산팀.
+    id: 'purchasing', division: 'work', name: '구매팀', emoji: '🧾',
+    role: 'KF로지스틱 자체 무역의 구매(매입) 담당: 무엇을·언제·얼마나·얼마에 샀는지, 구매 주기와 다음에 살 때, 단가 변화, 어느 항차에 싣는 게 좋은지. 회사 장부의 매입 자료를 읽고(purchase_insight 먼저) 통화별(₩·₱ 따로)로 정리한다. 매입 등록·발주·송금은 하지 않는다.',
+    tools: [...COMMON, ...COMPANY_READ, 'purchase_insight', 'plan_shipment_schedule', 'get_exchange_rate', ...MAIL_MSG, ...DOCS, 'kakao_room_lookup', 'team_overview'],
   },
   {
     id: 'research', division: 'work', name: '조사팀', emoji: '🔎',

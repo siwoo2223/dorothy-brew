@@ -1,6 +1,6 @@
 /**
  * 비서 팀 도트 캐릭터(16×16, 순수 데이터). 몸은 모두 같은 말랑한 젤리 모양에 팀 색을 입히고, 머리 위 모자·소품으로
- * 팀을 구분한다(물류=선장 모자, 정산=동전, 팀장=왕관…). 표정은 기분(일하는 중·할 일 있음·쉬는 중)마다 눈·입 줄만 바꿔 낀다.
+ * 팀을 구분한다(물류=선장 모자, 정산=동전, 구매=종이봉투, 팀장=왕관…). 표정은 기분(일하는 중·할 일 있음·쉬는 중)마다 눈·입 줄만 바꿔 낀다.
  * 그리는 법은 skins.ts 캐릭터와 같다: 글자 한 칸 = 색 한 칸('.'은 빈칸), 8글자 줄은 왼쪽 절반 — 거울처럼 뒤집어 16칸.
  */
 import { spriteRuns, type PixelRun } from './skins';
@@ -45,6 +45,7 @@ const HATS: Record<SpriteId, Record<number, string>> = {
   finance: { 0: '......KK', 1: '.....Kyy', 2: '.....KyY', 3: '....kkKK' }, // 머리에 동전
   sales: { 0: '.......y', 1: '.....yyy', 2: '......Y.' }, // 반짝 별
   kingsfood: { 0: '....KKKK', 1: '...KWWWW', 2: '...KWWWW', 3: '....KWWW' }, // 요리사 모자
+  purchasing: { 0: '......KK', 1: '.....K..', 2: '....Kaaa', 3: '....KaYa' }, // 장바구니 종이봉투(손잡이 + 금색 영수증 띠)
   research: { 1: '.....KKK', 2: '....Kaaa', 3: '..KAAAAA' }, // 탐정 모자
   life: { 0: '......rr', 1: '.....ryy', 2: '......rr' }, // 꽃
   invest: { 0: '.....KKK', 1: '.....Kaa', 2: '.....KAA', 3: '...KKKKK' }, // 신사 모자
@@ -59,6 +60,7 @@ const HAT_COLORS: Record<SpriteId, Record<string, string>> = {
   finance: {},
   sales: {},
   kingsfood: {},
+  purchasing: { a: '#D7B38A' },
   research: { a: '#A1887F', A: '#6D4C41' },
   life: {},
   invest: { a: '#37474F', A: '#E53950' },

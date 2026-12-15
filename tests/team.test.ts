@@ -98,9 +98,10 @@ test('쓴 도구: 순서대로, 연달아 같은 건 ×N', () => {
   assert.match(out, /쓴 도구: 웹 검색 ×2/);
 });
 
-test('조직: 부서 3개·팀 10개, 팀마다 부서가 있다', () => {
+test('조직: 부서 3개·팀 11개(구매팀 추가), 팀마다 부서가 있다', () => {
   assert.equal(DIVISIONS.length, 3);
-  assert.equal(TEAM.length, 10);
+  assert.equal(TEAM.length, 11);
+  assert.equal(teamMember('구매팀')?.division, 'work');
   for (const m of TEAM) assert.ok(DIVISIONS.some((d) => d.id === m.division), m.id);
 });
 
@@ -117,6 +118,7 @@ test('부서 이름으로 부르면 그 부서 팀 전체가 받는다', () => {
   assert.ok(Array.isArray(r));
   if (!Array.isArray(r)) return;
   assert.deepEqual(r.map((x) => x.member.id), ['commerce', 'content', 'agency']);
+  // 업무 부서는 6팀이지만 한 번에 최대 5팀(MAX_TEAM_TASKS) — 뒤 팀(조사팀)은 이번엔 빠진다.
   const w = parseDispatch({ tasks: [{ member: '업무', task: 'a' }] });
   assert.ok(Array.isArray(w) && w.length === 5);
   assert.equal(parseDivision('부업팀 전체')?.id, 'side');
@@ -140,6 +142,7 @@ test('지침서 경로: Leo-Brain wiki/팀/<부서>-<팀>.md (위키에 올린 �
   assert.equal(guidePath(teamMember('logistics')!), 'wiki/팀/업무-물류운영팀.md');
   assert.equal(guidePath(teamMember('invest')!), 'wiki/팀/개인-투자팀.md');
   assert.equal(guidePath(teamMember('agency')!), 'wiki/팀/부업-제작대행팀.md');
+  assert.equal(guidePath(teamMember('purchasing')!), 'wiki/팀/업무-구매팀.md');
 });
 
 test('지침 본문: 머리말 빼고, 길면 자름', () => {

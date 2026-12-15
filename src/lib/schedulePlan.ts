@@ -167,6 +167,21 @@ export function parseKfVoyages(payload: unknown): KfVoyage[] {
 }
 
 const containerOfMode = (mode: string): 'reefer' | 'dry' | null => (/FROZEN|REEFER|REF/.test(mode) ? 'reefer' : /DRY/.test(mode) ? 'dry' : null);
+
+/** KF 항차 종류: FROZEN=냉동, DRY=드라이, AIR=항공. 모르면 null. */
+export function kfVoyageKind(mode: string): 'frozen' | 'dry' | 'air' | null {
+  const m = String(mode ?? '').toUpperCase();
+  return /FROZEN|REEFER|REF/.test(m) ? 'frozen' : /DRY/.test(m) ? 'dry' : /AIR/.test(m) ? 'air' : null;
+}
+
+/**
+ * KF 항차에 실으려면 김포 입고가 끝나야 하는 날(마감). 해상(냉동·드라이)은 출항 2영업일 전(반입마감 기준, 위 역산과 같은 규칙),
+ * 항공은 출항 당일(수 14시 마감·출항 — wiki/운송/항공-주간-스케줄). 서버 항차에 마감일 칸이 오면 그것이 먼저.
+ */
+export function kfVoyageCutoff(v: Pick<KfVoyage, 'mode' | 'departure'> & { cutoff?: string }, extra?: string[]): string {
+  if (v.cutoff && ISO_RE.test(v.cutoff)) return v.cutoff;
+  return kfVoyageKind(v.mode) === 'air' ? v.departure : addWorkdays(v.departure, -2, extra);
+}
 const containerName = (c: 'reefer' | 'dry' | null) => (c === 'reefer' ? '냉동(리퍼)' : c === 'dry' ? '드라이' : '');
 
 export type SailingPick = { sailing: Sailing; cut: string; cutKnown: boolean; tight: boolean };
@@ -207,7 +222,7 @@ export function pickKfVoyages(workDone: string, voyages: KfVoyage[], today: stri
   for (const c of want) {
     const best = (voyages ?? [])
       .filter((v) => containerOfMode(v.mode) === c && ISO_RE.test(v.departure) && v.departure >= today && v.departure > workDone)
-      .filter((v) => addWorkdays(v.departure, -2, extra) >= workDone)
+      .filter((v) => kfVoyageCutoff(v, extra) >= workDone)
       .sort((a, b) => a.departure.localeCompare(b.departure))[0];
     if (best) out.push(best);
   }
