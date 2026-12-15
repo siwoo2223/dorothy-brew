@@ -126,7 +126,8 @@ class SiteAPI:
 
     def phone_rooms(self) -> list[str]:
         """2026-12-15 - 폰 카톡 알림에서 본 정확한 방 이름들(도로시 앱이 올림). 글자 인식 이름을 고치는 데 쓴다."""
-        return [str(n) for n in self._post({"action": "phone_rooms"}).get("rooms") or [] if n]
+        r = self._call("POST", API_PATH.replace("kakao_agent.php", "kakao_phone_rooms.php"), json={})
+        return [str(n) for n in r.json().get("rooms") or [] if n]
 
     def inbox_ping(self, source: str) -> None:
         """2026-12-07 #197 - 채팅 목록을 잘 읽고 있다는 신호(kakao|viber). 멈추면 도로시가 알린다."""
