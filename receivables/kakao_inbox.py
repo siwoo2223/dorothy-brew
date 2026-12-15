@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from .kakao_names import OcrLine, clean_name
+from .room_names import alias_key, plausible_title
 
 # ───────────────────────── 목록 글자 → 방 줄 ─────────────────────────
 TIME_PATTERNS = [
@@ -252,6 +253,8 @@ class InboxState:
 
     rooms: dict[str, list] = field(default_factory=dict)
     ready: bool = False  # 첫 번째 읽기는 기준만 잡는다(켜자마자 예전 안 읽음이 한꺼번에 쏟아지지 않게)
+    # 2026-12-15 OCR 이름(room_names.alias_key) → 방을 열어 읽은 창 제목(정확한 이름). 같은 방을 다시 열지 않게.
+    aliases: dict[str, str] = field(default_factory=dict)
 
     def diff_all(self, rows: list[ChatRow]) -> tuple[list[ChatRow], list[ChatRow]]:
         """반환: (새로 온 방, 사장님이 답장한 방)."""
@@ -299,7 +302,8 @@ class InboxState:
             if not first.startswith("h:"):  # 예전 파일(미리보기 글자 그대로) → 지문으로 바꿔 기억
                 v[0] = preview_key(first)
             rooms[room] = v
-        return cls(rooms=rooms, ready=bool(d.get("ready")))
+        aliases = {str(k): str(v) for k, v in dict(d.get("aliases") or {}).items() if k and v}
+        return cls(rooms=rooms, ready=bool(d.get("ready")), aliases=aliases)
 
     def save(self, path: Path) -> None:
         try:
@@ -516,8 +520,11 @@ class InboxWatcher:
     def __init__(self, api, log: Callable[[str], None], state_path: Path, brain_dir: Path | None,
                  reader: Callable[[bool, Callable[[str], None]], list[ChatRow] | None] | None = None,
                  now: Callable[[], dt.datetime] = dt.datetime.now, label: str = "카톡", room_prefix: str = "",
-                 source: str = "kakao", names=None):
+                 source: str = "kakao", names=None,
+                 opener: Callable[[list[ChatRow], Callable[[str], None]], list[str]] | None = None):
         self.api = api
+        # 2026-12-15 확실하지 않은 방 이름 → 그 방을 열어 창 제목을 읽는다(사장님 허락: 그 방은 읽음 처리됨). 카톡만.
+        self.opener = opener
         self.names = names  # room_names.KnownRooms - OCR 방 이름을 정확한 이름으로(2026-12-10 '조선지간'→'조선치킨')
         self.source = source  # 사이트에 '잘 읽고 있음' 알릴 때 이름(kakao|viber)
         self.last_ping: dt.datetime | None = None
@@ -542,14 +549,21 @@ class InboxWatcher:
             return 0
         if rows is None:
             return 0
-        if self.names is not None:
-            for r in rows:
-                old = r.room
-                r.room = self.names.correct(old)[0]
-                if old != r.room and old in self.state.rooms and r.room not in self.state.rooms:
-                    self.state.rooms[r.room] = self.state.rooms.pop(old)  # 이름만 고친 방을 새 방으로 보지 않게
         self.warned = False
         rows = [r for r in rows if not is_folder_row(r)]  # 조용한 채팅방은 필요 없음(Leo 2026-12-11)
+        if self.names is not None:
+            unsure: list[tuple[ChatRow, str]] = []
+            for r in rows:
+                old = r.room
+                known = self.state.aliases.get(alias_key(old))
+                if known:
+                    r.room = known  # 전에 방을 열어 확인한 이름
+                else:
+                    r.room, sure = self.names.correct(old)
+                    if not sure:
+                        unsure.append((r, old))
+                self._rename_state(old, r.room)
+            self._open_unsure(unsure, user_busy)
         first = not self.state.ready
         new, handled = self.state.diff_all(rows)
         self.state.save(self.state_path)
@@ -572,6 +586,42 @@ class InboxWatcher:
         self.log(f"💬 {self.label} 새 메시지 {len(new)}개 방을 사이트에 올렸습니다: " + ", ".join(r.room for r in new[:5]))
         return len(new)
 
+    def _rename_state(self, old: str, new: str) -> None:
+        if old != new and old in self.state.rooms and new not in self.state.rooms:
+            self.state.rooms[new] = self.state.rooms.pop(old)  # 이름만 고친 방을 새 방으로 보지 않게
+
+    def _open_unsure(self, unsure: list[tuple["ChatRow", str]], user_busy: bool) -> None:
+        """새 메시지(안 읽음)가 있는데 이름이 확실하지 않은 방을 열어 창 제목으로 정확한 이름을 얻는다.
+        PC 를 쓰는 중이면 열지 않는다(화면을 가로채지 않게) - 그때는 '(이름 확인 필요)' 그대로 두고 다음에.
+        첫 읽기(기준 잡기)·광고방(600명+)은 열지 않는다. 한 번에 OPEN_MAX 개까지."""
+        if self.opener is None or user_busy or not self.state.ready:
+            return
+        todo = [(r, old) for r, old in unsure if r.unread > 0 and r.members < 600][:OPEN_MAX]
+        if not todo:
+            return
+        try:
+            titles = self.opener([r for r, _ in todo], self.log)
+        except Exception as exc:
+            self.log(f"{self.label} 방 이름 확인(방 열기) 실패: {exc}")
+            return
+        fixed = []
+        for (r, old), title in zip(todo, titles):
+            title = (title or "").strip()
+            if not title or not plausible_title(old, title):
+                continue  # 못 열었거나 그사이 목록이 바뀌어 다른 방이 열림 - 이번엔 그대로
+            self.state.aliases[alias_key(old)] = title
+            if len(self.state.aliases) > 400:
+                for k in list(self.state.aliases)[: len(self.state.aliases) - 400]:
+                    del self.state.aliases[k]
+            if self.names is not None and hasattr(self.names, "learn"):
+                self.names.learn(title)
+            prev = r.room
+            r.room = title
+            self._rename_state(prev, title)
+            fixed.append(title)
+        if fixed:
+            self.log(f"🔎 {self.label} 방 이름을 방을 열어 확인했습니다(읽음 처리됨): " + ", ".join(fixed))
+
     def ping(self, seen: dt.datetime) -> bool:
         """잘 읽었다고 사이트에 알린다(10분에 한 번까지). 바이버가 2시간 넘게 멈추면 도로시가 알림 - #197."""
         if self.last_ping is not None and (seen - self.last_ping).total_seconds() < PING_EVERY:
@@ -588,6 +638,36 @@ class InboxWatcher:
 
 
 PING_EVERY = 600  # 초
+OPEN_MAX = 3  # 한 번 확인에 이름 확인하려고 여는 방 수
+
+
+def open_rows_windows(rows: list[ChatRow], log: Callable[[str], None]) -> list[str]:
+    """방금 읽은 채팅 목록 줄들을 하나씩 열어 창 제목(정확한 방 이름)을 읽고 닫는다. 줄마다 제목(못 열면 "").
+    read_chat_list_windows 가 목록을 맨 위로 올려 둔 그대로라 줄 위치가 맞다(그사이 순서가 바뀌면 부르는 쪽이 제목을 거른다)."""
+    import win32con
+    import win32gui
+    import win32process
+
+    from .kakao_names import _keep_on_top, _main_window, _open_and_read_title
+
+    main = _main_window()
+    pid = win32process.GetWindowThreadProcessId(main)[1]
+    placement = win32gui.GetWindowPlacement(main)[1]
+    hidden = not win32gui.IsWindowVisible(main)
+    minimized = placement == win32con.SW_SHOWMINIMIZED or win32gui.IsIconic(main)
+    _keep_on_top(main, True)
+    try:
+        time.sleep(0.3)
+        return [_open_and_read_title(int(r.left + 30), int(r.top + max(r.height, 10) / 2), main, pid) for r in rows]
+    finally:
+        _keep_on_top(main, False)
+        try:
+            if hidden:
+                win32gui.ShowWindow(main, win32con.SW_HIDE)
+            elif minimized:
+                win32gui.ShowWindow(main, win32con.SW_MINIMIZE)
+        except Exception:
+            pass
 
 
 if sys.platform != "win32":  # 다른 OS 에서는 읽지 않는다(테스트는 reader 를 바꿔 끼운다)

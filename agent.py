@@ -6,6 +6,7 @@ kflogistics 관리자 페이지 > 카톡 발송 에서 만든 발송을 가져�
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 import platform
 import re
@@ -24,7 +25,7 @@ from receivables import (  # noqa: E402
     forwarder_invoice, kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-15b"
+VERSION = "2026-12-15c"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -110,6 +111,8 @@ def install_startup() -> None:
 
 def main(argv: list[str]) -> int:
     load_dotenv(ROOT / ".env")
+    # 2026-12-15 PDF 인보이스를 읽을 때 pypdf 가 숫자 칸 경고('could not convert string to float')를 줄줄이 찍는다 - 읽기엔 문제없음
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     if "--startup" in argv:
         install_startup()
         return 0
@@ -160,7 +163,8 @@ def main(argv: list[str]) -> int:
     log("PC 를 쓰는 중에는 기다렸다가, 마우스·키보드를 잠시(기본 60초) 안 쓰면 보냅니다. 보내는 중에 손을 대면 바로 멈춥니다.")
     from receivables import room_names
     inbox = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "inbox_state.json", kakao_inbox.default_brain_dir(),
-                                     names=room_names.known_rooms())  # 2026-12-10 방 이름 OCR 고치기
+                                     names=room_names.known_rooms(),  # 2026-12-10 방 이름 OCR 고치기
+                                     opener=kakao_inbox.open_rows_windows)  # 2026-12-15 확실하지 않은 이름은 방을 열어 창 제목으로
     viber = kakao_inbox.InboxWatcher(api, log, ROOT / "logs" / "viber_state.json", viber_inbox.default_brain_dir(),
                                      reader=viber_inbox.read_chat_list_windows, label="바이버", room_prefix="[바이버] ", source="viber")
     # 2026-12-07 - 바이버로 받은 엑셀·PDF 를 읽어 Leo-Brain raw/바이버/첨부 에 넣는다(파일만 읽음)

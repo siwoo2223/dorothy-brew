@@ -59,3 +59,15 @@ def test_fix_rows():
 def test_truncated_name_matches_prefix():
     k = KnownRooms(ROOMS)
     assert k.correct("KF - K홈마트 (암일21...") == ("KF - K홈마트 (앙헬레스)", True)  # 2026-12-10 실제 OCR
+
+
+def test_ocr_core_and_plausible_title():
+    from receivables.room_names import alias_key, ocr_core, plausible_title
+
+    garbled = "」 鬣ob KIM, KF 손팀장, K... (이름 확인 필요)"
+    assert ocr_core(garbled) == "ob KIM, KF 손팀장, K"
+    assert plausible_title(garbled, "Bob KIM, KF 손팀장, KF 양대리, KF 합포")
+    assert not plausible_title(garbled, "KF - 조선치킨")
+    assert plausible_title("KF - 조선지간", "KF - 조선치킨")
+    assert alias_key("KF - 조선지간 (이름 확인 필요)") == alias_key("KF - 조선지간")
+    assert not plausible_title("", "x") and not plausible_title("x", "")
