@@ -1010,6 +1010,17 @@ export async function downloadDriveFileBase64(fileId: string, email?: string): P
   return b64;
 }
 
+/** 드라이브 파일 하나를 base64로(Leo-Brain의 엑셀 읽기). 받는 자리를 파일마다 따로 둬 동시에 받아도 섞이지 않는다. */
+export async function driveReadBase64(email: string, fileId: string): Promise<string> {
+  const dest = `${FileSystem.cacheDirectory}drive-read-${fileId.replace(/[^\w-]/g, '')}-${Date.now()}.tmp`;
+  await downloadTo(fileId, dest, email);
+  try {
+    return await FileSystem.readAsStringAsync(dest, { encoding: FileSystem.EncodingType.Base64 });
+  } finally {
+    await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+  }
+}
+
 /**
  * Downloads a Drive file to a temp path and returns its local URI (caller deletes it when done).
  * Used to transcribe a Drive recording on-device without keeping it on the phone.

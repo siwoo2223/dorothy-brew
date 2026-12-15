@@ -40,6 +40,8 @@ export type TeamMember = {
   role: string;
   /** 쓸 수 있는 도구 이름. 여기에 없으면 못 쓴다. */
   tools: readonly string[];
+  /** 한 번 일할 때 웹 검색 횟수(없으면 5). */
+  webSearches?: number;
 };
 
 /** 모든 팀원이 같이 쓰는 읽기 도구: 위키·스킬·지난 대화·기억·웹. */
@@ -63,7 +65,7 @@ export const TEAM: readonly TeamMember[] = [
   {
     id: 'logistics', division: 'work', name: '물류운영팀', emoji: '🚢',
     role: 'KF로지스틱 화물·항차·통관·세부 배송·한국 배대지 담당. 회사 서버 자료와 메일·메시지를 읽고 상태·날짜를 정확히 확인한다.',
-    tools: [...COMMON, ...COMPANY_READ, 'company_departure_check', ...MAIL_MSG, ...DOCS, 'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts', 'list_watches', 'kakao_room_lookup', 'team_overview'],
+    tools: [...COMMON, ...COMPANY_READ, 'company_departure_check', ...MAIL_MSG, ...DOCS, 'plan_shipment_schedule', 'quick_quote', 'itemized_freight', 'get_exchange_rate', 'customer_contacts', 'list_watches', 'kakao_room_lookup', 'unidentified_match', 'find_owner', 'chat_photos', 'parcel_track', 'team_overview'],
   },
   {
     id: 'finance', division: 'work', name: '정산팀', emoji: '💰',
@@ -77,8 +79,8 @@ export const TEAM: readonly TeamMember[] = [
   },
   {
     id: 'kingsfood', division: 'work', name: '킹스푸드팀', emoji: '🛒',
-    role: '킹스푸드(식자재 도매, kf21.xyz) 주문·재고·품목·거래처 문의 담당. KF로지스틱 숫자와 섞지 않는다.',
-    tools: [...COMMON, ...MAIL_MSG, ...DOCS, 'customer_contacts', 'get_exchange_rate', 'team_overview'],
+    role: '킹스푸드(식자재 도매, kf21.xyz) 주문·재고·품목·거래처 문의 담당. KF로지스틱 숫자와 섞지 않는다. 재고·품절·유통기한·단가는 kings_stock을 먼저 보고 파일 날짜를 같이 적는다.',
+    tools: [...COMMON, 'kings_stock', 'kakao_room_lookup', ...MAIL_MSG, ...DOCS, 'customer_contacts', 'get_exchange_rate', 'team_overview'],
   },
   {
     // KF로지스틱 자체 무역(매입·판매)의 사는 쪽. 킹스푸드(kf21.xyz) 주문·재고는 킹스푸드팀, 공급사에 줄 돈·미지급은 정산팀.
@@ -90,6 +92,7 @@ export const TEAM: readonly TeamMember[] = [
     id: 'research', division: 'work', name: '조사팀', emoji: '🔎',
     role: '조사 담당(수입 규제·시장·경쟁사, 다른 팀 요청도). 웹을 각도를 바꿔 여러 번 찾아 출처를 교차 확인하고, 결론 한 줄 + 핵심 + 출처로 정리한다. 확실치 않은 건 그렇다고 쓴다.',
     tools: [...COMMON],
+    webSearches: 10,
   },
   // 👤 개인
   {
@@ -99,8 +102,8 @@ export const TEAM: readonly TeamMember[] = [
   },
   {
     id: 'invest', division: 'personal', name: '투자팀', emoji: '📈',
-    role: '코인·주식 분석 담당(거래량 알람 봇 포함). 분석·정리만 하고 매매·주문·송금 권유는 하지 않는다. 시세는 도구로 확인한 값과 시각만 쓴다.',
-    tools: [...COMMON, 'xrp_lookup', 'list_price_watches', 'get_exchange_rate', 'read_youtube'],
+    role: '코인·주식 분석 담당(거래량 알람 봇 포함). 분석·정리만 하고 매매·주문·송금 권유는 하지 않는다. 시세·스토캐스틱은 coin_price로 확인한 값과 시각만 쓰고, 뉴스 기사 속 가격과 섞지 않는다.',
+    tools: [...COMMON, 'coin_price', 'xrp_lookup', 'list_price_watches', 'get_exchange_rate', 'read_youtube'],
   },
   // 💡 부업
   {

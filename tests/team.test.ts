@@ -159,3 +159,12 @@ test('시스템 글: 지침이 있으면 넣고 규칙이 먼저, 없으면 지�
   assert.match(withG, /미정/);
   assert.match(memberSystemText(m), /지침 없음/);
 });
+
+test('팀마다 일에 필요한 자료 도구가 있다(없으면 보고서가 "확인 못 함"이 됨)', () => {
+  assert.ok(memberMayUse(teamMember('kingsfood')!, 'kings_stock'));
+  assert.ok(memberMayUse(teamMember('invest')!, 'coin_price'));
+  for (const t of ['unidentified_match', 'find_owner', 'parcel_track']) assert.ok(memberMayUse(teamMember('logistics')!, t), t);
+  for (const t of ['set_owner_hunt', 'daily_brief_setting']) assert.equal(memberMayUse(teamMember('logistics')!, t), false, t);
+  // 부서끼리 자료를 섞지 않는다.
+  for (const m of TEAM) if (m.id !== 'kingsfood') assert.equal(memberMayUse(m, 'kings_stock'), false, m.id);
+});

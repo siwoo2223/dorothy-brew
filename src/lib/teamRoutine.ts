@@ -21,14 +21,14 @@ export const ROUTINES: readonly Routine[] = [
     team: 'logistics',
     label: '아침 화물 점검',
     when: { kind: 'daily', hour: 8, days: MON_SAT },
-    task: '매일 아침 점검: 오늘·내일 마감, 통관 대기, 7일 넘게 멈춘 화물, 도착했는데 배송 안 된 화물, 이번 주 도착 예정(ETA), 화주 미상 입고, 보관료 시작 화물(도착 후 1주), 미수 있는 배송 예정 건(돈 안 받았는데 나갈 화물).',
+    task: '매일 아침 점검: 오늘·내일 마감, 통관 대기, 7일 넘게 멈춘 화물, 도착했는데 배송 안 된 화물, 이번 주 도착 예정(ETA), 화주 미상 입고, 보관료 시작 화물(도착 후 1주), 미수 있는 배송 예정 건(돈 안 받았는데 나갈 화물). 화주 미상은 unidentified_match로 본다. 7일 넘게 멈춘 화물은 전체 건수만 쓰지 말고 company_aggregate(shipments, status와 voyage_id로 묶기)로 항차별로 나눠, 이미 배송이 끝났는데 상태만 안 바뀐 것으로 보이는 옛 항차와 진짜 막힌 최근 항차를 따로 적는다(추정이면 추정이라고).',
   },
   {
     id: 'finance-weekly',
     team: 'finance',
     label: '주간 미수 정리',
     when: { kind: 'weekly', weekday: 1, hour: 9 },
-    task: '매주 월 미수 정리: 미수금 목록(오래된 순, ₱·₩ 따로), 배송 완료 후 7일 지난 미수와 거래처별 재촉 문구 초안.',
+    task: '매주 월 미수 정리: 미수금 목록(오래된 순, ₱·₩ 따로), 배송 완료 후 7일 지난 미수와 거래처별 재촉 문구 초안. 배송 완료일은 company_rows(shipments)의 status가 배송완료인 화물의 status_changed_at으로 본다(company_receivables의 경과일은 창고 도착일 기준이라 다름).',
   },
   {
     id: 'finance-monthend',
@@ -56,14 +56,14 @@ export const ROUTINES: readonly Routine[] = [
     team: 'kingsfood',
     label: '저녁 주문 정리',
     when: { kind: 'daily', hour: 18, days: MON_SAT },
-    task: '매일 저녁: 오늘 들어온 주문, 품절로 못 받은 주문, 배송 문제.',
+    task: '매일 저녁: 오늘 들어온 주문, 품절로 못 받은 주문, 배송 문제. 주문은 read_messages로 카톡을, 품절 여부는 kings_stock(query)으로 확인한다.',
   },
   {
     id: 'kingsfood-weekly',
     team: 'kingsfood',
     label: '품절·유통기한 임박',
     when: { kind: 'weekly', weekday: 1, hour: 10 },
-    task: '매주: 품절 임박 품목, 유통기한 임박 품목.',
+    task: '매주 kings_stock으로: 유통기한 임박 품목, 목록에서 빠진(품절로 보이는) 품목, 한 박스 이하로 남은 품목, 단가가 크게 바뀐 품목. 재고 파일 날짜를 첫머리에 적고 3일 넘은 자료면 임과장에게 최신 파일을 부탁할 초안을 붙인다.',
   },
   {
     id: 'purchasing-weekly',
@@ -84,7 +84,7 @@ export const ROUTINES: readonly Routine[] = [
     team: 'invest',
     label: '밤 BTC 요약',
     when: { kind: 'daily', hour: 21 },
-    task: '매일 밤: BTC 요약(도구로 확인한 값과 시각만), 다음 날 볼 구간. 매매 권유는 하지 않음.',
+    task: '매일 밤: BTC 요약(coin_price로 확인한 값과 시각만: 추세·삼중 스토캐스틱·거래량), 다음 날 볼 구간. 매매 권유는 하지 않음.',
   },
   {
     id: 'content-weekly',
