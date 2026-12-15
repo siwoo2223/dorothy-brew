@@ -25,7 +25,7 @@ from receivables import (  # noqa: E402
     forwarder_invoice, kf_knowledge, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-15d"
+VERSION = "2026-12-15e"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)

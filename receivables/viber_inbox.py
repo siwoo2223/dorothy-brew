@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .kakao_inbox import ChatRow, is_time_label, looks_like_chat_list, parse_chat_list, split_merged
+from .kakao_inbox import ChatRow, fix_times, is_time_label, looks_like_chat_list, parse_chat_list, split_merged
 from .kakao_names import OcrLine
 
 LEFT_SHARE = 0.8  # 창 왼쪽 이만큼에서 목록 칸을 찾는다
@@ -66,7 +66,9 @@ def choose_window(cands: list[dict]) -> dict | None:
     그것이 잡히면 목록이 영영 안 보였다. 보이는 창 > 제목에 Viber > 도구창 아님 > 큰 창 순으로 고른다.
     cands: {hwnd, title, visible, tool, w, h}
     """
-    ok = [c for c in cands if c["w"] >= 300 and c["h"] >= 300]
+    # 2026-12-15: 바이버 창이 닫혀(트레이) 있으면 알림용 보조 창(QTrayIconMessageWindow)만 남는데, 그것을 골라
+    # 빈 흰 창을 화면에 띄우고 거기서 목록을 찾았다 → 보조 창은 후보에서 뺀다.
+    ok = [c for c in cands if c["w"] >= 300 and c["h"] >= 300 and not (c["title"] or "").startswith("QTrayIcon")]
     if not ok:
         return None
 
@@ -114,13 +116,26 @@ def _viber_window() -> int | None:
     return best["hwnd"] if best else None
 
 
+CLOSED_WARN_EVERY = 1800  # 창이 닫혀 있다는 안내는 30분에 한 번만
+_last_closed_warn: float | None = None
+
+
+def _warn_closed(log: Callable[[str], None]) -> None:
+    global _last_closed_warn
+    now = time.monotonic()
+    if _last_closed_warn is not None and now - _last_closed_warn < CLOSED_WARN_EVERY:
+        return
+    _last_closed_warn = now
+    log("바이버 새 메시지 확인: 바이버 창이 닫혀 있어 읽지 못합니다. 바이버를 열어 두세요(최소화는 괜찮습니다).")
+
+
 def _read(img, left: int, top: int, width: int):
     """창 그림 → (방 줄들, OCR 줄들). 목록 칸은 창 왼쪽 LEFT_SHARE 안에서 시간 글자의 오른쪽 끝까지."""
     from .kakao_inbox import _ocr_image
 
     img = img.crop((0, 0, int(img.width * LEFT_SHARE), img.height))
     ocr = _ocr_image(img, left, top)
-    lines, panel_w = list_panel(split_merged(ocr, left, width * LEFT_SHARE), left, width)
+    lines, panel_w = list_panel(split_merged(fix_times(ocr), left, width * LEFT_SHARE), left, width)
     return parse_chat_list(lines, left, panel_w), ocr
 
 
@@ -134,7 +149,8 @@ def read_chat_list_windows(user_busy: bool, log: Callable[[str], None]) -> list[
     _dpi_aware()
     main = _viber_window()
     if not main:
-        return None  # 바이버가 안 켜져 있음
+        _warn_closed(log)
+        return None  # 바이버가 안 켜져 있거나 창이 닫혀 있음
     fg = win32gui.GetForegroundWindow()
     if user_busy and fg == main:
         return None
