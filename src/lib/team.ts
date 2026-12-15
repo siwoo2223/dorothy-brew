@@ -239,6 +239,8 @@ export type MemberResult = {
   ms: number;
   /** 쓴 도구(쓴 순서, 사람이 읽는 이름 — 예: '회사 서버 조회', '웹 검색'). */
   tools?: string[];
+  /** 보관함에 저장된 보고서 파일 링크(reportFile.reportFileLink) — 있으면 팀장이 답에 그대로 붙인다. */
+  fileLink?: string;
 };
 
 /** 진행 줄 '회사 서버 조회 중…' → '회사 서버 조회'. */
@@ -273,11 +275,11 @@ export function teamReport(results: MemberResult[]): string {
     const head = `### ${r.member.emoji} ${r.member.name} (${Math.max(1, Math.round(r.ms / 1000))}초)`;
     const body = r.ok ? r.text.trim() || '(빈 보고서)' : `실패: ${r.text}`;
     const trail = toolTrail(r.tools);
-    return `${head}\n맡긴 일: ${r.task.split('\n')[0].slice(0, 120)}${trail ? `\n쓴 도구: ${trail}` : ''}\n${body}`;
+    return `${head}\n맡긴 일: ${r.task.split('\n')[0].slice(0, 120)}${trail ? `\n쓴 도구: ${trail}` : ''}${r.fileLink ? `\n보고서 파일: ${r.fileLink}` : ''}\n${body}`;
   });
   const failed = results.filter((r) => !r.ok).length;
   return [
-    `팀원 ${results.length}명 보고 (${failed ? `${failed}명 실패` : '모두 완료'}). 아래를 모아 사장님께 한 번에 보고하세요: 결론 먼저, 팀원 사이에 다른 말이 있으면 나란히 적기, 보내기·저장이 필요한 건 확인 카드로.`,
+    `팀원 ${results.length}명 보고 (${failed ? `${failed}명 실패` : '모두 완료'}). 아래를 모아 사장님께 한 번에 보고하세요: 결론 먼저, 팀원 사이에 다른 말이 있으면 나란히 적기, 보내기·저장이 필요한 건 확인 카드로. 보고서는 파일로 봅니다: 대화에는 결론 몇 줄만 쓰고, 팀원마다 '보고서 파일:' 링크를 그대로 붙이세요(긴 표·본문을 대화에 옮겨 쓰지 않기).`,
     ...lines,
     '[팀 대화 보기](dorothy:/team)',
   ].join('\n\n');

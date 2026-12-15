@@ -50,6 +50,7 @@ export function TeamRoutineList({ team, onChanged }: { team: TeamMemberId; onCha
       {
         run: (member, task) => runTeamMember(member, task, getState(), actions),
         post: (text, room) => actions.appendChat({ role: 'assistant', text }, room),
+        saveDoc: (doc) => actions.addDocument(doc).id,
       },
       { only: id },
     )

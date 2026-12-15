@@ -60,6 +60,8 @@ export function screenHref(req: ScreenReq): ScreenHref | null {
   if (screen === 'links') return code ? { pathname: SCREENS.links, params: { name: code } } : { pathname: SCREENS.links };
   // 팀 대화방: code = 팀원 id(logistics 등). 없으면 비서 팀 화면.
   if (screen === 'room') return code ? { pathname: SCREENS.room, params: { id: code } } : { pathname: SCREENS.team };
+  // 보관함: code = 보관 문서 id(팀 보고서 링크). 있으면 그 문서를 펼쳐서.
+  if (screen === 'documents') return code ? { pathname: SCREENS.documents, params: { id: code } } : { pathname: SCREENS.documents };
   // 주제별 대화: code가 있으면 그 이름의 폴더를 펼쳐서(없으면 폴더 목록).
   if (screen === 'topics') return { pathname: SCREENS.topics, params: { folder: code } };
   if (screen === 'shipments' && (code || status)) {
@@ -95,7 +97,7 @@ export function parseAppLink(url: string): ScreenReq | null {
 export const SCREEN_LABEL: Record<ScreenName, string> = {
   camera: '카메라', schedule: '출항 스케줄', finance: '회사 돈', receivables: '미수금', company: '회사 화물',
   shipments: '화물 목록', shipment: '화물 상세', tasks: '할 일', memory: '기억', journal: '여행 일지',
-  documents: '견적·인보이스 보관함', expenses: '지출', fixedcosts: '월 고정지출', meeting: '회의 녹음', today: '오늘 한눈에',
+  documents: '문서·보고서 보관함', expenses: '지출', fixedcosts: '월 고정지출', meeting: '회의 녹음', today: '오늘 한눈에',
   watches: '예약·감시',
   activity: '도로시가 한 일·회사 변경 기록',
   logs: '기록 검색',

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import * as IntentLauncher from 'expo-intent-launcher';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as FS from 'expo-file-system/legacy';
@@ -189,35 +191,57 @@ export async function saveBase64Image(base64: string, mime = 'image/png'): Promi
   return uri;
 }
 
-/**
- * Builds the requested file and opens the system share sheet. `content` is Markdown (for pdf/word);
- * `headers`/`rows` are the table (for excel). Returns the file name shown to the user.
- */
-export async function createAndShareFile(input: {
+type FileInput = {
   format: FileFormat;
   title: string;
   content?: string;
   headers?: string[];
   rows?: string[][];
-}): Promise<string> {
+};
+
+/** Builds the requested file in the cache folder. `content` is Markdown (pdf/word); `headers`/`rows` the table (excel). */
+async function buildFile(input: FileInput): Promise<{ uri: string; name: string }> {
   const title = (input.title || '도로시 문서').trim();
-  let uri: string;
-  let ext: string;
   if (input.format === 'excel') {
     if (!input.headers?.length) throw new Error('엑셀을 만들려면 표의 머리글(headers)과 행(rows)이 필요해요.');
-    uri = await makeExcel(title, input.headers, input.rows ?? []);
-    ext = 'xlsx';
-  } else if (input.format === 'word') {
-    uri = await makeWord(title, input.content ?? '');
-    ext = 'docx';
-  } else {
-    uri = await makePdf(title, input.content ?? '');
-    ext = 'pdf';
+    return { uri: await makeExcel(title, input.headers, input.rows ?? []), name: safeName(title, 'xlsx') };
   }
-  const name = safeName(title, ext);
+  if (input.format === 'word') return { uri: await makeWord(title, input.content ?? ''), name: safeName(title, 'docx') };
+  return { uri: await makePdf(title, input.content ?? ''), name: safeName(title, 'pdf') };
+}
+
+/**
+ * Builds the requested file and opens the system share sheet. Returns the file name shown to the user.
+ */
+export async function createAndShareFile(input: FileInput): Promise<string> {
+  const { uri, name } = await buildFile(input);
   if (await Sharing.isAvailableAsync()) {
     const { mime, uti } = MIME[input.format];
     await Sharing.shareAsync(uri, { mimeType: mime, UTI: uti, dialogTitle: name });
   }
+  return name;
+}
+
+/**
+ * Builds the file and opens it to READ (보고서 보기): on Android in the phone's PDF·엑셀 viewer
+ * (ACTION_VIEW with a content:// uri + read permission). If no viewer app is installed, or on iOS/web,
+ * falls back to the share sheet, which also offers 열기·저장.
+ */
+export async function createAndOpenFile(input: FileInput): Promise<string> {
+  const { uri, name } = await buildFile(input);
+  const { mime, uti } = MIME[input.format];
+  if (Platform.OS === 'android') {
+    try {
+      const data = await FS.getContentUriAsync(uri);
+      // startActivityAsync 는 보기 앱을 닫을 때에야 끝난다 → 기다리지 않는다. 볼 앱이 없으면 곧바로 실패하니 잠깐만 지켜본다.
+      const opened = IntentLauncher.startActivityAsync('android.intent.action.VIEW', { data, type: mime, flags: 1 /* FLAG_GRANT_READ_URI_PERMISSION */ });
+      await Promise.race([opened, new Promise((r) => setTimeout(r, 1500))]);
+      opened.catch(() => {});
+      return name;
+    } catch {
+      // 볼 앱이 없음 → 공유창(여기서도 열기·저장 가능)
+    }
+  }
+  if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: mime, UTI: uti, dialogTitle: name });
   return name;
 }
