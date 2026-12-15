@@ -2146,8 +2146,9 @@ export default function Chat({ room = MAIN_ROOM }: { room?: string } = {}) {
             </Pressable>
           ) : null
         }
+        // 뒤집힌 목록은 이 요소의 style 로 다시 바로 세운다 → 맨 바깥은 꼭 style 을 받는 View 여야 한다(아니면 거꾸로 보임).
         ListEmptyComponent={
-          room !== MAIN_ROOM ? <RoomEmpty room={room} /> : <View style={styles.empty}>
+          room !== MAIN_ROOM ? <View><RoomEmpty room={room} /></View> : <View style={styles.empty}>
             <Mascot size={96} mood={isSleepyHour(new Date().getHours()) ? 'sleepy' : 'idle'} />
             <Text style={[styles.emptyTitle, { color: t.text, fontFamily: t.font }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext, fontFamily: t.bodyFont }]}>무엇을 도와드릴까요?</Text>
