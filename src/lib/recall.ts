@@ -2,6 +2,7 @@
 // 한국어는 띄어쓰기·문장부호가 들쑥날쑥하고(FROZEN17 / FROZEN 17 / frozen-17, DRY 34차 / dry34차,
 // B/L: MNL-12345 / bl mnl12345) 조사가 붙는다(가나푸드에, 가나푸드는). 그래서 글자·숫자만 남기고 소문자로
 // 맞춘 뒤 비교하고, 낱말 끝 조사는 떼어 본 것도 함께 찾는다.
+import { roomTag } from './rooms';
 import type { ChatTurn, Memory, MemorySource } from './types';
 
 // ───────────────────────── 정규화 ─────────────────────────
@@ -224,11 +225,11 @@ export function formatChatSearch(turns: ChatTurn[], opts: ChatSearch, now: numbe
   let budget = 7000;
   for (const h of hits) {
     const body = h.turn.text.length > 600 && !kw ? `${oneLine(h.turn.text).slice(0, 160)}…` : h.snippet;
-    let line = `- [turn:${h.turn.id}] ${whenLabel(h.turn.createdAt, now)} · ${who(h.turn)}: "${body}"`;
+    let line = `- [turn:${h.turn.id}] ${whenLabel(h.turn.createdAt, now)} · ${roomTag(h.turn)}${who(h.turn)}: "${body}"`;
     if (kw) {
-      // 묻고 답한 짝을 함께 보이게: 사장 말이면 바로 뒤 도로시 답, 도로시 답이면 바로 앞 사장 말.
+      // 묻고 답한 짝을 함께 보이게: 사장 말이면 바로 뒤 도로시 답, 도로시 답이면 바로 앞 사장 말(같은 대화방 안에서만).
       const pair = h.turn.role === 'user' ? turns[h.index + 1] : turns[h.index - 1];
-      if (pair && pair.role !== h.turn.role && typeof pair.text === 'string') {
+      if (pair && pair.role !== h.turn.role && typeof pair.text === 'string' && (pair.room ?? 'main') === (h.turn.room ?? 'main')) {
         line += `\n  ↳ ${who(pair)}: "${oneLine(pair.text).slice(0, h.turn.role === 'user' ? 160 : 90)}${oneLine(pair.text).length > (h.turn.role === 'user' ? 160 : 90) ? '…' : ''}"`;
       }
     }

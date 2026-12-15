@@ -13,6 +13,8 @@ import type { ServerBrainConfig } from './serverBrain';
 import type { ChatTurn, Expense, Followup, JournalEntry, Memory, MemorySource, PricingProfile, Profile, Routine, Sailing, SavedDoc, StyleProfile, Task, TodoCandidate } from './types';
 import { archiveChatTurns } from './chatArchive';
 import { sanitizeChat } from './chatWindow';
+import { addRoomTurn, appendTarget, clearRoomTurns, createTalk, deleteTalk, isTalkRoom, newTalkId, renameTalk, withAutoTitle, emptyRooms, isRoomsState, MAIN_ROOM, markSeen, mergeRooms, overflowTurns, patchRoomTurn, removeRoomTurn, sanitizeRooms, type RoomsState } from './rooms';
+import { loadRooms, makeRoomSaver, type RoomKv } from './roomStorage';
 import { logError } from './errorLog';
 import { clearIncoming, clearIncomingStyle, onIncoming, peekIncoming, peekIncomingStyle } from './incoming';
 import type { MailCardState } from './mailCard';
@@ -59,6 +61,8 @@ const KEYS = {
   // ↓ 새 칸은 항상 맨 끝에 붙인다(아래 읽기 순서와 맞물려 있음).
   tombstones: 'dorothy.tombstones',
   syncOn: 'dorothy.syncOn',
+  /** 대화방 목록·곁정보(방마다 말은 'dorothy.room.<id>' 따로 — roomStorage.ts). */
+  rooms: 'dorothy.rooms',
 };
 const API_KEY = 'dorothy.anthropicApiKey';
 const COMPANY_TOKEN = 'dorothy.companyToken';
@@ -139,6 +143,8 @@ export type AppState = {
   tombstones: Tombstones;
   /** 폰·컴퓨터 동기화 켜짐(기본). 회사 서버가 연결돼 있을 때만 실제로 돈다. */
   syncOn: boolean;
+  /** 팀별 대화방 등 main 밖의 대화방(rooms.ts). 도로시 대화(main)는 위 chat 그대로. */
+  rooms: RoomsState;
 };
 
 /** 말투 학습 전 기본값: 비어 있고, 켜지면 사장님 말투를 흉내 내도록 mirror는 true. */
@@ -206,6 +212,7 @@ const initialState: AppState = {
   memoryQueue: [],
   tombstones: emptyTombstones(),
   syncOn: true,
+  rooms: emptyRooms(),
 };
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -237,6 +244,14 @@ const secret = {
   get: (k: string) => (Platform.OS === 'web' ? AsyncStorage.getItem(k) : SecureStore.getItemAsync(k)),
   set: (k: string, v: string) => (Platform.OS === 'web' ? AsyncStorage.setItem(k, v) : SecureStore.setItemAsync(k, v)),
 };
+
+/** 대화방 저장(방마다 한 칸). 읽기 코드 안의 '안전한' AsyncStorage 와 따로, 모듈의 것을 쓴다. */
+const roomKv: RoomKv = {
+  getItem: (k) => AsyncStorage.getItem(k),
+  setItem: (k, v) => AsyncStorage.setItem(k, v),
+  removeItem: (k) => AsyncStorage.removeItem(k),
+};
+const roomSaver = makeRoomSaver(roomKv);
 
 // ───────────── 저장소 안전장치 ─────────────
 // 칸 하나가 안 읽힌다고(용량 초과·복호화 실패·깨진 값) 앱 전체가 빈 상태로 시작해 다음 저장 때 진짜 기억·할 일을
@@ -369,6 +384,7 @@ function persistKey<K extends StateKey>(key: K, value: AppState[K]): Promise<boo
   try {
     if (key === 'apiKey') job = secret.set(API_KEY, value as string);
     else if (key === 'companyToken') job = secret.set(COMPANY_TOKEN, value as string);
+    else if (key === 'rooms') job = roomSaver.save(value as RoomsState);
     else if (key === 'briefingHour') job = value === null ? AsyncStorage.removeItem(KEYS.briefingHour) : AsyncStorage.setItem(KEYS.briefingHour, String(value));
     else job = AsyncStorage.setItem(KEYS[key as Exclude<StateKey, 'apiKey' | 'companyToken'>], JSON.stringify(value));
   } catch (e) {
@@ -389,6 +405,12 @@ async function readKey(key: StateKey): Promise<{ found: boolean; value: unknown 
     const v = await secret.get(key === 'apiKey' ? API_KEY : COMPANY_TOKEN);
     return { found: v != null, value: v ?? '' };
   }
+  if (key === 'rooms') {
+    const r = await loadRooms(roomKv);
+    if (r.failed) throw new Error('대화방 칸을 아직 못 읽음');
+    roomSaver.loaded(r.rooms);
+    return { found: true, value: r.rooms };
+  }
   const raw = await AsyncStorage.getItem(KEYS[key as Exclude<StateKey, 'apiKey' | 'companyToken'>]);
   if (raw == null) return { found: false, value: undefined };
   if (key === 'briefingHour') return { found: true, value: Number(raw) };
@@ -400,6 +422,7 @@ const isIdList = (v: unknown): v is WithId[] => Array.isArray(v) && v.every((x) 
 
 /** 저장돼 있던 목록에, 메모리에서 새로 생긴 항목(id 기준)을 덧붙인다. 목록이 아니면 메모리 값이 이긴다. */
 function mergeStoredWithMemory(stored: unknown, memory: unknown): unknown {
+  if (isRoomsState(stored) && isRoomsState(memory)) return mergeRooms(stored, memory);
   if (isIdList(stored) && isIdList(memory)) {
     const have = new Set(stored.map((x) => x.id));
     return [...stored, ...memory.filter((x) => !have.has(x.id))];
@@ -451,6 +474,7 @@ function useStoreValue() {
     refresh: async () => {},
     mergeIncoming: async () => {},
     trimChat: () => {},
+    trimRooms: () => {},
   });
 
   useEffect(() => {
@@ -498,6 +522,11 @@ function useStoreValue() {
         AsyncStorage.getItem(KEYS.tombstones),
         AsyncStorage.getItem(KEYS.syncOn),
       ]);
+      // 대화방은 방마다 따로 읽는다(roomStorage). 못 읽으면 덮어쓰지 않게 보류, 깨진 글은 파일로 남긴다.
+      const roomsLoad = await loadRooms(roomKv);
+      if (roomsLoad.failed) guard.unreadable.add('rooms');
+      else roomSaver.loaded(roomsLoad.rooms);
+      if (roomsLoad.broken.length) guard.badJson.set('rooms', roomsLoad.broken.join('\n\n----\n\n'));
       ref.current = {
         tasks: tasks ? JSON.parse(tasks) : [],
         followups: followups ? JSON.parse(followups) : [],
@@ -536,6 +565,7 @@ function useStoreValue() {
         memoryQueue: memoryQueue ? JSON.parse(memoryQueue) : [],
         tombstones: tombstones ? { ...emptyTombstones(), ...JSON.parse(tombstones) } : emptyTombstones(),
         syncOn: syncOn ? JSON.parse(syncOn) : true,
+        rooms: roomsLoad.rooms,
       };
       await jobs.current.afterLoad(guard);
       setSpeechVoice(ref.current.voiceId);
@@ -618,6 +648,27 @@ function useStoreValue() {
       })
       .finally(() => {
         trimming.current = false;
+      });
+  };
+
+  /** 대화방도 넘치면 오래된 말을 보관함 파일로(말마다 방 이름이 적혀 있어 검색에서 어느 방인지 보인다). */
+  const trimmingRooms = useRef(false);
+  const trimRooms = () => {
+    if (trimmingRooms.current || held.current.has('rooms')) return;
+    const old = Object.values(ref.current.rooms.turns).flatMap((list) => overflowTurns(list));
+    if (!old.length) return;
+    trimmingRooms.current = true;
+    const ids = new Set(old.map((t) => t.id));
+    archiveChatTurns(old)
+      .then(() => {
+        const cur = ref.current.rooms;
+        const turns: RoomsState['turns'] = {};
+        for (const [room, list] of Object.entries(cur.turns)) turns[room] = list.some((t) => ids.has(t.id)) ? list.filter((t) => !ids.has(t.id)) : list;
+        update('rooms', { ...cur, turns });
+      })
+      .catch((e) => logError('rooms.archive', e))
+      .finally(() => {
+        trimmingRooms.current = false;
       });
   };
 
@@ -838,6 +889,7 @@ function useStoreValue() {
         await mergeIncoming();
       },
       trimChat,
+      trimRooms,
     };
   });
 
@@ -1294,6 +1346,8 @@ function useStoreValue() {
         todoCandidates?: TodoCandidate[];
         /** '확인할 기억'(아직 승인 안 한 것). */
         memoryQueue?: Memory[];
+        /** 팀별 대화방 등(백업 v2 + rooms). 예전 백업엔 없음 → 예전 대화는 chat 으로 main 에 들어간다. */
+        rooms?: unknown;
       }): Promise<{ memories: number; tasks: number; followups: number; documents: number; journal: number; chat: number; memoryQueue: number }> {
         const mergeById = <T extends { id: string }>(cur: T[], incoming?: T[]) => {
           const have = new Set(cur.map((x) => x.id));
@@ -1379,6 +1433,16 @@ function useStoreValue() {
           }
           jobs.current.trimChat();
         }
+        // 대화방: 빠진 말만 id로 합친다(방마다 날짜순). 읽어 둔 곁정보(안 읽은 표시)는 이 폰 것이 이긴다.
+        if (b.rooms != null) {
+          const incoming = sanitizeRooms(b.rooms);
+          const merged = mergeRooms(incoming, ref.current.rooms);
+          let roomAdded = 0;
+          for (const [room, list] of Object.entries(merged.turns)) roomAdded += list.length - (ref.current.rooms.turns[room]?.length ?? 0);
+          if (roomAdded > 0 || Object.keys(merged.info).length !== Object.keys(ref.current.rooms.info).length) update('rooms', merged);
+          chatAdded += Math.max(0, roomAdded);
+          jobs.current.trimRooms();
+        }
 
         const st = b.settings ?? {};
         if (st.serverBrain && typeof st.serverBrain.url === 'string' && st.serverBrain.url.trim() && !ref.current.serverBrain.url.trim()) {
@@ -1402,11 +1466,54 @@ function useStoreValue() {
         return { memories: m.added, tasks: t.added, followups: f.added, documents: d.added, journal: j.added, chat: chatAdded, memoryQueue: q.added };
       },
 
-      appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>) {
+      /**
+       * 대화에 말 하나를 붙인다. room 을 안 주면(예전 호출 모두) 도로시 대화(main). 팀 대화방 등은 room 으로(rooms.ts).
+       * 모르는 방이면 말을 잃지 않게 main 으로 간다.
+       */
+      appendChat(turn: Omit<ChatTurn, 'id' | 'createdAt'>, room?: string) {
+        let target = appendTarget(room);
+        // 지운 새 대화로 늦게 온 답은 잃지 않게 main 으로.
+        if (isTalkRoom(target) && !ref.current.rooms.info[target]) target = MAIN_ROOM;
+        if (target !== MAIN_ROOM) {
+          const next = addRoomTurn(ref.current.rooms, target, { ...turn, room: target, id: newId(), createdAt: new Date().toISOString() });
+          update('rooms', withAutoTitle(next, target, turn));
+          jobs.current.trimRooms();
+          return;
+        }
         update('chat', [...ref.current.chat, { ...turn, id: newId(), createdAt: new Date().toISOString() }]);
         // 너무 길어지면 오래된 대화는 보관함 파일로(앱 저장 칸이 커져 못 읽게 되는 것 방지).
         jobs.current.trimChat();
       },
+      /** 그 대화방을 지금 봤다(안 읽은 수를 지운다). main 은 세지 않는다. */
+      markRoomSeen: (room: string) => {
+        if (!room || room === MAIN_ROOM) return;
+        const next = markSeen(ref.current.rooms, room, new Date().toISOString());
+        if (next !== ref.current.rooms) update('rooms', next);
+      },
+      /** [새 대화]: 빈 도로시 대화를 하나 만들고 그 id 를 돌려준다. 맥락은 그 대화의 말뿐(알림·자동 카드는 main 으로). */
+      newTalk: (): string => {
+        const id = newTalkId();
+        update('rooms', createTalk(ref.current.rooms, id, new Date().toISOString()));
+        return id;
+      },
+      /** 새 대화 제목 고치기(빈 제목 = 첫 말에서 자동). */
+      renameTalk: (id: string, title: string) => {
+        const next = renameTalk(ref.current.rooms, id, title);
+        if (next !== ref.current.rooms) update('rooms', withAutoTitle(next, id, ref.current.rooms.turns[id]?.find((t) => t.role === 'user') ?? { role: 'assistant', text: '' }));
+      },
+      /** 새 대화 지우기(도로시 대화·팀 방은 못 지움). */
+      deleteTalk: (id: string) => {
+        const next = deleteTalk(ref.current.rooms, id);
+        if (next !== ref.current.rooms) update('rooms', next);
+      },
+      /** 대화방 하나의 말을 비운다(main 은 clearChat). */
+      clearRoom: (room: string) => {
+        if (!room || room === MAIN_ROOM) return;
+        const next = clearRoomTurns(ref.current.rooms, room);
+        if (next !== ref.current.rooms) update('rooms', next);
+      },
+      /** 도로시 대화(main) + 모든 대화방의 말(날짜순은 아님). 지난 대화 찾기에 쓴다. */
+      getAllTurns: (): ChatTurn[] => [...ref.current.chat, ...Object.values(ref.current.rooms?.turns ?? {}).flat()],
       /**
        * Stores the rolling conversation summary, which covers the turns up to and including `lastId`.
        * The summary is written while the chat may be trimmed (or cleared), so how many leading turns it
@@ -1432,11 +1539,22 @@ function useStoreValue() {
       },
       /** ⏹ 멈춤으로 보낸 말을 되돌릴 때: 그 턴 하나만 대화에서 뺀다(아무 작업도 안 된 경우에만 호출). */
       removeChatTurn: (id: string) => {
+        if (!ref.current.chat.some((t) => t.id === id)) {
+          const next = removeRoomTurn(ref.current.rooms, id);
+          if (next !== ref.current.rooms) update('rooms', next);
+          return;
+        }
         update('chat', ref.current.chat.filter((t) => t.id !== id));
         bury('chat', [id]);
       },
       /** 도로시가 먼저 써 둔 초안 카드를 보냈거나 취소했다고 적는다(다시 뜨지 않게). */
       setChatDraftStatus: (turnId: string, draftId: string, status: 'sent' | 'cancelled') => {
+        // 대화방에 올라온 카드(어느 방이든 같은 모양)면 그 방에서 고친다.
+        if (!ref.current.chat.some((t) => t.id === turnId)) {
+          const next = patchRoomTurn(ref.current.rooms, turnId, (t) => (Array.isArray(t.drafts) ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId ? { ...d, status } : d)), updatedAt: new Date().toISOString() } : t));
+          if (next !== ref.current.rooms) update('rooms', next);
+          return;
+        }
         update(
           'chat',
           ref.current.chat.map((t) =>
@@ -1455,13 +1573,18 @@ function useStoreValue() {
       },
       /** 메일 카드(#230)의 보내는 중·실패 이유·보낸 결과를 초안에 적는다. status 가 오면 같이 적는다(보냄). 보냈으면 실제로 나간 제목·내용도. */
       setChatDraftMail: (turnId: string, draftId: string, patch: { status?: 'sent'; mail: MailCardState; subject?: string; body?: string }) => {
+        const fix = (t: ChatTurn): ChatTurn =>
+          Array.isArray(t.drafts)
+            ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'gmail' ? { ...d, ...(patch.status ? { status: patch.status } : {}), ...(patch.subject != null ? { subject: patch.subject } : {}), ...(patch.body != null ? { body: patch.body } : {}), mail: patch.mail } : d)), updatedAt: new Date().toISOString() }
+            : t;
+        if (!ref.current.chat.some((t) => t.id === turnId)) {
+          const next = patchRoomTurn(ref.current.rooms, turnId, fix);
+          if (next !== ref.current.rooms) update('rooms', next);
+          return;
+        }
         update(
           'chat',
-          ref.current.chat.map((t) =>
-            t.id === turnId && Array.isArray(t.drafts)
-              ? { ...t, drafts: t.drafts.map((d) => (d.id === draftId && d.kind === 'gmail' ? { ...d, ...(patch.status ? { status: patch.status } : {}), ...(patch.subject != null ? { subject: patch.subject } : {}), ...(patch.body != null ? { body: patch.body } : {}), mail: patch.mail } : d)), updatedAt: new Date().toISOString() }
-              : t,
-          ),
+          ref.current.chat.map((t) => (t.id === turnId ? fix(t) : t)),
         );
       },
 

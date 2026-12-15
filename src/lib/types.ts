@@ -190,6 +190,8 @@ export type ChatTurn = {
   todoIds?: string[];
   /** 사용료 계기판: 이 답을 만든 사장님 말의 id(꾹 눌러 '이 답 비용'). 계기판 이후의 대화 답에만 있다. */
   costTurnId?: string;
+  /** 어느 대화방의 말인지(rooms.ts). 없으면 도로시 대화(main) — 예전 대화는 모두 main. */
+  room?: string;
 };
 
 /**

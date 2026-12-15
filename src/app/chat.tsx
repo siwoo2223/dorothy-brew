@@ -32,6 +32,8 @@ import type { TodoDispatchAction, TodoPlan } from '../lib/todoDispatch';
 import { runTodoPlan } from '../lib/todoDispatchTask';
 import { SongjangEvidence } from '../components/SongjangEvidence';
 import { textHash } from '../lib/sendRoute';
+import { MAIN_ROOM, roomChat } from '../lib/roomChat';
+import { RoomEmpty } from '../components/RoomEmpty';
 
 // Android needs this opt-in for LayoutAnimation (smooth attach/remove of the photo preview).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -105,7 +107,7 @@ import { logError } from '../lib/errorLog';
 import { readAttachment, readFileObject, type Attached } from '../lib/fileRead';
 import { collectFiles, MAX_FILES, MAX_IMAGES } from '../lib/webDrop';
 import type { ChatDraft, ChatTurn } from '../lib/types';
-import { useStore } from '../lib/store';
+import { useRoomStore } from '../lib/useRoomStore';
 import { awaitingFromSend, sameName } from '../lib/waiting';
 import { recordDorothySend } from '../lib/waitingTask';
 import { OFFICE_APP } from '../lib/officeInbox';
@@ -353,11 +355,12 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   );
 }
 
-export default function Chat() {
+/** room: 대화방(rooms.ts). 기본은 도로시 대화(main) — 팀 대화방은 /room 화면이 이 화면을 그 방으로 연다. */
+export default function Chat({ room = MAIN_ROOM }: { room?: string } = {}) {
   const t = useTheme();
   // 도트 스킨: 입력창의 둥근 버튼을 네모로.
   const sq = t.pixel ? { borderRadius: 0 } : null;
-  const { state, actions, getState, loaded } = useStore();
+  const { state, actions, getState, loaded } = useRoomStore(room);
   const autoNoteOf = useAutoNotes(state.memories, state.chat.length);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -552,7 +555,7 @@ export default function Chat() {
   busyRef.current = busy;
   useEffect(() => {
     if (busy) return;
-    if (!state.apiKey || state.model === 'local') return; // 규칙 기반이 대신 쓰임
+    if (!state.apiKey || state.model === 'local' || room !== MAIN_ROOM) return; // 규칙 기반이 대신 쓰임(대화방은 예측 안 함)
     const sig = String(state.chat.length);
     if (sig === sugSig.current) return;
     sugSig.current = sig;
@@ -565,7 +568,7 @@ export default function Chat() {
       .catch(() => {});
     // 기억 연속성: 대화가 길어지면 창 밖으로 밀려난 이전 대화를 요약으로 접어 둔다(충분히 쌓였을 때만 실제 호출).
     updateChatSummary(getStateRef.current(), actionsRef.current).catch(() => {});
-  }, [busy, state.chat.length, state.apiKey, state.model]);
+  }, [busy, state.chat.length, state.apiKey, state.model, room]);
 
   // Standby ("대기 모드"): listen for "도로시야", answer aloud, take one follow-up, then wait again.
   // phase: wake = waiting for the name, command = listening for a request, busy = thinking/speaking.
@@ -843,13 +846,14 @@ export default function Chat() {
   };
   useFocusEffect(
     useCallback(() => {
+      if (room !== MAIN_ROOM) return; // 넘긴 글은 도로시 대화(main)로만
       const run = () => {
         const h = takePendingDraft();
         if (h) handoffRef.current(h);
       };
       run();
       return subscribeDraftHandoff(run);
-    }, []),
+    }, [room]),
   );
 
   // ?ask=<질문>: 출항 스케줄 화면의 '도로시에게 검색'처럼, 사장님이 다른 화면에서 넣은 내용으로 만든 질문을
@@ -952,7 +956,7 @@ export default function Chat() {
   // until the owner taps send.
   useEffect(
     () =>
-      watchShares(async (items) => {
+      room !== MAIN_ROOM ? undefined : watchShares(async (items) => {
         router.navigate('/chat');
         const model = getState().model;
         const textOnly = model === 'local' || model === 'server';
@@ -1337,7 +1341,7 @@ export default function Chat() {
       const scoped = scope?.context;
       const dictated = dictatedRef.current || voiceReply;
       dictatedRef.current = false;
-      const reply = await chat(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
+      const reply = await (room === MAIN_ROOM ? chat : roomChat(room))(quoted + fileBlock + carry.block + (message || defaultAsk), snapshot, actions, {
         spoken: voiceReply,
         dictated,
         extra: [extra, scoped].filter(Boolean).join('\n\n') || undefined,
@@ -1713,7 +1717,7 @@ export default function Chat() {
         showTurnSnippet(id, chat).catch(() => {});
         return;
       }
-      router.navigate('/chat');
+      if (room === MAIN_ROOM) router.navigate('/chat');
       setFlashId(id);
       setTimeout(() => setFlashId((f) => (f === id ? null : f)), 2600);
       // 맨 끝 말이면 굳이 위치를 계산하지 않고 맨 아래로(목록이 빈칸으로 밀리는 일 방지).
@@ -1743,7 +1747,14 @@ export default function Chat() {
       }, 4000);
     };
   });
-  useEffect(() => setCiteHandler((id) => jumpRef.current(id)), []);
+  useEffect(() => (room === MAIN_ROOM ? setCiteHandler((id) => jumpRef.current(id)) : undefined), [room]);
+  // 대화방: 보고 있는 동안 온 말은 읽은 것으로(팀 화면·대화 머리줄의 안 읽은 수).
+  useFocusEffect(
+    useCallback(() => {
+      if (loaded && room !== MAIN_ROOM) actions.markRoomSeen(room);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loaded, room, lastTurnId]),
+  );
 
   /** 🖼️ 메시지(견적·표·그래프 포함)를 화면 밖 카드로 그려 PNG로 캡처하고 공유창을 연다. */
   const saveAsImage = (item: ChatTurn) => {
@@ -2136,7 +2147,7 @@ export default function Chat() {
           ) : null
         }
         ListEmptyComponent={
-          <View style={styles.empty}>
+          room !== MAIN_ROOM ? <RoomEmpty room={room} /> : <View style={styles.empty}>
             <Mascot size={96} mood={isSleepyHour(new Date().getHours()) ? 'sleepy' : 'idle'} />
             <Text style={[styles.emptyTitle, { color: t.text, fontFamily: t.font }]}>{greetLine(state.profile.name)}</Text>
             <Text style={[styles.emptySub, { color: t.subtext, fontFamily: t.bodyFont }]}>무엇을 도와드릴까요?</Text>
