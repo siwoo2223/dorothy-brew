@@ -271,3 +271,94 @@ def test_watcher_skips_quiet_folder_row(tmp_path):
     rows = [ChatRow("조용한 재팅방", "4개의 채팅방", "오전 9:03", 3), ChatRow("방", "새 질문?", "오전 9:03", 1)]
     assert w.check(False) == 1
     assert [p["room"] for p in posted] == ["방"]
+
+
+# ───── 2026-12-15 확실하지 않은 방 이름은 방을 열어 창 제목으로 ─────
+class _Names:
+    """room_names.KnownRooms 흉내: 정답 목록에 있으면 확실, 없으면 '(이름 확인 필요)'."""
+
+    def __init__(self, names):
+        self.names = list(names)
+        self.learned = []
+
+    def correct(self, ocr):
+        return (ocr, True) if ocr in self.names else (ocr + " (이름 확인 필요)", False)
+
+    def learn(self, title):
+        self.learned.append(title)
+        self.names.append(title)
+
+
+GARBLED = "」 鬣ob KIM, KF 손팀장, K..."
+TITLE = "Bob KIM, KF 손팀장, KF 양대리"
+
+
+def _watcher(tmp_path, rows_fn, opener, names, logs=None):
+    class Api:
+        posted = []
+
+        def inbox(self, items):
+            Api.posted.extend(items)
+
+    w = InboxWatcher(Api(), (logs.append if logs is not None else (lambda m: None)), tmp_path / "s.json", None,
+                     reader=lambda busy, log: rows_fn(), names=names, opener=opener,
+                     now=lambda: dt.datetime(2026, 12, 15, 10, 19))
+    return w, Api
+
+
+def test_unsure_new_room_is_opened_and_title_used(tmp_path):
+    opened = []
+
+    def opener(rows, log):
+        opened.extend(r.room for r in rows)
+        return [TITLE for _ in rows]
+
+    names = _Names(["KF - 조선치킨"])
+    state = {"rows": [ChatRow(GARBLED, "네", "오전 10:00", 0)]}
+    logs = []
+    w, Api = _watcher(tmp_path, lambda: [ChatRow(**vars(r)) for r in state["rows"]], opener, names, logs)
+    assert w.check(False) == 0 and opened == []  # 첫 읽기는 기준만, 열지 않음
+    state["rows"] = [ChatRow(GARBLED, "내일 출고 가능해요?", "오전 10:19", 1), ChatRow("KF - 조선치킨", "감사", "오전 10:18", 1)]
+    assert w.check(False) == 2
+    assert opened == [GARBLED + " (이름 확인 필요)"]  # 확실한 방(조선치킨)은 열지 않음
+    assert [p["room"] for p in Api.posted] == [TITLE, "KF - 조선치킨"]
+    assert names.learned == [TITLE] and any("방을 열어 확인" in m for m in logs)
+    # 다음에 같은 OCR 글자가 오면 열지 않고 기억한 이름을 쓴다
+    opened.clear()
+    state["rows"] = [ChatRow(GARBLED, "한 박스 더요", "오전 10:30", 1)]
+    assert w.check(False) == 1 and opened == [] and Api.posted[-1]["room"] == TITLE
+
+
+def test_unsure_room_not_opened_while_pc_in_use_or_without_unread(tmp_path):
+    opened = []
+
+    def opener(rows, log):
+        opened.extend(rows)
+        return [TITLE for _ in rows]
+
+    state = {"rows": [ChatRow(GARBLED, "a", "오전 10:00", 0)]}
+    w, Api = _watcher(tmp_path, lambda: [ChatRow(**vars(r)) for r in state["rows"]], opener, _Names([]))
+    w.check(False)
+    state["rows"] = [ChatRow(GARBLED, "b", "오전 10:01", 1)]
+    assert w.check(True) == 1 and opened == []  # PC 쓰는 중 → 열지 않고 '(이름 확인 필요)' 그대로
+    assert Api.posted[-1]["room"].endswith("(이름 확인 필요)")
+    state["rows"] = [ChatRow(GARBLED, "b", "오전 10:01", 0)]
+    w.check(False)
+    assert opened == []  # 안 읽음이 없으면(새 메시지 아님) 열지 않음
+
+
+def test_wrong_room_opened_is_ignored(tmp_path):
+    """그사이 목록 순서가 바뀌어 다른 방이 열리면 그 제목은 쓰지 않는다."""
+    state = {"rows": [ChatRow(GARBLED, "a", "오전 10:00", 0)]}
+    w, Api = _watcher(tmp_path, lambda: [ChatRow(**vars(r)) for r in state["rows"]],
+                      lambda rows, log: ["KF - 조선치킨 (말라떼)" for _ in rows], _Names([]))
+    w.check(False)
+    state["rows"] = [ChatRow(GARBLED, "b", "오전 10:01", 1)]
+    assert w.check(False) == 1
+    assert Api.posted[-1]["room"].endswith("(이름 확인 필요)") and w.state.aliases == {}
+
+
+def test_aliases_survive_restart(tmp_path):
+    st = InboxState(rooms={}, ready=True, aliases={"k": TITLE})
+    st.save(tmp_path / "s.json")
+    assert InboxState.load(tmp_path / "s.json").aliases == {"k": TITLE}
