@@ -4,6 +4,7 @@ import { describe, it, test } from 'node:test';
 import {
   dropOfficeDupes,
   formatOfficeInbox,
+  forThisDevice,
   isQuestion,
   looksGarbled,
   markGarbled,
@@ -44,6 +45,16 @@ test('toMessages: 휴대폰 알림 모양으로, 시간순', () => {
   assert.deepEqual(m.map((x) => x.conversation), ['A', 'B']);
   assert.equal(m[0].app, OFFICE_APP);
   assert.equal(m[0].text, '(미리보기 없음)');
+});
+
+test('폰 알림에서 온 줄: 카카오톡으로, 보낸 사람 그대로, 깨짐 표시 없이', () => {
+  const pc = { room: 'A', preview: '했는:및 언제품', time_label: '', unread: 1, seen_at: '2026-12-15 10:00:00' };
+  const phone = { ...pc, room: 'Bob KIM, KF 손팀장', source: 'phone', sender: 'Bob KIM', seen_at: '2026-12-15 10:01:00' };
+  const m = toMessages([pc, phone]);
+  assert.deepEqual(m[1], { time: manilaToMs(phone.seen_at), app: '카카오톡', conversation: 'Bob KIM, KF 손팀장', sender: 'Bob KIM', text: '했는:및 언제품' });
+  assert.ok(m[0].text.startsWith(OCR_TAG));
+  assert.deepEqual(forThisDevice([pc, phone], true), [pc]);
+  assert.deepEqual(forThisDevice([pc, phone], false), [pc, phone]);
 });
 
 test('formatOfficeInbox: 질문·고객방 먼저, 같은 방은 한 줄로', () => {

@@ -6,7 +6,8 @@ import { Alert, AppState as RNAppState, Platform } from 'react-native';
 
 import { cancelDailyBriefing, cancelReminder, scheduleDailyBriefing, scheduleReminder, scheduleRepeatingReminder } from './notifications';
 import { mergeMemoryQueue } from './backup';
-import { setCompanyConfig } from './company';
+import { companyFileUrl, setCompanyConfig } from './company';
+import { configurePhoneUplink, refreshPhoneUplink } from './inbox';
 import { setSpeechRate, setSpeechVoice } from './voice';
 import type { ModelChoice } from './assistant';
 import type { ServerBrainConfig } from './serverBrain';
@@ -607,7 +608,13 @@ function useStoreValue() {
     setState(ref.current);
     if (key === 'voiceId') setSpeechVoice(value as string);
     if (key === 'speechRate') setSpeechRate(value as number);
-    if (key === 'companyUrl' || key === 'companyToken') setCompanyConfig(ref.current.companyUrl, ref.current.companyToken);
+    if (key === 'companyUrl' || key === 'companyToken') {
+      const { companyUrl, companyToken } = ref.current;
+      setCompanyConfig(companyUrl, companyToken);
+      // 카톡 알림 올리기(알림 서비스)는 주소·토큰을 따로 갖고 있다 → 바뀌면 같이 바꾸고, 연결을 끊으면 같이 끈다.
+      if (!companyUrl && !companyToken) configurePhoneUplink(false, '', '');
+      else if (companyUrl && companyToken) refreshPhoneUplink(companyFileUrl('dorothy_kakao_phone.php'), companyToken);
+    }
     // 다 읽기 전의 변경은 바로 저장하지 않는다(빈 목록으로 덮어쓰기 방지) — 다 읽은 뒤 저장된 값과 합쳐 저장.
     if (!loadedRef.current) {
       early.current.set(key, value);

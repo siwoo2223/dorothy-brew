@@ -27,6 +27,9 @@ export type SharedFile = { uri: string; name: string; mimeType: string; size: nu
 /** What another app shared into Dorothy ("공유 → 도로시"). `skipped` names files too big or unreadable. */
 export type SharedPayload = { id: string; text: string; files: SharedFile[]; skipped: string[] };
 
+/** 카톡 알림을 회사 서버로 올리기(PhoneUplink.kt) 상태. lastOkAt 은 ms, 아직 없으면 0. */
+export type PhoneUplinkStatus = { on: boolean; pending: number; lastOkAt: number; error: string };
+
 type NativeInbox = {
   isNotificationAccessGranted(): boolean;
   openNotificationAccessSettings(): void;
@@ -54,6 +57,9 @@ type NativeInbox = {
   audioInfo(uri: string): Promise<{ sampleRate: number; channels: number }>;
   getSeenRooms?(sinceMs: number, limit: number): Promise<SeenRoom[]>;
   getChatPhotos?(sinceMs: number, limit: number): Promise<ChatPhoto[]>;
+  configurePhoneUplink?(on: boolean, url: string, token: string): boolean;
+  refreshPhoneUplink?(url: string, token: string): void;
+  phoneUplinkStatus?(): PhoneUplinkStatus;
   takeSharedPayload?(): Promise<SharedPayload | null>;
   shareToKakao?(text: string): 'kakao' | 'chooser';
   /** Opens that chat room (the messenger notification's own tap action), else the messenger itself. Newer builds only. */
@@ -89,6 +95,15 @@ export async function getChatPhotos(sinceMs = 0, limit = 100): Promise<ChatPhoto
   return native?.getChatPhotos ? native.getChatPhotos(sinceMs, limit).catch(() => []) : [];
 }
 export const chatPhotosSupported = () => !!native && typeof native.getChatPhotos === 'function';
+
+/** 카톡 알림을 회사 서버로 올리기(2026-12-15). 새 빌드에서만, 기본은 꺼짐. */
+export const phoneUplinkSupported = () => !!native && typeof native.configurePhoneUplink === 'function';
+export const phoneUplinkStatus = (): PhoneUplinkStatus | null => native?.phoneUplinkStatus?.() ?? null;
+export const configurePhoneUplink = (on: boolean, url: string, token: string): boolean => native?.configurePhoneUplink?.(on, url, token) ?? false;
+/** 회사 주소·토큰이 바뀌면 부른다. 켜져 있을 때만 새 값으로 바꾼다(빈 값이면 그대로). */
+export function refreshPhoneUplink(url: string, token: string): void {
+  if (url && token) native?.refreshPhoneUplink?.(url, token);
+}
 
 /** '공유 → 도로시': the item another app shared into Dorothy, once (null when there is none). */
 export async function takeSharedPayload(): Promise<SharedPayload | null> {

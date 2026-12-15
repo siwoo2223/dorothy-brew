@@ -19,7 +19,16 @@ import type { InboxMessage } from './inbox';
 import type { Followup } from './types';
 import { sameName } from './waiting';
 
-export type OfficeInboxItem = { room: string; preview: string; time_label: string; unread: number; seen_at: string };
+export type OfficeInboxItem = {
+  room: string;
+  preview: string;
+  time_label: string;
+  unread: number;
+  seen_at: string;
+  /** 2026-12-15 'phone' = 폰 카톡 알림에서 온 것(방 이름·글이 정확함). 없으면 사무실 PC 목록(글자 인식). */
+  source?: string;
+  sender?: string;
+};
 /** 사장님이 그 방에 답장함(대화 내용 없음). room 은 서버 그대로('[바이버] …' 포함). */
 export type OfficeHandled = { room: string; seen_at: string };
 export type OfficeAgentState = {
@@ -105,6 +114,7 @@ export function toMessages(items: OfficeInboxItem[]): InboxMessage[] {
   return items
     .map((it) => {
       const src = officeSource(it.room);
+      if (it.source === 'phone') return { time: manilaToMs(it.seen_at), app: '카카오톡', conversation: src.room, sender: it.sender || src.room, text: it.preview || '(미리보기 없음)' };
       return { time: manilaToMs(it.seen_at), app: src.app, conversation: src.room, sender: src.room, text: it.preview ? markGarbled(it.preview) : '(미리보기 없음)' };
     })
     .filter((m) => Number.isFinite(m.time))
@@ -143,7 +153,7 @@ export function formatOfficeInbox(data: OfficeInbox, nowMs: number, max = 40): s
     const extra = count > 1 ? ` (외 ${count - 1}번 더 옴)` : '';
     const unread = last.unread ? `, 안읽음 ${last.unread}` : '';
     const label = officeSource(room).viber ? '바이버' : '카톡';
-    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (${label} ${last.time_label})` : ''}: ${last.preview ? markGarbled(last.preview) : '(미리보기 없음)'}${unread}${extra}`;
+    return `- ${q ? '❓ ' : ''}[${room}] ${when}${last.time_label ? ` (${label} ${last.time_label})` : ''}: ${last.preview ? (last.source === 'phone' ? last.preview : markGarbled(last.preview)) : '(미리보기 없음)'}${unread}${extra}`;
   });
   const seenMs = manilaToMs(data.agent.inbox_seen_at || data.agent.seen);
   const quietMin = Number.isFinite(seenMs) ? Math.round((nowMs - seenMs) / 60000) : null;
@@ -157,19 +167,26 @@ export function formatOfficeInbox(data: OfficeInbox, nowMs: number, max = 40): s
   return [lines.join('\n') || '(사무실 PC 카톡에 새로 온 것 없음)', note].filter(Boolean).join('\n');
 }
 
+/** 이 폰이 카톡 알림을 직접 읽으면 서버의 폰 알림 줄은 뺀다(같은 글이 두 번 잡히지 않게). 컴퓨터용 도로시는 그대로 쓴다. */
+export function forThisDevice(items: OfficeInboxItem[], readsNotifications: boolean): OfficeInboxItem[] {
+  return readsNotifications ? items.filter((x) => x.source !== 'phone') : items;
+}
+
 /** 회사 서버에서 최근 N시간 것. 회사 연결이 없거나 서버에 아직 없으면 null. */
 export async function fetchOfficeInbox(hours = 24): Promise<OfficeInbox | null> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const company: typeof import('./company') = require('./company');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const inbox: typeof import('./inbox') = require('./inbox');
   if (!company.companyConfigured() && !(await company.loadCompanyConfig().catch(() => false))) return null;
   try {
     const r = await company.companyCall<{ items?: OfficeInboxItem[]; handled?: OfficeHandled[]; photos?: OfficePhotoText[]; agent?: OfficeAgentState }>('dorothy_kakao_inbox.php', {
-      params: { hours: String(hours) },
+      params: { hours: String(hours), phone: '1' },
       timeoutMs: 15000,
     });
     if (!r.ok || !Array.isArray(r.items)) return null;
     return {
-      items: r.items.filter((x) => x && typeof x.room === 'string'),
+      items: forThisDevice(r.items.filter((x) => x && typeof x.room === 'string'), inbox.notificationAccessGranted()),
       handled: (Array.isArray(r.handled) ? r.handled : []).filter((x) => x && typeof x.room === 'string' && typeof x.seen_at === 'string'),
       photos: (Array.isArray(r.photos) ? r.photos : []).filter((x) => x && typeof x.room === 'string' && typeof x.seen_at === 'string' && typeof x.ocr_text === 'string'),
       agent: {

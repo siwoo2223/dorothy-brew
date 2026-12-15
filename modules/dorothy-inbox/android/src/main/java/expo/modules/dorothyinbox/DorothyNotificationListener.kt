@@ -40,6 +40,7 @@ class DorothyNotificationListener : NotificationListenerService() {
   // On (re)connect, pick up reply actions from notifications already on screen, so replying works
   // right after the app/phone starts without waiting for a new message.
   override fun onListenerConnected() {
+    PhoneUplink.flushSoon(applicationContext)
     try {
       activeNotifications?.forEach {
         NotificationReplier.register(applicationContext, it)
