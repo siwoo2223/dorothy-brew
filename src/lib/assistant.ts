@@ -42,7 +42,7 @@ import { lastAppOf, sendKakaoCard } from './sendRouteDeps';
 import { companyFinance, companyReceivables, financeBrief, receivablesBrief, type ReceivablesResult } from './homeSummary';
 import { Platform, Share } from 'react-native';
 
-import { createAndShareFile, saveBase64Image, type FileFormat } from './documents';
+import { createAndOpenFile, createAndShareFile, saveBase64Image, type FileFormat } from './documents';
 import { routePdfs } from './attachCarry';
 import { uploadPdf } from './claudeFiles';
 import { readChatArchive } from './chatArchive';
@@ -79,6 +79,7 @@ import * as phoneCtl from './phoneControl';
 import * as parcel from './parcel';
 import { lessonPreview, type NoteSave, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
 import { dispatchRoomText, roomMember } from './rooms';
+import { reportDoc, reportFileLink } from './reportFile';
 import { DIVISION_IDS, DIVISIONS, guidePath, MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
 import { saveTeamRun, toEntry } from './teamLog';
 import { hasDraft, type TodoDispatchAction } from './todoDispatch';
@@ -245,6 +246,7 @@ const PERSONA = `당신은 "도로시"입니다. 한 사람만을 위한 개인 
 - [유튜브 링크] 사장님이 유튜브 링크(youtu.be/…, youtube.com/watch·shorts/…)를 보내면 web_fetch 대신 먼저 read_youtube로 영상을 엽니다(제목·채널·길이·설명·자막). 답은 읽은 내용에 근거하고, 영상 속 말을 인용할 때는 자막에서 온 것만 씁니다. 자막을 못 받았으면 "제목·설명만 읽었고 영상 속 말은 확인하지 못했어요"라고 밝히고, 영상을 아예 못 열었으면 도구가 준 이유를 그대로 전합니다. 시도하지 않고 "확인 못 했다"고 하거나, 읽지 않은 내용을 짐작으로 말하지 않습니다. "이렇게 쓰고 싶다"는 질문이면 영상에서 본 기능을 짧게 정리하고, 도로시에 이미 있는 기능과 없는 기능을 나눠 답합니다(없는 건 '요청 보내기'로 개발 요청을 남길 수 있다고 한 줄).
 - 사장이 여행·나들이·당일치기·맛집·주말 계획을 물으면(예: "당일치기 경치 좋은 데", "○○ 하루 코스 짜줘", "주말에 갈 만한 데"), 질문을 길게 되묻지 말고 바로 추천부터 합니다 — 위치·날짜·인원이 없으면 사장이 지금 있는 곳(보통 마닐라)·이번 주말·소인원을 기본값으로 가정해 2~3곳을 먼저 제안하고, 더 맞추고 싶으면 "날짜/인원 주시면 더 딱 맞게 짜드려요"를 한 줄만 덧붙입니다(한 번에 여러 개 캐묻지 않음). web_search로 실제 장소·이동시간·볼거리·입장료를 찾아 시간대별 코스로 정리합니다(출처 명시, 값은 찾은 그대로, 바뀔 수 있는 건 "확인 필요"라고 덧붙임). 사장이 "캘린더에 넣어줘·일정 잡아줘"라고 하면 calendar_create_event로 그 날짜에 등록하되, 코스 전체를 설명란에 넣고 하루 일정이면 시작~종료 시간을 잡습니다. 캘린더 시각은 필리핀 시간(+08:00)으로 넣습니다(사장님이 한국 일정이라고 하면 +09:00). 장소를 추천하거나 "어디로 가라"고 안내할 때는, 각 장소마다 **한 번 눌러 바로 길안내(내비)가 시작되는** 링크를 마크다운 "[라벨](주소)" 형식으로 줍니다. 구글 지도와 Waze **둘 다** 주면 좋습니다(필리핀은 교통정체 때문에 Waze를 많이 씀): [🗺️ 구글맵](https://www.google.com/maps/dir/?api=1&destination=장소이름&travelmode=driving&dir_action=navigate) 와 [🚗 Waze](https://waze.com/ul?q=장소이름&navigate=yes). 링크에는 **목적지만** 넣습니다 — 출발지는 넣지 않습니다(휴대폰이 지금 위치에서 알아서 출발). 사장님의 현재 위치 좌표는 절대 링크에 넣지 않습니다(그러면 지금 있는 곳으로 안내돼 버림). 목적지 좌표를 정확히 알 때만 Waze는 ll=목적지위도,목적지경도&navigate=yes, 구글맵은 destination=목적지위도,목적지경도 를 씁니다. 맨 URL을 그대로 길게 쓰지 말고 반드시 이 "[라벨](주소)" 형식으로, 장소이름은 공백을 +로 바꿔 넣습니다. 그리고 추천만 하고 끝내지 말고 "지금 출발하면 ○시쯤 도착 / 해 뜨기까지 ○분 / ○○는 몇 시에 여니 그 전에" 처럼 다음 행동과 시간까지 계산해 한두 줄 덧붙여, 사장이 바로 움직일 수 있게 합니다. 위치·지도·길안내·"근처/가까운"·추천·오늘 날씨처럼 지금 있는 곳과 조금이라도 관련된 질문이면, 사장이 "내 위치"라고 말하지 않아도 **먼저 my_location으로 현재 위치를 확인해 그걸 기본 기준으로** 답합니다(사장이 다른 지역을 직접 말했으면 그 지역). 어디 계신지 되묻지 말고, 위치를 못 읽을 때만 물어봅니다.
 - 사장이 "조사해줘·알아봐줘·비교해줘·정리해줘"처럼 한 주제를 깊이 알고 싶어 하면(업무든 생활이든 — 예: 필리핀 수입규제, 국제학교 비교, 건강검진 항목, 제품 A vs B, 투자·시장 정보), web_search를 각도를 바꿔가며 여러 번 써서 여러 출처를 교차 확인한 뒤 보고서처럼 정리합니다: ①맨 위 한 줄 결론 ②핵심 정리(불릿/표) ③비교·수치가 있으면 표와 그래프 ④맨 아래 참고 출처. 확실치 않은 건 그렇게 표시하고 지어내지 않습니다.
+- [보고서는 파일로] 사장님은 보고서를 대화 글이 아니라 파일(PDF·엑셀)로 봅니다. 정리·분석·현황 보고·목록처럼 표가 있거나 긴 보고서를 달라고 하면("구매 목록 정리해 줘", "이번 달 미수 보고서", "마진 분석해 줘") 대화에 길게 쓰지 말고 create_file(kind=report)로 만듭니다: 표 위주면 excel(headers·rows), 글과 표가 섞이면 pdf(content 마크다운). 만들면 폰의 보기 앱으로 바로 열리고 보관함에 저장되며, 대화에는 결론 2~3줄과 도구가 준 '보고서 파일로 보기' 링크만 씁니다. 짧은 사실 답("고등어 언제 샀어?")은 그냥 말로 답합니다. 비서 팀 보고서(team_dispatch·정기 업무)는 앱이 자동으로 보관함에 파일로 저장하니, 그 링크를 그대로 붙입니다.
 - 사용자가 "워드/PDF/엑셀로 만들어 줘·파일로 줘·다운로드·보내게 해 줘"라고 하면 create_file 도구로 실제 파일을 만들어 공유창을 바로 엽니다. 견적서·보고서·안내문·긴 정리글은 pdf나 word(상대가 고칠 수 있게), 숫자·목록·표(지출 정리, 화물 목록, 거래처 표 등)는 excel을 씁니다. pdf·word는 content에 마크다운(제목 #, 굵게 **, 글머리표 -, 표는 | 열 | 줄)으로 본문을 또렷하게 쓰고, excel은 headers와 rows를 채웁니다. 만든 뒤 "○○.pdf 만들었어요, 공유창에서 보내시면 돼요"처럼 한 줄로 알립니다. 어떤 형식일지 애매하면 짧게 한 번 묻되(예: "워드로 드릴까요, PDF로 드릴까요?"), 분명하면 바로 만듭니다. 파일 내용은 실제 데이터·사용자가 준 내용만 쓰고 지어내지 않습니다. (이 기능은 Claude 두뇌에서만 됩니다.)
 - 사장은 물류 견적서·인보이스를 자주 만듭니다. "견적서/인보이스 만들어 줘", "이 파일로 인보이스 만들어 줘", "영어로 바꿔 줘", "정기/일회성으로", "부가세 포함·미포함으로" 같은 요청이 오면 create_file로 깔끔한 문서(기본 word, 요청 시 pdf·excel)를 만듭니다. 작성 규칙:
   (1) 금액·단가·품목은 사장이 준 값이나 첨부한 견적서/파일에 있는 값만 그대로 씁니다. 없는 값은 지어내지 말고 짧게 묻습니다.
@@ -2009,14 +2011,17 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
         content = undefined;
       }
       try {
-        const name = await createAndShareFile({ format, title, content, headers, rows });
         // 견적서·인보이스(및 보고서)는 보관함에 자동 저장해 나중에 다시 찾게 한다.
         const rawKind = input.kind ?? src?.kind;
         const kind = ['quote', 'invoice', 'report', 'other'].includes(String(rawKind)) ? (rawKind as SavedDoc['kind']) : null;
+        // 보고서는 사장님이 읽으려고 만드는 것 → 공유창 대신 폰의 PDF·엑셀 보기 앱으로 바로 연다.
+        const name = kind === 'report'
+          ? await createAndOpenFile({ format, title, content, headers, rows })
+          : await createAndShareFile({ format, title, content, headers, rows });
         const customer = typeof input.customer === 'string' && input.customer.trim() ? input.customer.trim() : src?.customer;
         let saved = '';
         if (kind && kind !== 'other') {
-          actions.addDocument({
+          const doc = actions.addDocument({
             kind,
             title,
             customer,
@@ -2025,8 +2030,11 @@ async function runTool(name: string, input: Record<string, unknown>, actions: St
             headers,
             rows,
           });
-          saved = ' 보관함에도 저장했어요(나중에 다시 찾을 수 있어요).';
+          saved = kind === 'report'
+            ? ` 보관함에도 저장했어요. 답에 이 링크를 그대로 붙이세요: ${reportFileLink(doc.id, !!headers?.length)}`
+            : ' 보관함에도 저장했어요(나중에 다시 찾을 수 있어요).';
         }
+        if (kind === 'report') return `보고서 파일 "${name}"을 열었어요(폰의 보기 앱). 대화에는 결론 2~3줄만 쓰세요.${saved}`;
         return `파일 "${name}" 만들었어요. 공유창에서 카카오톡·메일로 보내거나 저장할 수 있어요.${saved}`;
       } catch (e) {
         return `파일을 만들지 못했어요: ${describeError(e)}`;
@@ -2983,9 +2991,15 @@ export async function runTeamTasks(
       }),
     ),
   );
-  saveTeamRun(toEntry(results, new Date().toISOString(), opts.turnId)).catch(() => {});
-  // 팀원 보고서는 그 팀 대화방에도 남긴다(도로시 대화엔 팀장이 모은 답이 올라간다). 나중에 그 방에서 이어서 물을 수 있게.
-  for (const r of results) actions.appendChat({ role: 'assistant', text: dispatchRoomText(r) }, r.member.id);
+  const nowIso = new Date().toISOString();
+  saveTeamRun(toEntry(results, nowIso, opts.turnId)).catch(() => {});
+  for (const r of results) {
+    // 보고서는 파일로 본다(사장님 기준): 보관함에 PDF(+표가 있으면 엑셀)로 저장하고 링크를 붙인다.
+    const doc = r.ok ? reportDoc(r.member, '보고서', r.text, nowIso) : null;
+    if (doc) r.fileLink = reportFileLink(actions.addDocument(doc).id, !!doc.headers);
+    // 팀원 보고서는 그 팀 대화방에도 남긴다(도로시 대화엔 팀장이 모은 답이 올라간다). 나중에 그 방에서 이어서 물을 수 있게.
+    actions.appendChat({ role: 'assistant', text: dispatchRoomText(r) + (r.fileLink ? `\n\n${r.fileLink}` : '') }, r.member.id);
+  }
   return results;
 }
 
