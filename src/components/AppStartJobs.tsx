@@ -26,6 +26,7 @@ import { runTeamRoutines } from '../lib/teamRoutineTask';
 import { teamPageIfDue } from '../lib/teams';
 import { unidentifiedPageIfDue } from '../lib/unidentified';
 import { ownerHuntIfDue, syncOwnerHuntNative } from '../lib/ownerHunt';
+import { drainSongjangCloses, runSongjang } from '../lib/songjangTask';
 import { wikiDigestIfDue } from '../lib/wikiDigest';
 import { bookingRelayIfDue, defaultRelayDeps } from '../lib/bookingRelay';
 import { dailyBriefIfDue, defaultBriefDeps } from '../lib/dailyBrief';
@@ -133,7 +134,7 @@ export function AppStartJobs() {
         if (Platform.OS !== 'web') {
           runTeamRoutines({
             run: (member, task) => runTeamMember(member, task, getState(), actions),
-            post: (text) => actions.appendChat({ role: 'assistant', text }),
+            post: (text, room) => actions.appendChat({ role: 'assistant', text }, room),
           }).catch((e) => logError('appJobs.teamRoutines', e));
         }
         const last = Number(await AsyncStorage.getItem(LAST_RUN_KEY).catch(() => null)) || 0;
@@ -177,6 +178,12 @@ export function AppStartJobs() {
           await step('ownerHunt', async () => {
             await syncOwnerHuntNative();
             await ownerHuntIfDue((turn) => actions.appendChat(turn));
+          });
+          // 송장방 박스 정리: 먼저 답이 나온 카드를 닫고, 새 질문·입고 글에 답 초안(보내기는 사장님이).
+          await step('songjang', async () => {
+            const closed = await drainSongjangCloses(getState().chat, (turnId, draftId) => actions.setChatDraftStatus(turnId, draftId, 'cancelled'));
+            if (closed) actions.appendChat({ role: 'assistant', text: `📦 송장방에서 먼저 답이 나와 답 초안 ${closed}건을 닫았어요.` });
+            await runSongjang((turn) => actions.appendChat(turn));
           });
           await step('bookingRelay', () =>
             bookingRelayIfDue(

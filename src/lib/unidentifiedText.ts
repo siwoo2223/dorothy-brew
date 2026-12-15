@@ -58,14 +58,26 @@ export function serverTimeMs(s: string | undefined): number {
 
 const DAY = 86_400_000;
 
+/** 품목 글·메모·박스 번호에 적힌 택배 송장번호(10~14자리, 하이픈·띄어쓰기 허용). 전화번호(01x…)는 뺀다. */
+export function itemTrackingNos(it: Pick<UnidItem, 'content' | 'note' | 'box_no'>): string[] {
+  const text = [it.content, it.note, it.box_no].filter(Boolean).join(' ');
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?<!\d)\d[\d\s-]{8,20}\d(?!\d)/g)) {
+    const no = m[0].replace(/[\s-]+/g, '');
+    if (/^\d{10,14}$/.test(no) && !/^01[016789]\d{7,8}$/.test(no) && !out.includes(no)) out.push(no);
+  }
+  return out;
+}
+
 /**
  * 품목 하나에 맞는 카톡 방 후보(방마다 가장 잘 맞는 글 하나, 점수 높은 순, 최대 max개).
- * 점수: 품목 낱말 하나당 2점 + 박스 수가 "N박스/N개/N box"로 나오면 1점. 낱말이 하나도 안 맞으면 후보 아님.
- * 기간: 입고 14일 전 ~ 3일 후 (입고 시각을 모르면 기간 제한 없음).
+ * 점수: 품목 낱말 하나당 2점 + 박스 수가 "N박스/N개/N box"로 나오면 1점 + 품목·메모의 택배 송장번호가 글에 있으면 6점(2026-12-15).
+ * 낱말·송장번호가 하나도 안 맞으면 후보 아님. 기간: 입고 14일 전 ~ 3일 후 (입고 시각을 모르면 기간 제한 없음).
  */
 export function matchItem(item: UnidItem, lines: ChatLine[], max = 3): Candidate[] {
   const tokens = itemTokens(item.content ?? '');
-  if (!tokens.length) return [];
+  const nos = itemTrackingNos(item);
+  if (!tokens.length && !nos.length) return [];
   const at = serverTimeMs(item.created_at);
   const from = Number.isFinite(at) ? at - 14 * DAY : -Infinity;
   const to = Number.isFinite(at) ? at + 3 * DAY : Infinity;
@@ -76,9 +88,11 @@ export function matchItem(item: UnidItem, lines: ChatLine[], max = 3): Candidate
     if (l.time < from || l.time > to) continue;
     const text = String(l.text ?? '');
     const low = text.toLowerCase();
-    const hits = tokens.filter((t) => low.includes(t));
+    const digits = low.replace(/[\s-]/g, '');
+    const noHits = nos.filter((n) => digits.includes(n));
+    const hits = [...tokens.filter((t) => low.includes(t)), ...noHits.map((n) => `송장 ${n}`)];
     if (!hits.length) continue;
-    const score = hits.length * 2 + (qtyRe && qtyRe.test(text) ? 1 : 0);
+    const score = (hits.length - noHits.length) * 2 + noHits.length * 6 + (qtyRe && qtyRe.test(text) ? 1 : 0);
     const key = `${l.app}|${l.room}`;
     const prev = best.get(key);
     if (!prev || score > prev.score || (score === prev.score && l.time > prev.time)) {
@@ -137,7 +151,7 @@ export function unidentifiedReport(items: UnidItem[], lines: ChatLine[], opts: {
     if (it.note?.trim()) out.push(`  메모: ${clip(it.note, 80)}`);
     const cands = matchItem(it, lines);
     if (!cands.length) {
-      out.push(itemTokens(it.content ?? '').length ? '  카톡에서 맞는 글 못 찾음' : '  품목 글이 없어 카톡과 맞춰 볼 수 없음');
+      out.push(itemTokens(it.content ?? '').length || itemTrackingNos(it).length ? '  카톡에서 맞는 글 못 찾음' : '  품목 글이 없어 카톡과 맞춰 볼 수 없음');
       continue;
     }
     matched += 1;

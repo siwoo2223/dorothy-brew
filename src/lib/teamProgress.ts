@@ -1,5 +1,5 @@
 /**
- * 팀별 진행(순수 계산): 비서 팀 10팀마다 ①자동으로 돌고 있는 일(켜짐/꺼짐) ②맡은 일(열린 할 일·답할 것·받을 것을 낱말로 나눔)
+ * 팀별 진행(순수 계산): 비서 팀 11팀마다 ①자동으로 돌고 있는 일(켜짐/꺼짐) ②맡은 일(열린 할 일·답할 것·받을 것을 낱말로 나눔)
  * ③최근 가동(팀장이 나눠 준 일·보고서)을 한 장으로. 화면(app/team.tsx)과 Leo-Brain 'wiki/팀/팀별 진행.md'가 같이 쓴다.
  * React Native 없이 돈다 → tests/teamProgress.test.ts.
  */
@@ -12,6 +12,7 @@ export const AUTO_JOBS = [
   { id: 'shipNotice', team: 'logistics', name: '화물 진행 안내' },
   { id: 'unidentified', team: 'logistics', name: '신원미상 화물 매칭' },
   { id: 'ownerHunt', team: 'logistics', name: '"누구 화물?" 주인 찾기' },
+  { id: 'songjang', team: 'logistics', name: '송장방 박스 정리' },
   { id: 'dunning', team: 'finance', name: '미수 독촉 초안' },
   { id: 'depositMatch', team: 'finance', name: '입금 확인 → 미수 정리' },
   { id: 'orderRelay', team: 'kingsfood', name: '정기 주문 전달(우유)' },
@@ -21,11 +22,13 @@ export type AutoStates = Partial<Record<AutoJobId, boolean>>;
 
 /**
  * 할 일·회신 대기를 팀에 나누는 낱말. 순서가 중요하다(위에서 먼저 걸리면 그 팀):
- * 킹스푸드 → 돈(정산) → 투자 → 화물(물류) → 부업 → 조사 → 영업 → 생활.
+ * 킹스푸드 → 돈(정산) → 구매 → 투자 → 화물(물류) → 부업 → 조사 → 영업 → 생활.
+ * 구매는 돈 다음: '공급사 대금 송금'·'매입 부가세'는 정산팀, '매입 등록'·'재구매'·'명세표'는 구매팀. '킹스푸드 발주'는 킹스푸드팀.
  */
 const RULES: [TeamMemberId, RegExp][] = [
   ['kingsfood', /킹스푸드|kings\s*food|kf21|우유\s*주문/i],
   ['finance', /미수|입금|정산|청구|인보이스|invoice|영수증|환전|납부|대금|송금|세금|부가세|영세율/i],
+  ['purchasing', /매입|재구매|구매\s*(주기|단가|내역|기록|목록|팀|일정)|구매-|사입|(엠플러스|m\+)\s*(구매|매입|발주)|명세표|공급사|발주/i],
   ['invest', /코인|주식|xrp|btc|비트|pdax|매매|트레이딩|거래량|차트/i],
   ['logistics', /부킹|booking|항차|입고|출항|입항|통관|면장|배송|배차|트럭|truck|eta|컨테이너|\b\d{2}ft\b|frozen\d|dry\d|서류\s*마감|창고|픽업|수령|화물|선적|cbm|kg\b/i],
   ['content', /블로그|포스팅|쇼츠|shorts|유튜브|콘텐츠/i],

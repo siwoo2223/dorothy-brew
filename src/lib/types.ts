@@ -1,5 +1,6 @@
 import type { NoteSave } from './brainText';
 import type { MailCardState } from './mailCard';
+import type { SongjangInfo } from './songjang';
 
 export type Task = {
   id: string;
@@ -189,6 +190,8 @@ export type ChatTurn = {
   todoIds?: string[];
   /** 사용료 계기판: 이 답을 만든 사장님 말의 id(꾹 눌러 '이 답 비용'). 계기판 이후의 대화 답에만 있다. */
   costTurnId?: string;
+  /** 어느 대화방의 말인지(rooms.ts). 없으면 도로시 대화(main) — 예전 대화는 모두 main. */
+  room?: string;
 };
 
 /**
@@ -209,6 +212,8 @@ export type ChatDraft = (
   cat?: 'reply' | 'nudge' | 'dunning' | 'chat' | 'order' | 'notice';
   /** 2026-12-10 #224 - 답장 초안이면 상대가 보낸 원래 메시지(최근 몇 줄). 결재함 카드에 답장 위에 회색으로 보여 준다. 예전 초안엔 없음. */
   quote?: string;
+  /** 2026-12-15 송장방 박스 정리: 근거·확실도·후보(누르면 초안이 그 고객 답으로 바뀜). 송장방 초안에만 있다. */
+  songjang?: SongjangInfo;
 };
 
 /** 도로시가 만들어 보관하는 견적서·인보이스 등 문서. 거래처별로 다시 찾아볼 수 있다. */

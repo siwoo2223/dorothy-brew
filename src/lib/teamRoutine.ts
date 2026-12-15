@@ -66,6 +66,13 @@ export const ROUTINES: readonly Routine[] = [
     task: '매주: 품절 임박 품목, 유통기한 임박 품목.',
   },
   {
+    id: 'purchasing-weekly',
+    team: 'purchasing',
+    label: '재구매 점검',
+    when: { kind: 'weekly', weekday: 1, hour: 9 },
+    task: '매주 월 재구매 점검(purchase_insight로): 14일 안에 다시 살 때가 된 품목(다음 구매 예상일·근거), 품목마다 실을 항차 추천(마감·도착일), 지난번보다 단가가 10% 넘게 바뀐 품목(₩·₱ 따로). 매입 등록·발주·송금은 하지 않음.',
+  },
+  {
     id: 'life-morning',
     team: 'life',
     label: '아침 일정·할 일',

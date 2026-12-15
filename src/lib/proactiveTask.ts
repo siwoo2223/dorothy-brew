@@ -123,6 +123,18 @@ export async function runBackgroundJobs(): Promise<void> {
         await notifications.notifyNow('todo', { title: `📦 주인 문의 ${n}건 — 후보를 찾아 뒀어요`, body: first.slice(0, 180), url: '/', ai: false });
       }
     });
+    // 송장방 박스 정리: 한국지사 질문·입고 글 → 근거와 답 초안(보내기는 사장님이). 5분 간격, AI 안 씀.
+    await step('songjang', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sj: typeof import('./songjangTask') = require('./songjangTask');
+      const r = await sj.runSongjang(sj.incomingPost);
+      const n = (r?.cards ?? 0) + (r?.matched ?? 0);
+      if (n && !isQuiet()) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const notifications: typeof import('./notifications') = require('./notifications');
+        await notifications.notifyNow('todo', { title: `📦 송장방 답 초안 ${n}건`, body: (r?.first ?? '').slice(0, 180), url: '/', ai: false });
+      }
+    });
     // 약속 전 브리핑: 앞으로 36시간 캘린더 일정에 알림을 맞춘다(Claude 없이 이 폰 기록만 — 앱을 안 열어도 울리게).
     await step('meetingBriefs', async () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports

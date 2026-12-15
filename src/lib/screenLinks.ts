@@ -31,6 +31,7 @@ export const SCREENS = {
   links: '/links',
   rules: '/rules',
   team: '/team',
+  room: '/room',
 } as const;
 
 export type ScreenName = keyof typeof SCREENS;
@@ -57,6 +58,8 @@ export function screenHref(req: ScreenReq): ScreenHref | null {
   if (screen === 'customer') return code ? { pathname: SCREENS.customer, params: { name: code } } : null;
   // 거래처 연결: code가 있으면 그 거래처를 펼쳐서.
   if (screen === 'links') return code ? { pathname: SCREENS.links, params: { name: code } } : { pathname: SCREENS.links };
+  // 팀 대화방: code = 팀원 id(logistics 등). 없으면 비서 팀 화면.
+  if (screen === 'room') return code ? { pathname: SCREENS.room, params: { id: code } } : { pathname: SCREENS.team };
   // 주제별 대화: code가 있으면 그 이름의 폴더를 펼쳐서(없으면 폴더 목록).
   if (screen === 'topics') return { pathname: SCREENS.topics, params: { folder: code } };
   if (screen === 'shipments' && (code || status)) {
@@ -107,6 +110,7 @@ export const SCREEN_LABEL: Record<ScreenName, string> = {
   links: '거래처 연결',
   rules: '회사 규칙집',
   team: '비서 팀 기록',
+  room: '팀 대화방',
 };
 
 /** 오늘 브리핑 캐시를 쓸지: 오늘(마닐라 날짜) 만든 것이고 글이 있으면 그것, 아니면 null(새로 만든다). */

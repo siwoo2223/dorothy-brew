@@ -7,6 +7,7 @@ import { Markdown } from '../components/Markdown';
 import { LevelBar } from '../components/TeamLevel';
 import { TeamMascot } from '../components/TeamMascot';
 import { PIXEL_FONT } from '../lib/skins';
+import { teamUnread } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { DIVISIONS, toolTrail, type TeamMemberId } from '../lib/team';
 import { readTeamLog, type TeamRunEntry } from '../lib/teamLog';
@@ -23,7 +24,7 @@ const when = (iso: string) => {
 };
 
 /**
- * 비서 팀(/team): 팀장 도로시와 팀원 10명을 귀여운 캐릭터로. 캐릭터 표정·움직임이 지금 상태(일하는 중·할 일 있음·쉬는 중)를
+ * 비서 팀(/team): 팀장 도로시와 팀원 11명을 귀여운 캐릭터로. 캐릭터 표정·움직임이 지금 상태(일하는 중·할 일 있음·쉬는 중)를
  * 보여 주고, 캐릭터 아래 레벨 막대는 지금까지 한 일(teamLevel.ts, 팀장은 팀 전체 합). 누르면 그 팀 화면(/team-member?id=…)에서 하는 일·해야 할 일·할 수 있는 것·정기 업무·보고서를 본다.
  * 아래에는 최근 가동 기록(이 폰에만, 최근 20번). 팀원은 읽기·조사·초안만 한다(보내기·저장은 팀장이 확인 카드로).
  */
@@ -35,6 +36,7 @@ export default function Team() {
   const [levels, setLevels] = useState<Partial<Record<TeamMemberId, TeamLevel>>>({});
   const { state } = useStore();
   const { tasks, followups } = state;
+  const unread = teamUnread(state.rooms);
 
   useFocusEffect(
     useCallback(() => {
@@ -133,6 +135,18 @@ export default function Team() {
                       {routines.length ? <Stat label={`⏰ ${routines.filter((a) => a.on).length}/${routines.length}`} /> : null}
                       <Stat label={`📋 ${p.items.length}`} />
                     </View>
+                    {/* 팀 대화방: 이 팀원과 바로 이야기. 안 읽은 말이 있으면 수. */}
+                    <Pressable
+                      onPress={() => router.push({ pathname: '/room', params: { id: p.id } })}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${p.name} 대화방${unread[p.id] ? `, 안 읽은 말 ${unread[p.id]}개` : ''}`}
+                      style={({ pressed }) => [styles.talk, { backgroundColor: unread[p.id] ? look.color : t.card, borderColor: look.color, opacity: pressed ? 0.8 : 1 }]}
+                    >
+                      <Text style={{ color: unread[p.id] ? '#fff' : t.text, fontSize: 12, fontWeight: '800' }}>
+                        💬 대화{unread[p.id] ? ` ${unread[p.id]}` : ''}
+                      </Text>
+                    </Pressable>
                   </Pressable>
                 );
               })}
@@ -209,6 +223,7 @@ function Stat({ label }: { label: string }) {
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12, paddingBottom: 40 },
+  talk: { marginTop: 8, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 5 },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 22, borderWidth: 1.5, padding: 16 },
   dispatch: { borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
