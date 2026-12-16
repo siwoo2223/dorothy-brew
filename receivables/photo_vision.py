@@ -104,16 +104,27 @@ class PhotoVision:
         self.per_pass = per_pass
         self.next_at = clock() + 120
         self.pause_until = 0.0
+        # done: {사진 내용 해시: 처음 읽은 파일 이름}, names: 같은 내용이라 건너뛴 다른 파일 이름들.
+        # 2026-12-16 같은 사진이 여러 폴더에 있으면 해시 한 칸의 이름만 서로 덮어써서 두 파일이 번갈아
+        # '안 읽은 사진'으로 돌아왔다 → 맨 앞 10장이 계속 중복이라 12-09·12-10 사진까지 못 갔다. 이름을 따로 기억한다.
         try:
-            self.done: dict = json.loads(state_path.read_text(encoding="utf-8")).get("done") or {}
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+            self.done: dict = st.get("done") or {}
+            self.names: set = set(st.get("names") or [])
         except (OSError, ValueError):
             self.done = {}
+            self.names = set()
+
+    def done_names(self) -> set:
+        return set(self.done.values()) | self.names
 
     def _save(self) -> None:
         while len(self.done) > DONE_KEEP:
             self.done.pop(next(iter(self.done)))
+        names = sorted(self.names)[-DONE_KEEP * 2:]
+        self.names = set(names)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps({"done": self.done}, ensure_ascii=False), encoding="utf-8")
+        self.state_path.write_text(json.dumps({"done": self.done, "names": names}, ensure_ascii=False), encoding="utf-8")
 
     def maybe_run(self) -> int:
         if self.before:
@@ -134,8 +145,8 @@ class PhotoVision:
             return 0
 
     def run_once(self) -> int:
-        todo = self.pending(set(self.done.values()))
-        sent = found = 0
+        todo = self.pending(self.done_names())
+        sent = found = skipped = 0
         for room, path in todo[:self.per_pass]:
             if self.idle_seconds() < IDLE_NEED:
                 break
@@ -143,13 +154,15 @@ class PhotoVision:
                 digest = file_hash(path)
             except OSError:
                 continue
-            if digest in self.done:
-                self.done[digest] = path.stem
+            if digest in self.done:  # 같은 내용의 사진을 이미 읽음 - 이 파일 이름도 끝난 것으로
+                self.names.add(path.stem)
+                skipped += 1
                 continue
             try:
                 b64, mime = self.encode(path)
             except Exception:  # 깨진 사진 - 건너뜀
                 self.done[digest] = path.stem
+                skipped += 1
                 continue
             item = {"room": room, "id": path.stem[:100], "sent_at": songjang_ocr.photo_time(path) or "", "mime": mime, "image": b64}
             r = self.api.photo_read(item) or {}
@@ -168,7 +181,8 @@ class PhotoVision:
                     self.log(f"📷 {self.label}: Leo-Brain 에 적지 못함({type(exc).__name__})")
             sent += 1
             found += int(r.get("tracking", 0) or 0)
-        if sent:
+        if sent or skipped:
             self._save()
+        if sent:
             self.log(f"📷 {self.label} {sent}장 읽음(Claude): 송장번호 {found}개")
         return sent
