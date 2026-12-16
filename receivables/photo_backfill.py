@@ -98,4 +98,5 @@ def make(api, log: Callable[[str], None], idle_seconds: Callable[[], float]):
     def _pending(done_names: set) -> list:
         return backfill_todo(raw, done_names, dt.date.today())
 
-    return photo_vision.PhotoVision(api, log, idle_seconds, _pending, STATE_FILE, "지난 고객방 사진")
+    # PC 를 안 쓸 때 20초마다 10장(약 30장/분) - 8일치 수백 장을 한두 시간 안에. 사이트 하루 한도가 넘으면 1시간 쉰다.
+    return photo_vision.PhotoVision(api, log, idle_seconds, _pending, STATE_FILE, "지난 고객방 사진", every=20, per_pass=10)
