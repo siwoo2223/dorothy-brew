@@ -108,15 +108,21 @@ async function makePdf(title: string, markdown: string): Promise<string> {
 
 // ───────────────────────── Excel (SheetJS) ─────────────────────────
 
-async function makeExcel(title: string, headers: string[], rows: string[][]): Promise<string> {
+type ExcelSheet = { name: string; headers: string[]; rows: (string | number)[][] };
+
+async function makeExcel(title: string, sheets: ExcelSheet[]): Promise<string> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const XLSX = require('xlsx');
-  const aoa = [headers, ...rows];
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  // Reasonable column widths from the longest cell in each column.
-  ws['!cols'] = headers.map((_, c) => ({ wch: Math.min(40, Math.max(10, ...aoa.map((r) => String(r[c] ?? '').length + 2))) }));
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, (title || 'Sheet1').slice(0, 28));
+  for (const { name, headers, rows } of sheets) {
+    const aoa = [headers, ...rows];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    // Reasonable column widths from the longest cell in each column.
+    ws['!cols'] = headers.map((_, c) => ({ wch: Math.min(40, Math.max(10, ...aoa.map((r) => String(r[c] ?? '').length + 2))) }));
+    // 시트가 여러 장인 파일(구매 목록 등)은 머리글에 거르기 단추를 단다.
+    if (sheets.length > 1 && rows.length > 1) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: headers.length - 1 } }) };
+    XLSX.utils.book_append_sheet(wb, ws, (name || 'Sheet1').slice(0, 28));
+  }
   const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
   const dest = (FS.cacheDirectory ?? '') + encodeURIComponent(safeName(title, 'xlsx'));
   await FS.writeAsStringAsync(dest, base64, { encoding: FS.EncodingType.Base64 });
@@ -197,14 +203,17 @@ type FileInput = {
   content?: string;
   headers?: string[];
   rows?: string[][];
+  /** 시트 여러 장(있으면 headers·rows 대신). */
+  sheets?: ExcelSheet[];
 };
 
 /** Builds the requested file in the cache folder. `content` is Markdown (pdf/word); `headers`/`rows` the table (excel). */
 async function buildFile(input: FileInput): Promise<{ uri: string; name: string }> {
   const title = (input.title || '도로시 문서').trim();
   if (input.format === 'excel') {
+    if (input.sheets?.length) return { uri: await makeExcel(title, input.sheets), name: safeName(title, 'xlsx') };
     if (!input.headers?.length) throw new Error('엑셀을 만들려면 표의 머리글(headers)과 행(rows)이 필요해요.');
-    return { uri: await makeExcel(title, input.headers, input.rows ?? []), name: safeName(title, 'xlsx') };
+    return { uri: await makeExcel(title, [{ name: title, headers: input.headers, rows: input.rows ?? [] }]), name: safeName(title, 'xlsx') };
   }
   if (input.format === 'word') return { uri: await makeWord(title, input.content ?? ''), name: safeName(title, 'docx') };
   return { uri: await makePdf(title, input.content ?? ''), name: safeName(title, 'pdf') };

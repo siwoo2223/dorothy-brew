@@ -2,7 +2,8 @@
 // 순수 함수만 — 저장(actions.addDocument)·파일 만들기(documents.ts)는 부르는 쪽에서. 테스트에서 바로 부른다.
 import type { SavedDoc } from './types';
 
-export type ReportDocInput = Omit<SavedDoc, 'id' | 'createdAt'>;
+/** id가 있으면 보관함에서 같은 id의 문서를 바꾼다(매일 갱신하는 파일). */
+export type ReportDocInput = Omit<SavedDoc, 'id' | 'createdAt'> & { id?: string };
 
 const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
 const isSep = (l: string) => /^\s*\|?[\s:|-]+\|?\s*$/.test(l) && l.includes('-');

@@ -233,6 +233,8 @@ export type SavedDoc = {
   /** excel 표 머리글·행. */
   headers?: string[];
   rows?: string[][];
+  /** 엑셀 시트가 여러 장일 때(있으면 headers·rows 대신 이걸로 파일을 만든다). 숫자는 숫자로 들어간다. */
+  sheets?: { name: string; headers: string[]; rows: (string | number)[][] }[];
 };
 
 /**

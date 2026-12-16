@@ -1162,9 +1162,10 @@ function useStoreValue() {
       },
 
       // ── 견적서·인보이스 보관함 ──
-      addDocument(input: Omit<SavedDoc, 'id' | 'createdAt'>): SavedDoc {
-        const doc: SavedDoc = { id: newId(), createdAt: new Date().toISOString(), ...input };
-        update('documents', [doc, ...ref.current.documents].slice(0, 500));
+      /** id를 주면(매일 새로 만드는 파일) 같은 id의 옛 문서를 바꾼다 — 하나만 남고, 옛 링크도 최신을 연다. */
+      addDocument(input: Omit<SavedDoc, 'id' | 'createdAt'> & { id?: string }): SavedDoc {
+        const doc: SavedDoc = { ...input, id: input.id ?? newId(), createdAt: new Date().toISOString() };
+        update('documents', [doc, ...ref.current.documents.filter((d) => d.id !== doc.id)].slice(0, 500));
         return doc;
       },
       deleteDocument(id: string) {
