@@ -87,7 +87,8 @@ class PhotoVision:
     def __init__(self, api, log: Callable[[str], None], idle_seconds: Callable[[], float],
                  pending: Callable[[set], list], state_path: Path, label: str,
                  encode: Callable[[Path], tuple[str, str]] = encode_photo, clock: Callable[[], float] = time.time,
-                 before: Callable[[], None] | None = None, brain_dir: Callable[[], Path | None] = brain_photo_dir):
+                 before: Callable[[], None] | None = None, brain_dir: Callable[[], Path | None] = brain_photo_dir,
+                 every: int = EVERY, per_pass: int = MAX_PER_PASS):
         self.api = api
         self.log = log
         self.idle_seconds = idle_seconds
@@ -98,6 +99,8 @@ class PhotoVision:
         self.clock = clock
         self.before = before  # 읽기 전에 할 일(서랍에서 새 사진 받기, 오래된 사진 지우기)
         self.brain_dir = brain_dir
+        self.every = every  # 2026-12-16 지난 사진은 Leo "지금 컴퓨터 안 쓰고 있으니까 8일 정도 다 훑어봐 줘" → 더 빠르게
+        self.per_pass = per_pass
         self.next_at = clock() + 120
         self.pause_until = 0.0
         try:
@@ -120,7 +123,7 @@ class PhotoVision:
         now = self.clock()
         if now < self.next_at or now < self.pause_until:
             return 0
-        self.next_at = now + EVERY
+        self.next_at = now + self.every
         if self.idle_seconds() < IDLE_NEED:
             return 0
         try:
@@ -132,7 +135,7 @@ class PhotoVision:
     def run_once(self) -> int:
         todo = self.pending(set(self.done.values()))
         sent = found = 0
-        for room, path in todo[:MAX_PER_PASS]:
+        for room, path in todo[:self.per_pass]:
             if self.idle_seconds() < IDLE_NEED:
                 break
             try:
