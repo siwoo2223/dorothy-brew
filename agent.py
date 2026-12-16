@@ -22,10 +22,10 @@ from dotenv import load_dotenv  # noqa: E402
 from receivables import (  # noqa: E402
     control, envfile, file_watch, kakao_inbox, lalamove, night_read, viber_inbox, self_update, user_activity)
 from receivables import (  # noqa: E402
-    customer_photos, forwarder_invoice, kf_knowledge, reqlog_upload, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
+    customer_photos, forwarder_invoice, kf_knowledge, photo_backfill, reqlog_upload, log_shipper, pc_remote, room_photo, songjang_ocr, viber_files)
 from receivables.site_agent import Agent, SiteAPI, SiteError, windows_extract_names, windows_sender  # noqa: E402
 
-VERSION = "2026-12-16c"
+VERSION = "2026-12-16d"
 UPDATE_CHECK_SECONDS = 3600  # 새 버전 확인 간격
 LALAMOVE_CHECK_SECONDS = 900  # 라라무브 배송 완료 확인 간격(15분)
 INBOX_CHECK_SECONDS = 180  # 카톡 새 메시지 확인 간격(3분)
@@ -204,6 +204,7 @@ def main(argv: list[str]) -> int:
     # 2026-12-16 밤 전체 읽기 날짜 파일(정확한 글·보낸 사람) 최근 30일 → 사이트 고객 요청·송장 장부
     _kdir, _vdir = night_read.brain_dirs()
     reqlog = reqlog_upload.ReqlogUploader(api, log, _kdir) if _kdir else None
+    old_photos = photo_backfill.make(api, log, user_activity.idle_seconds)  # 2026-12-16 지난 30일 KF 방 사진 속 송장
     # 2026-12-14 정해 둔 방(기본 KF - KINGS FOOD, 월요일)의 새 사진을 낮에 서랍에서 받아 Leo-Brain 에(도로시 주문 전달용)
     photos = room_photo.RoomPhotoWatcher(log, user_activity.idle_seconds, user_activity.last_input_tick)
     # 2026-12-15 기나대표방 등에 올라온 포워더 인보이스 파일의 BL 번호를 읽어 사이트로(항차에 연결해 보여 주기만, 결제 없음)
@@ -261,6 +262,8 @@ def main(argv: list[str]) -> int:
                 songjang.maybe_run()  # 송장방 사진 받기 + 쉬는 틈에 글자 읽기(한 번에 3장까지)
                 if reqlog:
                     reqlog.maybe_run()  # 밤 전체 읽기 대화 → 요청·송장 장부(30분마다 새 날짜 파일만)
+                if old_photos:
+                    old_photos.maybe_run()  # 지난 30일 KF 방 사진 글자 읽기(PC 를 안 쓸 때 3장씩)
                 if cust_photo:
                     cust_photo[2].maybe_run()  # 고객방 사진 송장 받기 + 읽기(사진이 새로 온 방만, PC 를 안 쓸 때)
             # 라라무브 배송 완료 확인(보내는 일이 없을 때, 15분마다)
