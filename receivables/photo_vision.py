@@ -24,7 +24,8 @@ from typing import Callable
 from . import songjang_ocr
 
 EVERY = 60
-IDLE_NEED = 90
+IDLE_NEED = 0  # 2026-12-16 사진 읽기는 마우스·키보드를 안 쓰고(파일 읽기+사이트 전송) 가벼워서 PC 를 쓰는 중에도 한다.
+              # 90초 기다리게 했더니 사무실에서 PC 를 계속 쓰면 하루 종일 멈춤(Leo "지금 진행 해줄 수 있어?").
 MAX_PER_PASS = 3
 MAX_SIDE = 1568
 DONE_KEEP = 5000
