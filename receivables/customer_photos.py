@@ -59,6 +59,8 @@ def want_room(room: str, members: int, skip: list[str]) -> bool:
         return False
     if members > BIG_ROOM:
         return False
+    if "kf" not in r.lower():  # 2026-12-16 사장님: 고객방은 "KF - …" 이거나 방 이름에 KF 가 들어가 있다
+        return False
     low = r.lower()
     return not any(s.lower() == low or (s == "송장방" and "송장방" in r) for s in skip)
 
