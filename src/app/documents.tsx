@@ -62,7 +62,7 @@ export default function Documents() {
     try {
       await createAndOpenFile(
         format === 'excel'
-          ? { format, title: d.title, headers: d.headers, rows: d.rows }
+          ? { format, title: d.title, headers: d.headers, rows: d.rows, sheets: d.sheets }
           : { format, title: d.title, content: d.content ?? (d.headers?.length ? [d.headers, ...(d.rows ?? [])].map((r) => `| ${r.join(' | ')} |`).join('\n') : '') },
       );
     } catch (e) {

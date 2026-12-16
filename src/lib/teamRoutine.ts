@@ -10,7 +10,15 @@ export type RoutineWhen =
   | { kind: 'weekly'; weekday: number; hour: number }
   | { kind: 'monthEnd'; hour: number };
 
-export type Routine = { id: string; team: TeamMemberId; label: string; when: RoutineWhen; task: string };
+export type Routine = {
+  id: string;
+  team: TeamMemberId;
+  label: string;
+  when: RoutineWhen;
+  task: string;
+  /** 있으면 AI 팀원을 부르지 않고 코드가 파일을 만든다(사용료 없음, 숫자를 옮겨 적지 않음). */
+  file?: 'purchaseList';
+};
 
 const MON_SAT = [1, 2, 3, 4, 5, 6] as const;
 
@@ -71,6 +79,14 @@ export const ROUTINES: readonly Routine[] = [
     label: '재구매 점검',
     when: { kind: 'weekly', weekday: 1, hour: 9 },
     task: '매주 월 재구매 점검(purchase_insight로): 14일 안에 다시 살 때가 된 품목(다음 구매 예상일·근거), 품목마다 실을 항차 추천(마감·도착일), 지난번보다 단가가 10% 넘게 바뀐 품목(₩·₱ 따로). 매입 등록·발주·송금은 하지 않음.',
+  },
+  {
+    id: 'purchasing-daily',
+    team: 'purchasing',
+    label: '구매 목록·주기 파일',
+    when: { kind: 'daily', hour: 8 },
+    task: '매일 아침: 회사 장부의 매입을 새로 읽어 구매 목록(구매일·수량·항차·구매가·물류비·판매가)과 구매 주기를 엑셀로 만들어 이 방에 올린다.',
+    file: 'purchaseList',
   },
   {
     id: 'life-morning',
@@ -167,7 +183,7 @@ export function routineTurnText(r: Routine, emoji: string, teamName: string, ok:
   return [
     `📋 ${emoji} ${teamName} · ${r.label} (${whenLabel(r.when)} 정기 업무)`,
     '',
-    ok ? cut || '(빈 보고서)' : `이번엔 못 했어요: ${cut}. 다음 정기 시간에 다시 해요.`,
+    ok ? cut || '(빈 보고서)' : `이번엔 못 했어요: ${cut}. ${r.file ? '앱을 다시 열면 또 해 봐요' : '다음 정기 시간에 다시 해요'}.`,
     '',
     '[비서 팀 보기](dorothy:/team)',
   ].join('\n');
