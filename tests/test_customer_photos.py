@@ -15,34 +15,36 @@ def test_photo_preview():
 
 
 def test_want_room():
-    skip = cp.parse_skip("KF ABC 거래처;  ")
-    assert cp.want_room("KF x 다래정", 2, skip)
+    skip = cp.parse_skip("KF - ABC 거래처;  ")
+    assert cp.want_room("KF - 다래정", 2, skip) and cp.want_room("KF-보리마카티", 2, skip)
     assert not cp.want_room("송장방", 5, skip)
     assert not cp.want_room("한국 송장방", 5, skip)
     assert not cp.want_room("MANILA OFFICE", 9, skip)
     assert not cp.want_room("manila office", 9, skip)
     assert not cp.want_room("KF - KINGS FOOD", 3, skip)
-    assert not cp.want_room("KF ABC 거래처", 2, skip)
+    assert not cp.want_room("KF - ABC 거래처", 2, skip)
     assert not cp.want_room("[바이버] Juan", 0, skip)
     assert not cp.want_room("필리핀 교민 장터", 650, skip)
     assert cp.want_room("KF - 하나식품", 3, skip)
     assert not cp.want_room("김철수", 2, skip)  # 이름에 KF 없음
+    assert not cp.want_room("KF x Bigblue", 2, skip) and not cp.want_room("KF 손팀장", 2, skip)
+    assert not cp.want_room("Jacob KIM, KF 손팀장, KF 마진석부장", 9, skip)
 
 
 def test_queue(tmp_path):
     now = [1000.0]
     q = cp.RoomQueue(tmp_path / "q.json", clock=lambda: now[0])
-    rows = [ChatRow(room="KF x 다래정", preview="사진 2장"), ChatRow(room="KF x 다래정", preview="사진"),
-            ChatRow(room="송장방", preview="사진"), ChatRow(room="KF x 조선치킨", preview="주소 바꿔 주세요"),
-            ChatRow(room="KF x 하나", preview="Photo")]
+    rows = [ChatRow(room="KF - 다래정", preview="사진 2장"), ChatRow(room="KF - 다래정", preview="사진"),
+            ChatRow(room="송장방", preview="사진"), ChatRow(room="KF - 조선치킨", preview="주소 바꿔 주세요"),
+            ChatRow(room="KF - 하나", preview="Photo")]
     assert cp.note_rows(q, rows, cp.parse_skip(None)) == 3
-    assert q.take(5) == ["KF x 다래정", "KF x 하나"]
-    q.done("KF x 다래정")
+    assert q.take(5) == ["KF - 다래정", "KF - 하나"]
+    q.done("KF - 다래정")
     q.save()
-    assert q.take(5) == ["KF x 하나"]
-    assert q.recent_rooms() == ["KF x 다래정"]
+    assert q.take(5) == ["KF - 하나"]
+    assert q.recent_rooms() == ["KF - 다래정"]
     q2 = cp.RoomQueue(tmp_path / "q.json", clock=lambda: now[0])  # 저장 → 다시 읽기
-    assert q2.take(5) == ["KF x 하나"]
+    assert q2.take(5) == ["KF - 하나"]
     now[0] += cp.QUEUE_HOURS * 3600 + 1
     assert q.take(5) == []  # 하루 넘게 못 받은 방은 버림
     now[0] += cp.KEEP_DAYS * 86400
