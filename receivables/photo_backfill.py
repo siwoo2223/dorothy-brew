@@ -7,7 +7,7 @@ Leo: "아마 사진을 인식을 안 해서 3개밖에 없다고 하는 거 아�
     KakaoTalk_YYYYMMDD_HHMMSS*.jpg|png. 이름의 시각 = 보낸 시각(이 PC 시계). 다만 어느 방 사진인지는 파일에 없다.
   - 방 찾기: 같은 날 밤 전체 읽기 대화(raw/카카오톡/_대화/YYYY-MM-DD.md, 정확함)에서 '사진'·'사진 3장' 줄의 방·시각을 모아
     사진 시각과 같은 분(앞뒤 1분)에 사진을 올린 방이 이름에 KF 가 들어간 방 하나뿐일 때만 그 방으로 본다(애매하면 읽지 않음).
-  - 읽기: 송장방과 같은 글자 인식(songjang_ocr), 송장번호가 나온 사진만 action=inbox_photos 로 → 사이트가 장부에 '사진 속 송장'으로.
+  - 읽기: 사이트(Claude)가 사진을 보고 무엇인지·송장번호를 장부에(photo_vision, action=photo_read). 송장 없는 사진도 '사진 기록'으로.
   - PC 를 안 쓸 때만, 한 번에 3장씩. 다 읽은 사진은 logs/photo_backfill.json 에 기억. 끄기: .env KF_PHOTO_BACKFILL=0.
 순수 함수(photo_minutes, match_room)는 tests/test_photo_backfill.py.
 """
@@ -91,11 +91,11 @@ def make(api, log: Callable[[str], None], idle_seconds: Callable[[], float]):
     if os.getenv("KF_PHOTO_BACKFILL", "1").strip() in ("0", "off", "false"):
         return None
 
-    class _Backfill(songjang_ocr.SongjangOcr):
-        label = "지난 고객방 사진"
+    from . import photo_vision
+    from .file_watch import BRAIN_RAW
+    raw = Path(os.getenv("KF_BRAIN_RAW_DIR") or BRAIN_RAW)
 
-        def pending(self) -> list[tuple[str, Path]]:
-            return backfill_todo(self._raw(), set(self.state.done.values()), self.now().date())
+    def _pending(done_names: set) -> list:
+        return backfill_todo(raw, done_names, dt.date.today())
 
-    return _Backfill(api, log, idle_seconds, photos=None, state_path=STATE_FILE, rooms=["(지난 KF 방 사진)"],
-                     accept=lambda fields, _text: bool(fields.get("tracking_nos")))
+    return photo_vision.PhotoVision(api, log, idle_seconds, _pending, STATE_FILE, "지난 고객방 사진")

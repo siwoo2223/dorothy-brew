@@ -124,6 +124,10 @@ class SiteAPI:
             return {}
         return self._post({"action": "inbox_photos", "items": items[:20]})
 
+    def photo_read(self, item: dict) -> dict:
+        """2026-12-16 - KF 고객방 사진 한 장을 사이트로(Claude 가 보고 장부에). photo_vision. 반환 {ok, added, tracking, skipped?}"""
+        return self._post({"action": "photo_read", "item": item})
+
     def reqlog_messages(self, items: list[dict]) -> dict:
         """2026-12-16 - 밤 전체 읽기 대화(정확한 보낸 사람·글)를 고객 요청·송장 장부로(reqlog_upload). 반환 {added}."""
         if not items:

@@ -7,8 +7,7 @@ Leo 요청: "사진으로 된 송장도 모으게 만들어줘" - 고객 요청�
      송장방·KF - KINGS FOOD(따로 받음)·직원방(MANILA OFFICE)·.env KF_CUSTOMER_PHOTO_SKIP 은 뺀다. 300명 넘는 단체방(광고방)도 뺀다.
   2) 받기: 방 사진 받기(room_photo)와 같은 '채팅방 서랍' 방식(방 창을 열지 않아 '1' 이 안 지워짐). 방마다 최근 사진 몇 장만.
      받은 사진은 Leo-Brain 이 아니라 이 PC 의 logs/customer_photos 에만 두고, 3일 지나면 지운다(고객 사진이라 밖으로 안 내보냄).
-  3) 읽기: 송장방과 같은 글자 인식(songjang_ocr). 송장번호가 나온 사진만 사이트 kakao_agent.php action=inbox_photos 로 올린다
-     → 사이트가 고객방 사진이면 장부(kf_request_log)에 '사진 속 송장'으로 남긴다. 송장번호 없는 사진(물건·주문표 등)은 안 보낸다.
+  3) 읽기: 2026-12-16 부터 사이트(Claude)가 사진을 보고 무엇인지·송장번호를 장부에 남긴다(photo_vision, action=photo_read).
   PC 를 안 쓸 때만, 매일 07:00-21:00(.env KF_CUSTOMER_PHOTO_HOURS), 한 번에 방 MAX_ROOMS 개까지. .env KF_CUSTOMER_PHOTO=0 이면 끔.
 순수 함수(is_photo_preview, want_room)는 tests/test_customer_photos.py.
 """
@@ -166,17 +165,17 @@ def make(api, log: Callable[[str], None], idle_seconds: Callable[[], float], inp
                        raw_dir=LOCAL_DIR)
     watcher.rooms = ["(사진 온 방)"]  # due() 가 '방 없음'으로 꺼지지 않게. 실제 방은 run_once 에서 줄에서 꺼낸다.
 
-    class _Ocr(songjang_ocr.SongjangOcr):
-        label = "고객방 사진"
+    # 2026-12-16 Leo "사진은 사진이라고 나오면 안 돼" → Windows 글자 인식 대신 사이트(Claude)가 사진을 보고 읽는다(photo_vision)
+    from . import photo_vision
 
-        def folders(self) -> dict[str, Path]:
-            from .room_photo import dest_for
-            return {room: dest_for(LOCAL_DIR, room) for room in queue.recent_rooms()}
+    def _pending(done_names: set) -> list:
+        from .room_photo import dest_for
+        folders = {room: dest_for(LOCAL_DIR, room) for room in queue.recent_rooms()}
+        return songjang_ocr.pending_photos(folders, {k: k for k in done_names}, dt.datetime.now(), max_age_days=KEEP_DAYS)
 
-        def maybe_run(self) -> int:
-            prune_local(LOCAL_DIR, time.time())
-            return super().maybe_run()
+    def _before() -> None:
+        watcher.maybe_run()  # 서랍에서 새 사진 받기(자기 시간표·쉬는 중 확인은 room_photo 가 한다)
+        prune_local(LOCAL_DIR, time.time())
 
-    ocr = _Ocr(api, log, idle_seconds, photos=watcher, state_path=OCR_STATE_FILE, raw_dir=LOCAL_DIR, rooms=["(사진 온 방)"],
-               accept=lambda fields, _text: bool(fields.get("tracking_nos")))
+    ocr = photo_vision.PhotoVision(api, log, idle_seconds, _pending, OCR_STATE_FILE, "고객방 사진", before=_before)
     return queue, skip, ocr
