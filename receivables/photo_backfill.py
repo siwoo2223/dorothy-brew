@@ -48,8 +48,15 @@ def match_room(sent_at: str, minutes: dict[str, set[str]]) -> str | None:
     return next(iter(rooms)) if len(rooms) == 1 else None
 
 
-def backfill_todo(raw: Path, done_names: set[str], today: dt.date, days: int = DAYS) -> list[tuple[str, Path]]:
-    """[(방, 사진)] 아직 안 읽은 지난 사진 중 방을 확실히 아는 것, 새것부터."""
+def backfill_todo(raw: Path, done_names: set[str], today: dt.date, days: int = DAYS,
+                  stats: dict | None = None) -> list[tuple[str, Path]]:
+    """[(방, 사진)] 아직 안 읽은 지난 사진 중 방을 확실히 아는 것, 새것부터.
+    stats 를 주면 보낸 날짜별로 {사진, 이미읽음, 대화파일없음, 방못찾음, 읽을것} 수와 폴더 오류를 채운다(원인 찾기용)."""
+    st = stats if stats is not None else {}
+
+    def bump(day: str, key: str) -> None:
+        st.setdefault(day, {}).setdefault(key, 0)
+        st[day][key] += 1
     files_root = raw / "카카오톡" / "_파일"
     talk_root = raw / "카카오톡" / "_대화"
     if not files_root.is_dir():
@@ -64,8 +71,16 @@ def backfill_todo(raw: Path, done_names: set[str], today: dt.date, days: int = D
             continue
         if not folder.is_dir() or fday < lo:
             continue
-        for p in folder.iterdir():
-            if not p.is_file() or p.suffix.lower() not in IMAGE_SUFFIXES or p.stem in done_names:
+        try:
+            entries = list(folder.iterdir())
+        except OSError as exc:
+            st.setdefault("_오류", []).append(f"{folder.name}: {type(exc).__name__}")
+            continue
+        for p in entries:
+            try:
+                if not p.is_file() or p.suffix.lower() not in IMAGE_SUFFIXES:
+                    continue
+            except OSError:
                 continue
             sent = songjang_ocr.photo_time(p)
             if not sent:
@@ -73,17 +88,41 @@ def backfill_todo(raw: Path, done_names: set[str], today: dt.date, days: int = D
             day = dt.date.fromisoformat(sent[:10])
             if day < lo:
                 continue
+            k = day.isoformat()[5:]
+            bump(k, "사진")
+            if p.stem in done_names:
+                bump(k, "이미읽음")
+                continue
             if day not in minutes_cache:
                 f = talk_root / f"{day.isoformat()}.md"
                 try:
-                    minutes_cache[day] = photo_minutes(f.read_text(encoding="utf-8", errors="replace"), day) if f.is_file() else {}
-                except OSError:
-                    minutes_cache[day] = {}
-            room = match_room(sent, minutes_cache[day])
+                    minutes_cache[day] = photo_minutes(f.read_text(encoding="utf-8", errors="replace"), day) if f.is_file() else None
+                except OSError as exc:
+                    st.setdefault("_오류", []).append(f"_대화/{day}: {type(exc).__name__}")
+                    minutes_cache[day] = None
+            mins = minutes_cache[day]
+            if mins is None:
+                bump(k, "대화파일없음")
+                continue
+            room = match_room(sent, mins)
             if room:
+                bump(k, "읽을것")
                 out.append((sent, room, p))
+            else:
+                bump(k, "방못찾음")
     out.sort(key=lambda x: x[0], reverse=True)
     return [(room, p) for _s, room, p in out]
+
+
+def summarize(stats: dict, raw: Path) -> str:
+    """backfill_todo stats → '12-10 사진148 이미읽음0 방못찾음3 읽을것145 | …' (새 날짜부터)."""
+    parts = []
+    for day in sorted((k for k in stats if not k.startswith("_")), reverse=True):
+        c = stats[day]
+        parts.append(day + " " + " ".join(f"{k}{v}" for k, v in c.items()))
+    if stats.get("_오류"):
+        parts.append("오류 " + ", ".join(stats["_오류"][:5]))
+    return (" | ".join(parts) or f"사진 없음({raw / '카카오톡' / '_파일'})")[:900]
 
 
 def make(api, log: Callable[[str], None], idle_seconds: Callable[[], float]):
@@ -95,8 +134,17 @@ def make(api, log: Callable[[str], None], idle_seconds: Callable[[], float]):
     from .file_watch import BRAIN_RAW
     raw = Path(os.getenv("KF_BRAIN_RAW_DIR") or BRAIN_RAW)
 
+    last_report = [0.0]
+
     def _pending(done_names: set) -> list:
-        return backfill_todo(raw, done_names, dt.date.today())
+        stats: dict = {}
+        todo = backfill_todo(raw, done_names, dt.date.today(), stats=stats)
+        # 2026-12-16 12-09~12-12 사진이 목록에 안 들어오는 원인 찾기 - 1시간에 한 번 날짜별 수를 기록에 남긴다
+        import time as _t
+        if _t.time() - last_report[0] >= 3600:
+            last_report[0] = _t.time()
+            log("📷 지난 고객방 사진 찾기: " + summarize(stats, raw))
+        return todo
 
     # PC 를 안 쓸 때 20초마다 10장(약 30장/분) - 8일치 수백 장을 한두 시간 안에. 사이트 하루 한도가 넘으면 1시간 쉰다.
     return photo_vision.PhotoVision(api, log, idle_seconds, _pending, STATE_FILE, "지난 고객방 사진", every=20, per_pass=10)

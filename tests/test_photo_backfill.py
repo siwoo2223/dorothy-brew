@@ -60,3 +60,19 @@ def test_backfill_todo(tmp_path):
                                               ("KF - 한우촌 (앙헬레스)", "KakaoTalk_20261210_164100123.jpg")]
     done = {"KakaoTalk_20261210_180000000"}
     assert len(pb.backfill_todo(tmp_path, done, dt.date(2026, 12, 16))) == 1
+
+
+def test_backfill_stats(tmp_path):
+    files = tmp_path / "카카오톡" / "_파일" / "2026-12-15"
+    files.mkdir(parents=True)
+    (files / "KakaoTalk_20261214_190034816.jpg").write_bytes(b"x")
+    (files / "KakaoTalk_20261212_120515123.jpg").write_bytes(b"x")
+    talk = tmp_path / "카카오톡" / "_대화"
+    talk.mkdir(parents=True)
+    (talk / "2026-12-14.md").write_text("## KF - HARRY\n\n```\n[HARRY] [오후 7:00] 사진\n```\n", encoding="utf-8")
+    stats = {}
+    todo = pb.backfill_todo(tmp_path, set(), dt.date(2026, 12, 16), stats=stats)
+    assert len(todo) == 1
+    assert stats["12-14"]["읽을것"] == 1 and stats["12-12"]["대화파일없음"] == 1
+    s = pb.summarize(stats, tmp_path)
+    assert s.startswith("12-14 사진1") and "12-12 사진1 대화파일없음1" in s
