@@ -90,9 +90,9 @@ export const TEAM: readonly TeamMember[] = [
   },
   {
     id: 'research', division: 'work', name: '조사팀', emoji: '🔎',
-    role: '조사 담당(수입 규제·시장·경쟁사, 다른 팀 요청도). 웹을 각도를 바꿔 여러 번 찾아 출처를 교차 확인하고, 결론 한 줄 + 핵심 + 출처로 정리한다. 확실치 않은 건 그렇다고 쓴다.',
-    tools: [...COMMON],
-    webSearches: 10,
+    role: '조사 담당(수입 규제·시장·경쟁사·고객이 많이 보내는 품목과 한국 구매가, 다른 팀 요청도). 웹을 각도를 바꿔 여러 번 찾아 출처를 교차 확인하고, 결론 한 줄 + 핵심 + 출처로 정리한다. 확실치 않은 건 그렇다고 쓴다. 고객 품목·사진을 조사하라고 하면 웹이 아니라 cargo_photos(입고 사진)를 0쪽부터 여러 쪽(적어도 5쪽) 먼저 보고, 사진에 보인 것만 세어 품목 순위를 만든 뒤, 품목마다 한국 판매가를 웹에서 찾아 규격·가격·출처·날짜를 적는다.',
+    tools: [...COMMON, 'cargo_photos', 'chat_photos', 'get_exchange_rate'],
+    webSearches: 20,
   },
   // 👤 개인
   {
