@@ -468,6 +468,10 @@ class SongjangOcr:
         env = os.getenv("KF_BRAIN_RAW_DIR")
         return Path(env) if env else BRAIN_RAW
 
+    def pending(self) -> list[tuple[str, Path]]:
+        """[(방, 사진)] 읽을 차례(새것부터). 2026-12-16 photo_backfill 이 방이 섞인 폴더용으로 바꿔 쓴다."""
+        return pending_photos(self.folders(), self.state.done, self.now())
+
     def folders(self) -> dict[str, Path]:
         from .room_photo import dest_for
         return {room: dest_for(self._raw(), room) for room in self.rooms}
@@ -499,7 +503,7 @@ class SongjangOcr:
     def run_once(self) -> int:
         if self.clock() < self.ocr_off_until or self.idle_seconds() < IDLE_NEED:
             return 0
-        todo = pending_photos(self.folders(), self.state.done, self.now())
+        todo = self.pending()
         if not todo:
             return 0
         try:
