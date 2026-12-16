@@ -50,17 +50,21 @@ def test_quota_pauses(tmp_path):
     assert v.pause_until > now[0]
 
 
-def test_busy_pc_skips(tmp_path):
+def test_busy_pc_still_reads(tmp_path):
+    """사진 읽기는 화면을 안 만지므로 PC 를 쓰는 중에도 한다(2026-12-16)."""
     todo = _mk(tmp_path, ["a.jpg"])
+    sent = []
 
     class Api:
         def photo_read(self, item):
-            raise AssertionError("PC 를 쓰는 중에는 보내면 안 됨")
+            sent.append(item["id"])
+            return {"ok": True, "tracking": 0, "kind": "기타", "summary": ""}
 
     now = [10_000.0]
     v = pv.PhotoVision(Api(), lambda m: None, lambda: 5, lambda done: todo, tmp_path / "s.json", "x",
-                       encode=lambda p: ("QUJD", "image/jpeg"), clock=lambda: now[0])
-    assert v.maybe_run() == 0
+                       encode=lambda p: ("QUJD", "image/jpeg"), clock=lambda: now[0], brain_dir=lambda: tmp_path / "brain")
+    now[0] += 10_000
+    assert v.maybe_run() == 1 and sent == ["a"]
 
 
 def test_brain_line():
