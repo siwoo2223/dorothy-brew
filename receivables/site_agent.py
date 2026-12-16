@@ -124,6 +124,12 @@ class SiteAPI:
             return {}
         return self._post({"action": "inbox_photos", "items": items[:20]})
 
+    def reqlog_messages(self, items: list[dict]) -> dict:
+        """2026-12-16 - 밤 전체 읽기 대화(정확한 보낸 사람·글)를 고객 요청·송장 장부로(reqlog_upload). 반환 {added}."""
+        if not items:
+            return {}
+        return self._post({"action": "reqlog_messages", "items": items[:300]})
+
     def phone_rooms(self) -> list[str]:
         """2026-12-15 - 폰 카톡 알림에서 본 정확한 방 이름들(도로시 앱이 올림). 글자 인식 이름을 고치는 데 쓴다."""
         r = self._call("POST", API_PATH.replace("kakao_agent.php", "kakao_phone_rooms.php"), json={})
