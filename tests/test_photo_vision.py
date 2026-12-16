@@ -72,3 +72,33 @@ def test_brain_line():
                          {"kind": "배송조회화면", "summary": "CJ 배송조회 화면 - 티셔츠 외 2건", "tracking_nos": ["585723685505"],
                           "courier": "CJ대한통운", "items": "티셔츠"})
     assert line == "- 16:41 **KF - 밀크스파** 📷 배송조회화면 · CJ 배송조회 화면 - 티셔츠 외 2건 · 송장 585723685505(CJ대한통운) (KakaoTalk_1.jpg)"
+
+
+def test_duplicate_photos_do_not_loop(tmp_path):
+    """같은 사진이 두 폴더에 있어도 번갈아 다시 나오지 않고, 그 뒤 사진까지 간다(2026-12-16 멈춤 버그)."""
+    a = tmp_path / "f1" / "KakaoTalk_20261214_100000000.jpg"
+    b = tmp_path / "f2" / "KakaoTalk_20261214_100000001.jpg"
+    c = tmp_path / "f2" / "KakaoTalk_20261210_090000000.jpg"
+    for p, data in ((a, b"same"), (b, b"same"), (c, b"other")):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    sent = []
+
+    class Api:
+        def photo_read(self, item):
+            sent.append(item["id"])
+            return {"ok": True, "tracking": 0, "kind": "기타", "summary": ""}
+
+    def pending(done):
+        return [("KF - 청담", p) for p in (a, b, c) if p.stem not in done]
+
+    now = [10_000.0]
+    v = pv.PhotoVision(Api(), lambda m: None, lambda: 999, pending, tmp_path / "s.json", "x",
+                       encode=lambda p: ("QUJD", "image/jpeg"), clock=lambda: now[0],
+                       brain_dir=lambda: tmp_path / "brain", per_pass=1)
+    for _ in range(5):
+        v.run_once()
+    assert sent == [a.stem, c.stem]
+    assert pending(v.done_names()) == []
+    v2 = pv.PhotoVision(Api(), lambda m: None, lambda: 999, pending, tmp_path / "s.json", "x")
+    assert pending(v2.done_names()) == []  # 다시 켜도 기억
