@@ -7,6 +7,9 @@ Windows 글자 인식(OCR) 대신 사진을 줄여서(긴 변 1568px JPEG) 사�
 - customer_photos(새로 온 사진)와 photo_backfill(지난 30일 사진)이 같이 쓴다. 읽을 목록(pending)만 다르다.
 - PC 를 안 쓸 때만(90초), 한 번에 3장, 1분마다. 보낸 사진은 내용 해시로 기억(logs/…json).
 - 사이트가 'quota'(하루 한도)·'off' 면 1시간 쉰다. 연결 오류면 다음에 그 사진부터 다시.
+- 2026-12-16 Leo "읽고 나서 잊어버리는 게 아니라 어떤 내용인지 기억을 하고 leo brain 에 넣어줘":
+  읽은 내용(방·보낸 시각·종류·설명·송장번호·택배사·품목·사진 파일 이름)을 Leo-Brain raw/카카오톡/_사진/YYYY-MM-DD.md
+  (보낸 날짜별)에 한 줄씩 덧붙인다(raw 는 덧붙이기만). Leo-Brain 이 없으면 건너뛴다.
 """
 from __future__ import annotations
 
@@ -49,11 +52,42 @@ def file_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+def brain_photo_dir() -> Path | None:
+    import os
+    from .file_watch import BRAIN_RAW
+    raw = Path(os.getenv("KF_BRAIN_RAW_DIR") or BRAIN_RAW)
+    return raw / "카카오톡" / "_사진" if raw.is_dir() else None
+
+
+def brain_line(room: str, sent_at: str, name: str, r: dict) -> str:
+    """Leo-Brain 한 줄: - 15:12 **KF - 밀크스파** 📷 배송조회화면 · CJ 배송조회 화면 … · 송장 585723685505(CJ대한통운) · 품목 … (KakaoTalk_….jpg)"""
+    parts = [f"- {sent_at[11:16] or '--:--'} **{room}** 📷 {r.get('kind') or '사진'}"]
+    if r.get("summary"):
+        parts.append(str(r["summary"]))
+    nos = [str(x) for x in (r.get("tracking_nos") or [])]
+    if nos:
+        parts.append("송장 " + ", ".join(nos) + (f"({r['courier']})" if r.get("courier") else ""))
+    if r.get("items") and str(r["items"]) not in str(r.get("summary", "")):
+        parts.append("품목 " + str(r["items"]))
+    return " · ".join(parts) + f" ({name})"
+
+
+def append_brain(folder: Path | None, room: str, sent_at: str, name: str, r: dict, today: str) -> None:
+    if folder is None:
+        return
+    day = sent_at[:10] if len(sent_at) >= 10 else today
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{day}.md"
+    head = "" if path.exists() else f"# 카카오톡 KF 방 사진 {day}\n\n발송 도우미가 KF 고객방 사진을 Claude 로 읽은 내용(보낸 시각 순서 아님, 읽은 순서).\n\n"
+    with path.open("a", encoding="utf-8") as f:
+        f.write(head + brain_line(room, sent_at, name, r) + "\n")
+
+
 class PhotoVision:
     def __init__(self, api, log: Callable[[str], None], idle_seconds: Callable[[], float],
                  pending: Callable[[set], list], state_path: Path, label: str,
                  encode: Callable[[Path], tuple[str, str]] = encode_photo, clock: Callable[[], float] = time.time,
-                 before: Callable[[], None] | None = None):
+                 before: Callable[[], None] | None = None, brain_dir: Callable[[], Path | None] = brain_photo_dir):
         self.api = api
         self.log = log
         self.idle_seconds = idle_seconds
@@ -63,6 +97,7 @@ class PhotoVision:
         self.encode = encode
         self.clock = clock
         self.before = before  # 읽기 전에 할 일(서랍에서 새 사진 받기, 오래된 사진 지우기)
+        self.brain_dir = brain_dir
         self.next_at = clock() + 120
         self.pause_until = 0.0
         try:
@@ -122,6 +157,11 @@ class PhotoVision:
                 self.log(f"📷 {self.label}: 사이트 사진 읽기 실패 - 다음에 다시 ({str(r.get('error', ''))[:80]})")
                 break
             self.done[digest] = path.stem
+            if r.get("skipped") != "room":
+                try:
+                    append_brain(self.brain_dir(), room, item["sent_at"], path.name, r, time.strftime("%Y-%m-%d"))
+                except OSError as exc:  # Leo-Brain(구글 드라이브) 쓰기 실패는 장부를 막지 않는다
+                    self.log(f"📷 {self.label}: Leo-Brain 에 적지 못함({type(exc).__name__})")
             sent += 1
             found += int(r.get("tracking", 0) or 0)
         if sent:
