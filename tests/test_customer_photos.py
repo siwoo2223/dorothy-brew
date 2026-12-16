@@ -15,16 +15,18 @@ def test_photo_preview():
 
 
 def test_want_room():
-    skip = cp.parse_skip("ABC 거래처;  ")
+    skip = cp.parse_skip("KF ABC 거래처;  ")
     assert cp.want_room("KF x 다래정", 2, skip)
     assert not cp.want_room("송장방", 5, skip)
     assert not cp.want_room("한국 송장방", 5, skip)
     assert not cp.want_room("MANILA OFFICE", 9, skip)
     assert not cp.want_room("manila office", 9, skip)
     assert not cp.want_room("KF - KINGS FOOD", 3, skip)
-    assert not cp.want_room("ABC 거래처", 2, skip)
+    assert not cp.want_room("KF ABC 거래처", 2, skip)
     assert not cp.want_room("[바이버] Juan", 0, skip)
     assert not cp.want_room("필리핀 교민 장터", 650, skip)
+    assert cp.want_room("KF - 하나식품", 3, skip)
+    assert not cp.want_room("김철수", 2, skip)  # 이름에 KF 없음
 
 
 def test_queue(tmp_path):
