@@ -1258,6 +1258,27 @@ function useStoreValue() {
         else a.addFollowup({ who: c.who || c.room, what: c.title, source: from || '카톡' });
         update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
       },
+      /** 후보를 이미 해 둔 일로: 완료된 할 일 하나로 남기고(알림 없음 · '최근 완료한 일'에 보임) 후보에서 뺀다. */
+      completeTodoCandidate(id: string, patch?: { title?: string }): Task | undefined {
+        const c = ref.current.todoCandidates.find((x) => x.id === id);
+        if (!c) return undefined;
+        const title = patch?.title?.trim() || c.title;
+        const from = [c.source === 'call' ? c.room : c.who || c.room, c.shipment].filter(Boolean).join(' · ');
+        const now = new Date().toISOString();
+        const due = c.dueAt ? Date.parse(c.dueAt) : NaN;
+        const task: Task = {
+          id: newId(),
+          title,
+          done: true,
+          createdAt: now,
+          updatedAt: now,
+          ...(Number.isFinite(due) ? { dueAt: new Date(due).toISOString() } : {}),
+          ...(from ? { notes: from } : {}),
+        };
+        update('tasks', [...ref.current.tasks, task]);
+        update('todoCandidates', ref.current.todoCandidates.filter((x) => x.id !== id));
+        return task;
+      },
 
       addFollowup(input: {
         who: string;
