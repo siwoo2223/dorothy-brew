@@ -3,6 +3,7 @@
  *  - 아침 인사: 브리핑 항목 줄 — 누르면 그 화면(마감·출항 → 출항 스케줄, 입금·미수 → 미수금 …).
  *  - 할 일 후보: 체크 줄 + [할 일 N개 추가] · [고치기] · [나중에]. 체크한 것만 할 일(시각 없으면 회신 대기)로 넣고,
  *    체크를 뺀 건 후보에서 뺀다. [나중에]는 접어 두기만 한다(할 일 화면·서랍에 그대로).
+ *    줄마다 [완료]: 이미 한 일이면 체크 없이 한 번에 완료된 할 일로 남긴다(줄이 그어지고 '최근 완료한 일'에 보임).
  * 아무것도 저절로 보내거나 넣지 않는다.
  */
 import { router, type Href } from 'expo-router';
@@ -94,10 +95,11 @@ function TodoBlock({ turnId, ids }: { turnId: string; ids: string[] }) {
   const [titles, setTitles] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [finished, setFinished] = useState<{ id: string; title: string }[]>([]);
 
   const pending = state.todoCandidates ?? [];
   const cands = ids.map((id) => pending.find((c) => c && c.id === id)).filter((c): c is TodoCandidate => !!c);
-  if (!cands.length) return null; // 다 처리함(여기서든 할 일 화면에서든)
+  if (!cands.length && !finished.length) return null; // 다 처리함(여기서든 할 일 화면에서든)
 
   if (later.has(turnId)) {
     return (
@@ -112,6 +114,12 @@ function TodoBlock({ turnId, ids }: { turnId: string; ids: string[] }) {
 
   const picked = cands.filter((c) => !off[c.id]);
   const titleOf = (c: TodoCandidate) => (titles[c.id] ?? c.title).trim() || c.title;
+
+  const finish = (c: TodoCandidate) => {
+    if (busy) return;
+    const task = actions.completeTodoCandidate(c.id, { title: titleOf(c) });
+    if (task) setFinished((f) => [...f, { id: task.id, title: task.title }]);
+  };
 
   const add = async () => {
     if (busy || !picked.length) return;
@@ -171,17 +179,42 @@ function TodoBlock({ turnId, ids }: { turnId: string; ids: string[] }) {
                 {[c.source === 'call' ? c.room : c.who || c.room, c.shipment, whenOf(c)].filter(Boolean).join(' · ')}
               </Text>
             </View>
+            <Pressable
+              onPress={() => finish(c)}
+              disabled={busy}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`${titleOf(c)} 완료`}
+              style={({ pressed }) => [styles.done, { borderColor: t.accent, opacity: busy ? 0.45 : pressed ? 0.7 : 1 }]}
+            >
+              <Text style={{ color: t.accent, fontSize: 12, fontWeight: '800' }}>완료</Text>
+            </Pressable>
           </View>
         );
       })}
+      {finished.map((f, i) => (
+        <View key={f.id} style={[styles.trow, (i > 0 || cands.length > 0) && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}>
+          <View style={[styles.cbx, { backgroundColor: t.subtext, borderColor: t.subtext }]}>
+            <AIcon name="check" size={13} color={t.card} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={{ color: t.subtext, fontSize: 14, fontWeight: '700', textDecorationLine: 'line-through' }} numberOfLines={2}>
+              {f.title}
+            </Text>
+            <Text style={{ color: t.subtext, fontSize: 12, marginTop: 1 }}>완료 · 최근 완료한 일에 넣었어요</Text>
+          </View>
+        </View>
+      ))}
       {picked.length < cands.length && (
         <Text style={{ color: t.subtext, fontSize: 12, marginTop: 2 }}>체크를 뺀 {cands.length - picked.length}개는 넣을 때 후보에서 빠져요</Text>
       )}
-      <View style={styles.btns}>
-        <Btn t={t} primary label={busy ? '' : `할 일 ${picked.length}개 추가`} onPress={add} disabled={busy || !picked.length} busy={busy} />
-        <Btn t={t} label={editing ? '다 고쳤어요' : '고치기'} onPress={() => setEditing((e) => !e)} disabled={busy} />
-        <Btn t={t} ghost label="나중에" onPress={() => setTodoTurnLater(turnId, true)} disabled={busy} />
-      </View>
+      {cands.length > 0 && (
+        <View style={styles.btns}>
+          <Btn t={t} primary label={busy ? '' : `할 일 ${picked.length}개 추가`} onPress={add} disabled={busy || !picked.length} busy={busy} />
+          <Btn t={t} label={editing ? '다 고쳤어요' : '고치기'} onPress={() => setEditing((e) => !e)} disabled={busy} />
+          <Btn t={t} ghost label="나중에" onPress={() => setTodoTurnLater(turnId, true)} disabled={busy} />
+        </View>
+      )}
     </View>
   );
 }
@@ -212,6 +245,7 @@ const styles = StyleSheet.create({
   mrow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 10, minHeight: 44 },
   tag: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, maxWidth: 72 },
   trow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 9 },
+  done: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, minHeight: 32, alignItems: 'center', justifyContent: 'center', marginTop: -3 },
   cbx: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
   btns: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   btn: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, minHeight: 36, minWidth: 64, alignItems: 'center', justifyContent: 'center' },
