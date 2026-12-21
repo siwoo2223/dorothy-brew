@@ -8,7 +8,7 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View 
 
 import { TeamMascot } from '../components/TeamMascot';
 import { whenLabel } from '../lib/recall';
-import { isTalkRoom, MAIN_ROOM, roomMember, roomRows, TITLE_MAX } from '../lib/rooms';
+import { ALL_ROOM, isTalkRoom, MAIN_ROOM, roomMember, roomRows, TITLE_MAX } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { TEAM } from '../lib/team';
 import { TEAM_LOOK } from '../lib/teamLook';
@@ -21,6 +21,7 @@ export default function Rooms() {
   const { state, actions } = useStore();
   const rows = useMemo(() => roomRows(state.chat, state.rooms), [state.chat, state.rooms]);
   const quiet = TEAM.filter((m) => !rows.some((r) => r.id === m.id));
+  const allOpen = rows.some((r) => r.id === ALL_ROOM);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
 
   const startNew = () => open(actions.newTalk());
@@ -55,6 +56,22 @@ export default function Rooms() {
           <Text style={{ color: t.accentText, fontSize: 16, fontWeight: '800' }}>＋ 새 대화</Text>
           <Text style={{ color: t.accentText, fontSize: 12, marginTop: 2 }}>앞 대화 없이 새로 시작해요 · 알림은 도로시 대화로 가요</Text>
         </Pressable>
+        {allOpen ? null : (
+          <Pressable
+            onPress={() => open(ALL_ROOM)}
+            accessibilityRole="button"
+            accessibilityLabel="전체 팀방 열기"
+            style={({ pressed }) => [styles.row, { backgroundColor: pressed ? t.border : t.card, borderColor: t.border }]}
+          >
+            <Text style={{ fontSize: 30 }}>👥</Text>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: t.text, fontSize: 16, fontWeight: '800' }}>👥 전체 팀방</Text>
+              <Text style={{ color: t.subtext, fontSize: 13 }} numberOfLines={2}>
+                팀을 고르지 않고 한 방에 써요 · 맞는 팀만 답해요
+              </Text>
+            </View>
+          </Pressable>
+        )}
         {rows.map((r) => {
           const m = roomMember(r.id);
           const look = m ? TEAM_LOOK[m.id] : null;
@@ -68,7 +85,7 @@ export default function Rooms() {
               accessibilityLabel={`${r.label} 대화${r.unread ? `, 안 읽은 말 ${r.unread}개` : ''}${talk ? ', 길게 누르면 이름 바꾸기·지우기' : ''}`}
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? t.border : t.card, borderColor: t.border }]}
             >
-              {m && look ? <TeamMascot id={m.id} color={look.color} mood="idle" size={40} /> : <Text style={{ fontSize: 30 }}>{talk ? '🗨️' : '💬'}</Text>}
+              {m && look ? <TeamMascot id={m.id} color={look.color} mood="idle" size={40} /> : <Text style={{ fontSize: 30 }}>{talk ? '🗨️' : r.id === ALL_ROOM ? '👥' : '💬'}</Text>}
               <View style={{ flex: 1, minWidth: 0 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Text style={{ color: t.text, fontSize: 16, fontWeight: '800', flexShrink: 1 }} numberOfLines={1}>
@@ -113,7 +130,7 @@ export default function Rooms() {
           </>
         ) : null}
         <Text style={{ color: t.subtext, fontSize: 12, lineHeight: 18 }}>
-          팀 대화방에서는 그 팀원과 바로 이야기해요. 팀원은 읽고 알아보기만 하고, 보낼 글은 팀장 도로시가 확인 카드로 올려요. 도로시 대화는 지울 수 없어요.
+          전체 팀방에서는 맞는 팀만 골라 답해요. 팀 대화방에서는 그 팀원과 바로 이야기해요. 팀원은 읽고 알아보기만 하고, 보낼 글은 팀장 도로시가 확인 카드로 올려요. 도로시 대화는 지울 수 없어요.
         </Text>
       </ScrollView>
       <Modal visible={!!editing} transparent animationType="fade" onRequestClose={() => setEditing(null)}>

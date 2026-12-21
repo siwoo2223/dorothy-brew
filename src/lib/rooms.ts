@@ -12,6 +12,10 @@ import type { ChatTurn } from './types';
 
 export const MAIN_ROOM = 'main';
 
+/** 전체 팀방: 팀이 다 모인 방. 숨은 사회자가 답할 팀만 고른다(teamModerator.ts). */
+export const ALL_ROOM = 'all';
+export const isAllRoom = (id: unknown): boolean => id === ALL_ROOM;
+
 /** 방 하나의 곁정보. seenAt = 사장님이 그 방을 마지막으로 본 시각(안 읽은 수 세기). */
 export type RoomInfo = { createdAt: string; seenAt?: string; title?: string; /** 사장님이 직접 정한 제목. */ titleSet?: boolean };
 
@@ -34,7 +38,7 @@ export const isTalkRoom = (id: unknown): boolean => typeof id === 'string' && /^
 
 /** 쓸 수 있는 방 id 인가(main 포함). */
 export function validRoomId(id: unknown): id is string {
-  return id === MAIN_ROOM || isTeamRoom(id) || isTalkRoom(id);
+  return id === MAIN_ROOM || id === ALL_ROOM || isTeamRoom(id) || isTalkRoom(id);
 }
 
 /** 새 대화의 방 id. */
@@ -95,6 +99,7 @@ export function roomMember(id: unknown): TeamMember | null {
 /** 사람이 읽는 방 이름. */
 export function roomLabel(id: string, info?: RoomInfo): string {
   if (id === MAIN_ROOM) return '도로시';
+  if (id === ALL_ROOM) return '👥 전체 팀방';
   const m = roomMember(id);
   if (m) return `${m.emoji} ${m.name}`;
   return info?.title?.trim() || (info ? '새 대화' : '따로 연 대화');

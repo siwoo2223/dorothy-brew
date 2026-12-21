@@ -80,7 +80,8 @@ import * as wp from './wordpress';
 import * as phoneCtl from './phoneControl';
 import * as parcel from './parcel';
 import { lessonPreview, type NoteSave, parseLessonPreview, RULE_SECTIONS, ruleSection } from './brainText';
-import { dispatchRoomText, roomMember } from './rooms';
+import { dispatchRoomText, isAllRoom, roomMember } from './rooms';
+import { joinAnswers, memberTask, moderatorInput, moderatorSystem, parseModeration, type TeamPick } from './teamModerator';
 import { reportDoc, reportFileLink } from './reportFile';
 import { isWorkOrder, loopNote, REVIEW_SYSTEM, reviewInput, parseReview, runLoop } from './teamLoop';
 import { DIVISION_IDS, DIVISIONS, guidePath, MAX_TEAM_TASKS, memberMayUse, memberSystemText, parseDispatch, progressLine, statusWord, TEAM, TEAM_IDS, teamReport, type MemberResult, type TeamMember } from './team';
@@ -3111,10 +3112,42 @@ export async function askTeamRoom(member: TeamMember, userText: string, state: A
   }
 }
 
-/** 대화방에 맞는 답하기: 팀 대화방이면 그 팀원(askTeamRoom), 아니면 도로시(chat). */
+/** 대화방에 맞는 답하기: 팀 대화방이면 그 팀원(askTeamRoom), 전체 팀방이면 숨은 사회자(askAllTeams), 아니면 도로시(chat). */
 export function roomChat(room: string): typeof chat {
+  if (isAllRoom(room)) return askAllTeams;
   const member = roomMember(room);
   return member ? (text, state, actions, opts) => askTeamRoom(member, text, state, actions, opts) : chat;
+}
+
+/**
+ * 전체 팀방: 숨은 사회자(빠른 모델)가 답할 팀을 1~3개 고르고 팀마다 질문 한 줄을 만든다(teamModerator.ts).
+ * 고른 팀만 팀 대화방과 같은 길(askTeamRoom: 지침·읽기 도구·작업 루프·초안 확인 카드)로 답한다.
+ * 팀원에게는 방의 앞 대화를 주지 않는다 — 사회자가 만든 한 줄이면 된다(쓰는 양을 줄이고, 부서끼리 자료가 섞이지 않게).
+ * 사회자를 못 부르거나(키 없음·기기 모델) 맞는 팀이 없으면 도로시가 이 방의 대화로 답한다.
+ */
+export async function askAllTeams(text: string, state: AppState, actions: StoreActions, opts: ChatOptions = {}): Promise<string> {
+  opts.onStatus?.('👥 누가 답할지 고르는 중…');
+  let picks: TeamPick[] | null = null;
+  try {
+    picks = parseModeration(await quickHaiku(state, moderatorSystem(), moderatorInput(text, state.chat), 500), text);
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    picks = null;
+  }
+  if (opts.signal?.aborted) return '';
+  if (!picks?.length) return chat(text, state, actions, opts);
+  const quiet: AppState = { ...state, chat: [], chatSummary: '', chatSummaryUpto: 0 };
+  // 한 팀이면 글자를 흘려 보여 준다. 여러 팀이 동시에 답할 때는 섞이지 않게 끝난 답만 모은다.
+  const one = picks.length === 1;
+  const answers = await Promise.all(
+    picks.map((p) =>
+      askTeamRoom(p.member, memberTask(p.ask, text), quiet, actions, { ...opts, ownText: opts.ownText ?? text, onToken: one ? opts.onToken : undefined }).catch((e) => {
+        if (opts.signal?.aborted) throw e;
+        return `이번엔 못 했어요: ${describeError(e)}`;
+      }),
+    ),
+  );
+  return joinAnswers(picks, answers);
 }
 
 /** 보고서가 맡긴 일에 답했는지 검사(빠른 모델). 검사를 못 하면 null. */
