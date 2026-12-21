@@ -19,7 +19,7 @@ import { pullDorothyEvents } from '../lib/watches';
 import { checkForUpdate, isNewerBuild } from '../lib/update';
 import { loadMeter } from '../lib/costMeter';
 import { noteFromInput, quickHaiku, quickVision, runTeamMember } from '../lib/assistant';
-import { dailyQuestionOnce } from '../lib/brain';
+import { dailyQuestionOnce, warmBrainMap } from '../lib/brain';
 import { kfSyncIfDue } from '../lib/kfSync';
 import { runFixedCostCheck } from '../lib/fixedCostTask';
 import { runTeamRoutines } from '../lib/teamRoutineTask';
@@ -224,6 +224,8 @@ export function AppStartJobs() {
           // 팀 현황(한국·마닐라·세부·개인·부업) → Leo-Brain wiki/팀/팀 현황.md (3시간마다, 사장님 드라이브에만).
           await step('teamPage', () => teamPageIfDue(getState()));
           await step('unidPage', () => unidentifiedPageIfDue());
+          // 위키 지도: 바뀐 페이지만 다시 읽어 폰에 저장(찾기를 드라이브 없이 하려고). 자동 페이지를 쓴 뒤라 그것도 들어간다.
+          await step('brainMap', () => warmBrainMap());
         }
         await updateJob;
       } finally {
