@@ -31,6 +31,7 @@ import {
   type LessonInput,
   type RuleSection,
 } from './brainText';
+import { type BrainMap, mapChanges, mapPage, searchMap } from './brainMap';
 
 const ROOT_NAME = 'Leo-Brain';
 const ROOT_KEY = 'dorothy.brainRoot';
@@ -145,7 +146,104 @@ async function loadIndex(force = false): Promise<Index> {
   return (indexMem = { root, files, folders, at: Date.now() });
 }
 
-/** 경로나 이름으로 파일 찾기: 'wiki/거래처/다래정.md', '거래처/다래정', '다래정' 모두 된다. */
+// ── 지도(brainMap.ts): 위키 페이지 내용을 폰에 저장해 두고 찾기는 여기서 한다 ──
+const MAP_KEY = 'dorothy.brainMap';
+/** 한 번에 다시 읽을 페이지 수(처음 만들 때 한꺼번에 너무 많이 부르지 않게). 남은 것은 다음 번에. */
+const MAP_READ_PER_PASS = 80;
+let mapMem: BrainMap | null = null;
+/** 마지막으로 드라이브와 맞춰 본 시각(0 = 다시 맞춰야 함). */
+let mapCheckedAt = 0;
+/** 도로시가 위키에 뭔가 썼으면 다음 찾기 전에 목록부터 새로 읽는다. */
+let mapDirty = false;
+let mapJob: Promise<BrainMap> | null = null;
+
+function markMapDirty(): void {
+  mapDirty = true;
+  mapCheckedAt = 0;
+}
+
+async function loadSavedMap(rootId: string): Promise<BrainMap | null> {
+  if (mapMem?.rootId === rootId) return mapMem;
+  try {
+    const raw = await AsyncStorage.getItem(MAP_KEY);
+    const m = raw ? (JSON.parse(raw) as BrainMap) : null;
+    return m?.rootId === rootId && m.pages ? (mapMem = m) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 드라이브 목록과 비교해 바뀐 페이지만 다시 읽고 저장한다. */
+async function syncMap(): Promise<BrainMap> {
+  const force = mapDirty;
+  mapDirty = false;
+  const index = await loadIndex(force);
+  const map: BrainMap = (await loadSavedMap(index.root.id)) ?? { rootId: index.root.id, builtAt: 0, pages: {} };
+  const { stale, removed } = mapChanges(map, [...index.files.values()]);
+  const pages = { ...map.pages };
+  for (const p of removed) delete pages[p];
+  const todo = stale.slice(0, MAP_READ_PER_PASS);
+  // 4개씩 나눠 읽는다.
+  for (let i = 0; i < todo.length; i += 4) {
+    await Promise.all(
+      todo.slice(i, i + 4).map(async (f) => {
+        const text = await google.driveReadText(index.root.email, f.id).catch(() => null);
+        if (text !== null) pages[f.path] = mapPage(f.path, f.id, f.modifiedTime ?? '', text);
+      }),
+    );
+  }
+  const next: BrainMap = { rootId: index.root.id, builtAt: Date.now(), pages };
+  mapMem = next;
+  // 다 못 읽었으면 다음 찾기 때 이어서.
+  mapCheckedAt = stale.length > todo.length ? 0 : Date.now();
+  if (stale.length || removed.length) await AsyncStorage.setItem(MAP_KEY, JSON.stringify(next)).catch(() => {});
+  return next;
+}
+
+function syncMapOnce(): Promise<BrainMap> {
+  return (mapJob ??= syncMap().finally(() => (mapJob = null)));
+}
+
+/**
+ * 찾기에 쓸 지도. 저장된 지도가 있으면 바로 돌려주고(오래됐으면 뒤에서 맞춤), 없으면 만들 때까지 기다린다.
+ * 도로시가 방금 위키에 썼으면 그 내용이 빠지지 않게 기다렸다가 돌려준다.
+ */
+async function getMap(): Promise<BrainMap> {
+  const fresh = mapMem && !mapDirty && Date.now() - mapCheckedAt < INDEX_TTL;
+  if (fresh && mapMem) return mapMem;
+  const root = await findRoot();
+  const saved = await loadSavedMap(root.id);
+  if (saved && !mapDirty) {
+    void syncMapOnce().catch(() => {});
+    return saved;
+  }
+  return syncMapOnce();
+}
+
+/** 지도 상태 한 줄(설정·상태 보기용). */
+export async function brainMapStatus(): Promise<string> {
+  const root = await findRoot();
+  const m = await loadSavedMap(root.id);
+  if (!m) return '위키 지도: 아직 없음(처음 찾을 때 만듦)';
+  const n = Object.keys(m.pages).length;
+  const at = m.builtAt ? new Date(m.builtAt).toLocaleString('ko-KR', { timeZone: 'Asia/Manila' }) : '-';
+  return `위키 지도: 페이지 ${n}개 · 마지막 맞춤 ${at}`;
+}
+
+/** 앱을 켤 때 지도를 미리 맞춰 둔다(드라이브 권한이 없으면 아무것도 안 함). 처음 찾기가 빨라진다. */
+export async function warmBrainMap(): Promise<void> {
+  if (!(await brainAvailable())) return;
+  await syncMapOnce();
+}
+
+/** 지도를 지금 새로 맞춘다(바뀐 페이지만 읽음). */
+export async function refreshBrainMap(): Promise<string> {
+  markMapDirty();
+  await syncMapOnce();
+  return brainMapStatus();
+}
+
+/** 경로나 이름으로 파일 찾기:'wiki/거래처/다래정.md', '거래처/다래정', '다래정' 모두 된다. */
 function resolve(index: Index, p: string): FileRef | { ambiguous: string[] } | null {
   const want = normalizeBrainPath(p);
   if (!want) return null;
@@ -194,6 +292,20 @@ export async function searchBrain(keyword: string): Promise<string> {
     return `Leo-Brain 위키 페이지 ${wiki.length}개:\n${wiki.map((p) => `- ${p}`).join('\n')}`;
   }
   const words = kw.split(/\s+/).filter(Boolean).slice(0, 4);
+  // 1) 지도에서 먼저 찾는다 — 드라이브를 부르지 않아 빠르다. 맞는 줄도 지도에 있어 파일을 열 필요가 없다.
+  const map = await getMap().catch(() => null);
+  const mapped = map ? searchMap(map, words) : [];
+  if (mapped.length) {
+    const exact = mapped[0].matched === words.length;
+    // raw/ 원본은 지도에 없으니 이름만 맞는 것을 덧붙인다(드라이브 호출 없음).
+    const raw = [...index.files.values()]
+      .filter((f) => f.path.startsWith('raw/') && f.path.endsWith('.txt') && words.every((w) => f.path.toLowerCase().includes(w.toLowerCase())))
+      .slice(0, 3)
+      .map((f) => `- ${f.path}`);
+    const lines = mapped.map((h, i) => (i < 5 ? `- ${h.path}\n  ${h.lines.join('\n  ')}` : `- ${h.path}`));
+    return `Leo-Brain 지도에서 찾은 페이지 ${mapped.length}개${exact ? '' : ' (모든 낱말이 맞는 페이지는 없어 일부만 맞는 것)'} — 필요한 것만 brain_read로 읽기(최대 5개):\n${[...lines, ...raw].join('\n')}`;
+  }
+  // 2) 지도에 없으면(아직 못 만들었거나 raw/ 원본에만 있는 말) 드라이브 본문 찾기.
   const byId = new Map([...index.files.values()].map((f) => [f.id, f]));
   const hits = new Map<string, FileRef>();
   for (const f of index.files.values()) if (words.every((w) => f.path.toLowerCase().includes(w.toLowerCase()))) hits.set(f.path, f);
@@ -349,6 +461,7 @@ export async function writeWikiPage(dir: string, name: string, text: string): Pr
   const old = fileOf(index, path);
   if (old) {
     await google.driveWriteText(index.root.email, old.id, text);
+    markMapDirty();
     return 'updated';
   }
   let folder = folderIdOf(index, dir);
@@ -361,6 +474,7 @@ export async function writeWikiPage(dir: string, name: string, text: string): Pr
   const id = await google.driveCreateText(index.root.email, folder, name, text);
   // 같은 실행 안에서 다시 쓰면 새로 만들지 않고 바꾸게 목록에도 넣어 둔다.
   index.files.set(path, { id, path, mimeType: 'text/markdown', modifiedTime: new Date().toISOString() });
+  markMapDirty();
   return 'created';
 }
 
@@ -386,6 +500,7 @@ async function writeByPath(index: Index, path: string, change: (old: string) => 
   if (!f) throw new Error(`Leo-Brain에 ${path} 파일이 없어요.`);
   const old = await google.driveReadText(index.root.email, f.id);
   await google.driveWriteText(index.root.email, f.id, change(old));
+  markMapDirty();
 }
 
 /** wiki/log.md 에 '- 날짜 | 도로시 | 내용' 한 줄. */
@@ -430,6 +545,7 @@ export async function saveLesson(l: LessonSave): Promise<string> {
   );
   rulesMem = null;
   indexMem = null;
+  markMapDirty();
   return done.join(' · ');
 }
 
@@ -495,6 +611,7 @@ export async function saveNote(n: NoteSave, text: string): Promise<string> {
     // 기록 실패는 무시
   }
   indexMem = null;
+  markMapDirty();
   return done.join(' · ');
 }
 
@@ -564,7 +681,7 @@ export async function brainStatus(): Promise<string> {
   try {
     const index = await loadIndex(true);
     const wiki = [...index.files.keys()].filter((p) => p.startsWith('wiki/') && p.endsWith('.md')).length;
-    return `연결됨 · ${index.root.email} · 위키 페이지 ${wiki}개`;
+    return `연결됨 · ${index.root.email} · 위키 페이지 ${wiki}개 · ${await brainMapStatus().catch(() => '위키 지도: -')}`;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
