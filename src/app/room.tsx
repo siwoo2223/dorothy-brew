@@ -7,7 +7,7 @@ import { useLayoutEffect } from 'react';
 import { Text, View } from 'react-native';
 
 import { TeamMascot } from '../components/TeamMascot';
-import { isTalkRoom, MAIN_ROOM, roomLabel, roomMember, validRoomId } from '../lib/rooms';
+import { isAllRoom, isTalkRoom, MAIN_ROOM, roomLabel, roomMember, validRoomId } from '../lib/rooms';
 import { useStore } from '../lib/store';
 import { TEAM_LOOK } from '../lib/teamLook';
 import { useTheme } from '../lib/theme';
@@ -28,7 +28,7 @@ function RoomTitle({ room }: { room: string }) {
           {roomLabel(room, state.rooms?.info?.[room])}
         </Text>
         <Text style={{ color: t.subtext, fontSize: 11 }} numberOfLines={1}>
-          {look ? `${look.nickname} · 팀 대화방` : '도로시 · 따로 연 대화'}
+          {look ? `${look.nickname} · 팀 대화방` : isAllRoom(room) ? '숨은 사회자가 답할 팀을 골라요' : '도로시 · 따로 연 대화'}
         </Text>
       </View>
     </View>
