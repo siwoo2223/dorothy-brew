@@ -31,7 +31,7 @@ import {
   type LessonInput,
   type RuleSection,
 } from './brainText';
-import { type BrainMap, mapChanges, mapPage, searchMap } from './brainMap';
+import { type BrainMap, joinMap, keepWords, MAP_VERSION, type MapHead, splitMap, mapChanges, mapPage, pagesNeedingWords, parseWords, searchMap, WORDS_SYSTEM, wordsPrompt } from './brainMap';
 
 const ROOT_NAME = 'Leo-Brain';
 const ROOT_KEY = 'dorothy.brainRoot';
@@ -156,18 +156,43 @@ let mapCheckedAt = 0;
 /** 도로시가 위키에 뭔가 썼으면 다음 찾기 전에 목록부터 새로 읽는다. */
 let mapDirty = false;
 let mapJob: Promise<BrainMap> | null = null;
+/** 지도를 고치는 일(맞추기·AI 낱말 붙이기)은 한 번에 하나씩 — 둘이 겹치면 한쪽 결과가 덮인다. */
+let mapLock: Promise<unknown> = Promise.resolve();
+function withMapLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = mapLock.then(fn, fn);
+  mapLock = run.catch(() => {});
+  return run;
+}
 
 function markMapDirty(): void {
   mapDirty = true;
   mapCheckedAt = 0;
 }
 
+/** 지도 저장: 앞머리 + 묶음 여러 개(값 하나가 너무 커지지 않게). 실패해도 지도는 메모리에 있어 찾기는 된다. */
+async function saveMap(map: BrainMap): Promise<void> {
+  try {
+    const { head, parts } = splitMap(map);
+    if (parts.length) await AsyncStorage.multiSet(parts.map((p, i) => [`${MAP_KEY}.${i}`, p] as [string, string]));
+    await AsyncStorage.setItem(MAP_KEY, JSON.stringify(head));
+    // 전보다 묶음이 줄었으면 남은 옛 묶음을 지운다.
+    const old = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(`${MAP_KEY}.`) && Number(k.slice(MAP_KEY.length + 1)) >= parts.length);
+    if (old.length) await AsyncStorage.multiRemove(old);
+  } catch {
+    // 저장 실패 — 다음에 다시
+  }
+}
+
 async function loadSavedMap(rootId: string): Promise<BrainMap | null> {
   if (mapMem?.rootId === rootId) return mapMem;
   try {
     const raw = await AsyncStorage.getItem(MAP_KEY);
-    const m = raw ? (JSON.parse(raw) as BrainMap) : null;
-    return m?.rootId === rootId && m.pages ? (mapMem = m) : null;
+    const head = raw ? (JSON.parse(raw) as MapHead) : null;
+    if (!head || head.rootId !== rootId || head.v !== MAP_VERSION || !(head.parts >= 0)) return null;
+    const keys = Array.from({ length: head.parts }, (_, i) => `${MAP_KEY}.${i}`);
+    const got = keys.length ? await AsyncStorage.multiGet(keys) : [];
+    const m = joinMap(head, got.map(([, v]) => v));
+    return m ? (mapMem = m) : null;
   } catch {
     return null;
   }
@@ -178,7 +203,7 @@ async function syncMap(): Promise<BrainMap> {
   const force = mapDirty;
   mapDirty = false;
   const index = await loadIndex(force);
-  const map: BrainMap = (await loadSavedMap(index.root.id)) ?? { rootId: index.root.id, builtAt: 0, pages: {} };
+  const map: BrainMap = (await loadSavedMap(index.root.id)) ?? { rootId: index.root.id, builtAt: 0, pages: {}, v: MAP_VERSION };
   const { stale, removed } = mapChanges(map, [...index.files.values()]);
   const pages = { ...map.pages };
   for (const p of removed) delete pages[p];
@@ -188,20 +213,20 @@ async function syncMap(): Promise<BrainMap> {
     await Promise.all(
       todo.slice(i, i + 4).map(async (f) => {
         const text = await google.driveReadText(index.root.email, f.id).catch(() => null);
-        if (text !== null) pages[f.path] = mapPage(f.path, f.id, f.modifiedTime ?? '', text);
+        if (text !== null) pages[f.path] = keepWords(mapPage(f.path, f.id, f.modifiedTime ?? '', text), map.pages[f.path]);
       }),
     );
   }
-  const next: BrainMap = { rootId: index.root.id, builtAt: Date.now(), pages };
+  const next: BrainMap = { rootId: index.root.id, builtAt: Date.now(), pages, v: MAP_VERSION };
   mapMem = next;
   // 다 못 읽었으면 다음 찾기 때 이어서.
   mapCheckedAt = stale.length > todo.length ? 0 : Date.now();
-  if (stale.length || removed.length) await AsyncStorage.setItem(MAP_KEY, JSON.stringify(next)).catch(() => {});
+  if (stale.length || removed.length) await saveMap(next);
   return next;
 }
 
 function syncMapOnce(): Promise<BrainMap> {
-  return (mapJob ??= syncMap().finally(() => (mapJob = null)));
+  return (mapJob ??= withMapLock(syncMap).finally(() => (mapJob = null)));
 }
 
 /**
@@ -226,14 +251,57 @@ export async function brainMapStatus(): Promise<string> {
   const m = await loadSavedMap(root.id);
   if (!m) return '위키 지도: 아직 없음(처음 찾을 때 만듦)';
   const n = Object.keys(m.pages).length;
+  const withWords = Object.values(m.pages).filter((p) => p.words?.length).length;
   const at = m.builtAt ? new Date(m.builtAt).toLocaleString('ko-KR', { timeZone: 'Asia/Manila' }) : '-';
-  return `위키 지도: 페이지 ${n}개 · 마지막 맞춤 ${at}`;
+  return `위키 지도: 페이지 ${n}개 (비슷한 말 ${withWords}개) · 마지막 맞춤 ${at}`;
 }
 
-/** 앱을 켤 때 지도를 미리 맞춰 둔다(드라이브 권한이 없으면 아무것도 안 함). 처음 찾기가 빨라진다. */
-export async function warmBrainMap(): Promise<void> {
+/** AI 낱말: 한 번 부를 때 페이지 수, 앱을 한 번 켤 때 최대 페이지 수(처음엔 여러 번 켜며 채워진다). */
+const WORDS_BATCH = 8;
+const WORDS_PER_RUN = 48;
+
+export type AskFn = (system: string, user: string, maxTokens: number) => Promise<string>;
+
+/** 비슷한 뜻 낱말이 없거나 페이지가 바뀐 것에 AI 낱말을 붙인다. 바뀐 페이지만이라 평소엔 거의 안 부른다. */
+async function fillMapWords(ask: AskFn): Promise<number> {
+  return withMapLock(async () => {
+    const map = mapMem;
+    if (!map) return 0;
+    const todo = pagesNeedingWords(map).slice(0, WORDS_PER_RUN);
+    if (!todo.length) return 0;
+    const pages = { ...map.pages };
+    let done = 0;
+    for (let i = 0; i < todo.length; i += WORDS_BATCH) {
+      const batch = todo.slice(i, i + WORDS_BATCH);
+      const raw = await ask(WORDS_SYSTEM, wordsPrompt(batch), 1500).catch(() => '');
+      if (!raw) break; // 키가 없거나 로컬 두뇌, 네트워크 문제 — 다음에 다시.
+      const got = parseWords(raw, batch.map((p) => p.path));
+      for (const p of batch) {
+        const words = got[p.path];
+        if (!words) continue;
+        pages[p.path] = { ...pages[p.path], words, wordsFor: p.modified };
+        done++;
+      }
+    }
+    if (!done) return 0;
+    mapMem = { ...map, pages };
+    await saveMap(mapMem);
+    return done;
+  });
+}
+
+/**
+ * 앱을 켤 때 지도를 미리 맞춰 둔다(드라이브 권한이 없으면 아무것도 안 함). 처음 찾기가 빨라진다.
+ * ask 를 주면 비슷한 뜻 낱말이 빠진 페이지에 AI 낱말도 붙인다.
+ */
+export async function warmBrainMap(ask?: AskFn): Promise<void> {
   if (!(await brainAvailable())) return;
-  await syncMapOnce();
+  // 처음엔 페이지가 많아 한 번에 다 못 읽으니 몇 번 이어서.
+  for (let i = 0; i < 5; i++) {
+    await syncMapOnce();
+    if (mapCheckedAt) break;
+  }
+  if (ask) await fillMapWords(ask);
 }
 
 /** 지도를 지금 새로 맞춘다(바뀐 페이지만 읽음). */

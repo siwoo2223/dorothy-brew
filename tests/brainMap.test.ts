@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { type BrainMap, isMapTarget, mapChanges, mapPage, searchMap } from '../src/lib/brainMap';
+import {
+  type BrainMap,
+  expandWord,
+  frontList,
+  isMapTarget,
+  joinMap,
+  keepWords,
+  mapChanges,
+  mapPage,
+  pagesNeedingWords,
+  parseWords,
+  searchMap,
+  splitMap,
+} from '../src/lib/brainMap';
 
 const PAGE_SEA = `---
 type: 단가
@@ -95,4 +108,82 @@ test('searchMap: 모든 낱말이 맞는 페이지가 없으면 일부 맞는 �
 test('searchMap: 아무것도 없으면 빈 배열', () => {
   assert.deepEqual(searchMap(makeMap(), ['컨테이너수익']), []);
   assert.deepEqual(searchMap(makeMap(), []), []);
+});
+
+const BAGGAGE = `---
+type: 운송
+tags: [항공, 수하물]
+aliases: [위탁 수하물, 체크인 짐]
+---
+# 위탁 수하물 크기·무게 제한
+- 가로+세로+높이 합 203cm 이하
+- 1개당 32kg 이하
+`;
+
+test('frontList: [a, b] 한 줄과 - 목록 둘 다', () => {
+  assert.deepEqual(frontList('aliases: [포유, "AERO K"]\ntype: x', 'aliases'), ['포유', 'AERO K']);
+  assert.deepEqual(frontList('tags:\n  - 항공\n  - #COB\ntype: x', 'tags'), ['항공', 'COB']);
+  assert.deepEqual(frontList('type: x', 'aliases'), []);
+});
+
+test('mapPage: aliases·tags 를 다른 이름으로 남긴다', () => {
+  const p = mapPage('wiki/운송/위탁-수하물-제한.md', 'z', 't', BAGGAGE);
+  assert.deepEqual(p.aliases, ['위탁 수하물', '체크인 짐', '항공', '수하물']);
+  assert.ok(!p.text.includes('aliases'));
+});
+
+test('searchMap: 페이지 다른 이름(aliases)으로 찾는다', () => {
+  const map = makeMap();
+  map.pages['wiki/운송/위탁-수하물-제한.md'] = mapPage('wiki/운송/위탁-수하물-제한.md', 'z', 't', BAGGAGE);
+  assert.equal(searchMap(map, ['체크인'])[0]?.path, 'wiki/운송/위탁-수하물-제한.md');
+});
+
+test('searchMap: 비슷한 말 묶음으로 찾는다 — "짐 중량" → 수하물·무게 페이지', () => {
+  const map = makeMap();
+  map.pages['wiki/운송/위탁-수하물-제한.md'] = mapPage('wiki/운송/위탁-수하물-제한.md', 'z', 't', '# 위탁 수하물 크기·무게 제한\n- 1개당 32kg 이하\n');
+  const hits = searchMap(map, ['짐', '중량']);
+  assert.equal(hits[0]?.path, 'wiki/운송/위탁-수하물-제한.md');
+  assert.equal(hits[0].matched, 2);
+  assert.ok(hits[0].lines.some((l) => l.includes('무게') || l.includes('kg')));
+});
+
+test('searchMap: 그대로 맞는 페이지가 비슷한 말로 맞는 페이지보다 위', () => {
+  const map = makeMap();
+  map.pages['wiki/a.md'] = mapPage('wiki/a.md', '1', 't', '# 가격표\n- 가격 정리');
+  const hits = searchMap(map, ['가격']);
+  assert.equal(hits[0].path, 'wiki/a.md');
+});
+
+test('searchMap: AI 낱말(words)로 찾는다', () => {
+  const map = makeMap();
+  map.pages['wiki/단가/어묵.md'] = { ...map.pages['wiki/단가/어묵.md'], words: ['kamaboko', '부산어묵'] };
+  assert.equal(searchMap(map, ['kamaboko'])[0]?.path, 'wiki/단가/어묵.md');
+});
+
+test('expandWord: 묶음에 있으면 비슷한 말, 없으면 그 말만', () => {
+  assert.ok(expandWord('짐').includes('수하물'));
+  assert.deepEqual(expandWord('다래정'), ['다래정']);
+});
+
+test('keepWords·pagesNeedingWords: 바뀐 페이지는 옛 낱말을 쓰되 다시 만들 대상', () => {
+  const old = { ...mapPage('wiki/a.md', '1', 't1', '# A'), words: ['x'], wordsFor: 't1' };
+  const next = keepWords(mapPage('wiki/a.md', '1', 't2', '# A2'), old);
+  assert.deepEqual(next.words, ['x']);
+  const map: BrainMap = { rootId: 'r', builtAt: 0, pages: { 'wiki/a.md': next, 'wiki/b.md': { ...mapPage('wiki/b.md', '2', 't', '# B'), words: ['y'], wordsFor: 't' } } };
+  assert.deepEqual(pagesNeedingWords(map).map((p) => p.path), ['wiki/a.md']);
+});
+
+test('parseWords: 모르는 경로·이상한 값은 버린다', () => {
+  const raw = '답: {"wiki/a.md": ["짐", "짐", 3, "baggage"], "wiki/모름.md": ["x"], "wiki/b.md": "틀림"}';
+  assert.deepEqual(parseWords(raw, ['wiki/a.md', 'wiki/b.md']), { 'wiki/a.md': ['짐', 'baggage'] });
+  assert.deepEqual(parseWords('없음', ['wiki/a.md']), {});
+});
+
+test('splitMap·joinMap: 나눠 저장했다 다시 합치면 같다, 묶음이 빠지면 null', () => {
+  const map = { ...makeMap(), v: 2 };
+  const { head, parts } = splitMap(map, 300);
+  assert.ok(parts.length >= 2);
+  assert.deepEqual(joinMap(head, parts), map);
+  assert.equal(joinMap(head, parts.slice(1)), null);
+  assert.equal(joinMap(head, [null, ...parts.slice(1)]), null);
 });
