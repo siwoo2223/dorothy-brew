@@ -30,6 +30,11 @@ export const SKIN_LABELS: Record<SkinId, { name: string; note: string }> = {
 export const MASCOT_LABELS: Record<MascotId, string> = { girl: '단발 비서', cat: '치즈 고양이', bot: '꼬마 로봇', none: '없음' };
 
 export const PIXEL_FONT = 'Galmuri';
+/**
+ * 2026-12-22 #335 - 본문(대화 말풍선·상대 원문·답장 초안)은 휴대폰 기본 글꼴로 쓴다. 도트 글꼴은 작은 크기에서
+ * '킹'이 'ZI'처럼 보여(부킹 → 부ZI) 보낼 글·받은 글을 잘못 읽을 수 있다. 제목·버튼·이름표는 도트 글꼴 그대로.
+ */
+export const BODY_FONT: string | undefined = undefined;
 
 const classicLight = {
   bg: '#FAF8F4',
@@ -95,7 +100,7 @@ const rpg: Theme = {
   dark: true,
   pixel: true,
   font: PIXEL_FONT,
-  bodyFont: PIXEL_FONT,
+  bodyFont: BODY_FONT,
   edge: '#FFFFFF',
   shade: '#070921',
   px: 3,
@@ -119,7 +124,7 @@ const green: Theme = {
   dark: false,
   pixel: true,
   font: PIXEL_FONT,
-  bodyFont: PIXEL_FONT,
+  bodyFont: BODY_FONT,
   edge: '#0F380F',
   shade: '#306230',
   px: 3,
@@ -143,7 +148,7 @@ const pastel: Theme = {
   dark: false,
   pixel: true,
   font: PIXEL_FONT,
-  bodyFont: PIXEL_FONT,
+  bodyFont: BODY_FONT,
   edge: '#5B3A55',
   shade: '#FFC2DC',
   px: 3,
