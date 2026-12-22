@@ -225,7 +225,8 @@ export function AppStartJobs() {
           await step('teamPage', () => teamPageIfDue(getState()));
           await step('unidPage', () => unidentifiedPageIfDue());
           // 위키 지도: 바뀐 페이지만 다시 읽어 폰에 저장(찾기를 드라이브 없이 하려고). 자동 페이지를 쓴 뒤라 그것도 들어간다.
-          await step('brainMap', () => warmBrainMap());
+          // 비슷한 뜻 낱말이 없는 페이지엔 Haiku로 낱말을 붙인다(바뀐 페이지만, 한 번에 최대 48개).
+          await step('brainMap', () => warmBrainMap((system, user, max) => quickHaiku(getState(), system, user, max).catch(() => '')));
         }
         await updateJob;
       } finally {
